@@ -2,7 +2,7 @@
 
 **Status:** implemented and verified.
 
-**Implementation commit:** `PENDING_COMMIT`
+**Implementation commit:** `fd1824d`
 
 **Scope:** Phase 2C only. Opportunity lifecycle redesign, task assignment redesign, calculated reporting, external integrations, Nova providers and LinkedIn APIs were not started.
 
