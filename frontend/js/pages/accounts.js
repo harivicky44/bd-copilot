@@ -1,0 +1,540 @@
+// Page 3: Accounts / Account Workspace
+class AccountsPage {
+  static selectedCompanyId = 1;
+  static currentTab = 'overview';
+
+  static async render(container, params = {}) {
+    if (params.id) {
+      this.selectedCompanyId = parseInt(params.id);
+    }
+
+    NovaCopilotComponent.setContext('accounts', this.selectedCompanyId);
+
+    container.innerHTML = `
+      <div style="padding: 40px; text-align: center; color: var(--text-muted);">
+        <svg style="animation: spin 1s linear infinite;" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-6.219-8.56"></path></svg>
+        <p style="margin-top: 10px; font-size: 13px;">Loading Account Workspace...</p>
+      </div>
+    `;
+
+    try {
+      const companies = await ApiService.getCompanies();
+      let selected = companies.find(c => c.id === this.selectedCompanyId);
+      if (!selected && companies.length > 0) {
+        selected = companies[0];
+        this.selectedCompanyId = selected.id;
+      }
+
+      const detail = await ApiService.getCompanyDetail(this.selectedCompanyId);
+      this.renderSplitView(container, companies, detail);
+    } catch (err) {
+      container.innerHTML = `
+        <div class="card" style="padding: 24px; text-align: center; color: #DC2626;">
+          <h3>Failed to load Accounts</h3>
+          <p style="font-size: 12px; margin-top: 6px;">${err.message}</p>
+          <button class="btn btn-primary" style="margin-top: 14px;" onclick="AccountsPage.render(document.getElementById('main-workspace'))">Retry</button>
+        </div>
+      `;
+    }
+  }
+
+  static renderSplitView(container, companies, company) {
+    container.innerHTML = `
+      <div class="split-workspace-layout">
+        <!-- Left Master Account List -->
+        <div class="master-list-panel">
+          <div class="master-list-header">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+              <h3 class="master-list-title" style="margin: 0;">All Accounts</h3>
+              <button class="btn btn-sm btn-primary" onclick="AccountsPage.openNewAccountModal()">+ New</button>
+            </div>
+            <input type="text" class="master-search-input" placeholder="Search accounts..." oninput="AccountsPage.filterAccountsList(this.value)" />
+          </div>
+
+          <div class="master-items-scroll" id="accounts-list-scroll">
+            ${companies.map(c => `
+              <div class="master-item-row ${c.id === company.id ? 'selected' : ''}" onclick="AccountsPage.selectAccount(${c.id})">
+                <div class="company-logo-badge" style="width: 38px; height: 38px; font-size: 13px;">
+                  ${c.company_code ? c.company_code.substring(0, 3).toLowerCase() : c.company_name.substring(0, 2).toLowerCase()}
+                </div>
+                <div class="master-item-info">
+                  <div class="master-item-name">${c.company_name}</div>
+                  <div class="master-item-sub">${c.city}, ${c.country} • <span style="color: ${c.priority === 'High' ? '#DC2626' : '#D97706'}; font-weight: 700;">${c.priority}</span></div>
+                </div>
+                <div style="color: #F59E0B; font-size: 14px;">★</div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+
+        <!-- Right Account Workspace Center -->
+        <div class="detail-workspace-panel">
+          <!-- Company Header Card -->
+          <div class="lead-header-card">
+            <div style="margin-bottom: 12px;">
+              <a href="#mission-control" style="font-size: 11px; font-weight: 700; color: var(--text-muted); display: flex; align-items: center; gap: 4px;">
+                <span>← Back to Accounts</span>
+              </a>
+            </div>
+
+            <div class="company-header-card" style="padding: 0; border: none; box-shadow: none;">
+              <div class="company-profile-summary">
+                <div class="company-logo-badge">
+                  ${company.company_code ? company.company_code.substring(0, 3).toLowerCase() : 'etc'}
+                </div>
+                <div class="company-identity-info">
+                  <div class="company-title-row">
+                    <span class="company-name-heading">${company.company_name}</span>
+                    <span class="badge badge-high-priority">${company.priority} Priority</span>
+                    <span style="color: #F59E0B; font-size: 16px;">★</span>
+                  </div>
+
+                  <div style="display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--text-muted); margin: 2px 0;">
+                    <span>Company Code:</span>
+                    <span class="company-code-badge" title="Click to edit company code" onclick="AccountsPage.editCompanyCodeModal(${company.id}, '${company.company_code || ''}')">
+                      ${company.company_code || 'SET CODE'} ✎
+                    </span>
+                    <span>•</span>
+                    <span>${company.industry}</span>
+                  </div>
+
+                  <div class="company-meta-links">
+                    <span>📍 ${company.city}, ${company.country}</span>
+                    <a href="${company.website || '#'}" target="_blank">🌐 ${company.website ? company.website.replace('https://', '') : 'Website'}</a>
+                    <a href="${company.linkedin_url || '#'}" target="_blank">💼 LinkedIn</a>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Account Health Score Radial -->
+              <div class="health-score-badge">
+                <div class="health-circle" style="--score-pct: ${company.account_health_score};">
+                  <span class="health-score-val">${company.account_health_score}%</span>
+                </div>
+                <div>
+                  <div style="font-size: 12px; font-weight: 700; color: #10B981;">Excellent</div>
+                  <div style="color: #10B981; font-size: 12px;">★★★★★</div>
+                  <a href="javascript:void(0)" onclick="Toast.show('Account Health Score calculated from active relationship recency, open opportunities, and high fit matrix scores.', 'info')" style="font-size: 11px; font-weight: 600;">View details →</a>
+                </div>
+              </div>
+            </div>
+
+            <!-- Workspace Tabs -->
+            <div class="tabs-nav" style="margin-top: 16px; margin-bottom: 0;">
+              <button class="tab-btn ${this.currentTab === 'overview' ? 'active' : ''}" onclick="AccountsPage.setSubTab('overview')">Overview</button>
+              <button class="tab-btn ${this.currentTab === 'decision_makers' ? 'active' : ''}" onclick="AccountsPage.setSubTab('decision_makers')">Decision Makers <span class="tab-count">${company.decision_makers.length}</span></button>
+              <button class="tab-btn ${this.currentTab === 'opportunities' ? 'active' : ''}" onclick="AccountsPage.setSubTab('opportunities')">Opportunities <span class="tab-count">${company.opportunities.length}</span></button>
+              <button class="tab-btn ${this.currentTab === 'timeline' ? 'active' : ''}" onclick="AccountsPage.setSubTab('timeline')">Activity Timeline</button>
+              <button class="tab-btn ${this.currentTab === 'notes' ? 'active' : ''}" onclick="AccountsPage.setSubTab('notes')">Notes</button>
+            </div>
+          </div>
+
+          <!-- Dynamic Tab Content -->
+          <div id="account-tab-content">
+            ${this.renderTabContent(company)}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  static renderTabContent(company) {
+    if (this.currentTab === 'decision_makers') {
+      return `
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">Decision Makers at ${company.company_name}</h3>
+            <button class="btn btn-sm btn-primary" onclick="RelationshipsPage.openNewLeadModal()">+ Add Contact</button>
+          </div>
+          <div class="card-body" style="padding: 0;">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Designation</th>
+                  <th>Department</th>
+                  <th>LinkedIn</th>
+                  <th>Stage</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${company.decision_makers.map(dm => `
+                  <tr onclick="window.location.hash='#relationships?id=${dm.id}'" style="cursor: pointer;">
+                    <td>
+                      <div class="dm-profile-cell">
+                        <img src="${dm.avatar || 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='}" class="dm-avatar-sm" />
+                        <span class="dm-name-link">${dm.full_name}</span>
+                      </div>
+                    </td>
+                    <td>${dm.designation}</td>
+                    <td>${dm.department}</td>
+                    <td><a href="${dm.linkedin_url || '#'}" target="_blank" onclick="event.stopPropagation()">View Profile</a></td>
+                    <td><span class="badge badge-${dm.relationship_stage.toLowerCase().replace(/[\s-]/g, '_')}">${dm.relationship_stage}</span></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    if (this.currentTab === 'opportunities') {
+      return `
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">Active Opportunities</h3>
+            <button class="btn btn-sm btn-primary" onclick="AccountsPage.openAddOpportunityModal(${company.id})">+ Add Opportunity</button>
+          </div>
+          <div class="card-body">
+            <div style="display: flex; flex-direction: column; gap: 12px;">
+              ${company.opportunities.map(o => `
+                <div class="top-opp-card">
+                  <div class="top-opp-left">
+                    <div class="top-opp-rank">$</div>
+                    <div>
+                      <div class="top-opp-title">${o.title}</div>
+                      <div class="top-opp-brief">${o.opportunity_type} (${o.subtype || 'VFX'}) • Value: $${o.estimated_value.toLocaleString()} • Stage: <strong>${o.stage}</strong> (Prob: ${o.probability}%)</div>
+                    </div>
+                  </div>
+                  <span class="badge badge-active">${o.status}</span>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // Default Overview Tab
+    return `
+      <!-- AI Company Summary Card -->
+      <div class="card" style="background: linear-gradient(135deg, rgba(99, 102, 241, 0.03) 0%, rgba(139, 92, 246, 0.03) 100%); margin-bottom: 16px;">
+        <div class="card-body">
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
+            <strong style="font-size: 13px;">AI Company Summary</strong>
+            <span style="font-size: 11px; color: var(--text-subtle);">AI Confidence: <strong style="color: #10B981;">High</strong> • Updated 2h ago</span>
+          </div>
+          <p style="font-size: 13px; color: var(--text-muted); line-height: 1.5;">
+            ${company.ai_summary || company.company_description}
+          </p>
+        </div>
+      </div>
+
+      <!-- 2-Column Fit Matrix & Top Opportunities -->
+      <div class="account-overview-grid">
+        <!-- Business Fit Matrix -->
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">Business Fit Matrix</h3>
+          </div>
+          <div class="card-body" style="padding: 0;">
+            <table class="fit-matrix-table">
+              <thead>
+                <tr>
+                  <th>Service</th>
+                  <th>Fit Score</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${company.fit_matrix.map(row => `
+                  <tr>
+                    <td>
+                      <div class="fit-service-name">${row.service}</div>
+                      <div style="font-size: 10px; color: var(--text-subtle);">${row.reason}</div>
+                    </td>
+                    <td style="text-align: right; white-space: nowrap;">
+                      <span class="fit-stars">★★★★★</span>
+                      <span class="fit-score-val" style="margin-left: 6px;">${row.score}%</span>
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Top Opportunity Areas -->
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">Top Opportunity Areas</h3>
+            <a href="javascript:void(0)" onclick="AccountsPage.setSubTab('opportunities')" style="font-size: 11px; font-weight: 700;">View All Opportunities →</a>
+          </div>
+          <div class="card-body">
+            <div class="top-opps-list">
+              ${company.top_opportunity_areas.map(opp => `
+                <div class="top-opp-card">
+                  <div class="top-opp-left">
+                    <div class="top-opp-rank">${opp.rank}</div>
+                    <div>
+                      <div class="top-opp-title">${opp.title}</div>
+                      <div class="top-opp-brief">${opp.brief}</div>
+                    </div>
+                  </div>
+                  <span class="top-opp-fit-badge">${opp.fit_score}%</span>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Key Decision Makers Table Preview -->
+      <div class="card" style="margin-top: 16px;">
+        <div class="card-header">
+          <h3 class="card-title">Key Decision Makers</h3>
+          <a href="javascript:void(0)" onclick="AccountsPage.setSubTab('decision_makers')" style="font-size: 11px; font-weight: 700;">View All Decision Makers →</a>
+        </div>
+        <div class="card-body" style="padding: 0;">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Designation</th>
+                <th>Department</th>
+                <th>LinkedIn</th>
+                <th>Stage</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${company.decision_makers.slice(0, 4).map(dm => `
+                <tr onclick="window.location.hash='#relationships?id=${dm.id}'" style="cursor: pointer;">
+                  <td>
+                    <div class="dm-profile-cell">
+                      <img src="${dm.avatar || 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='}" class="dm-avatar-sm" />
+                      <span class="dm-name-link">${dm.full_name}</span>
+                    </div>
+                  </td>
+                  <td>${dm.designation}</td>
+                  <td>${dm.department}</td>
+                  <td><a href="${dm.linkedin_url || '#'}" target="_blank" onclick="event.stopPropagation()">Profile</a></td>
+                  <td><span class="badge badge-${dm.relationship_stage.toLowerCase().replace(/[\s-]/g, '_')}">${dm.relationship_stage}</span></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Key Account Metadata -->
+      <div class="card" style="margin-top: 16px;">
+        <div class="card-header">
+          <h3 class="card-title">Key Account Information</h3>
+        </div>
+        <div class="card-body">
+          <div class="account-info-grid">
+            <div class="account-info-item">
+              <span class="info-item-label">Founded</span>
+              <span class="info-item-val">${company.founded_year}</span>
+            </div>
+            <div class="account-info-item">
+              <span class="info-item-label">Company Size</span>
+              <span class="info-item-val">${company.company_size}</span>
+            </div>
+            <div class="account-info-item">
+              <span class="info-item-label">Headquarters</span>
+              <span class="info-item-val">${company.city}, ${company.country}</span>
+            </div>
+            <div class="account-info-item">
+              <span class="info-item-label">Primary Industry</span>
+              <span class="info-item-val">${company.industry}</span>
+            </div>
+            <div class="account-info-item">
+              <span class="info-item-label">Outsourcing Model</span>
+              <span class="info-item-val">${company.outsourcing_model}</span>
+            </div>
+            <div class="account-info-item">
+              <span class="info-item-label">Preferred Regions</span>
+              <span class="info-item-val">${company.preferred_regions}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  static selectAccount(companyId) {
+    this.selectedCompanyId = companyId;
+    this.render(document.getElementById('main-workspace'), { id: companyId });
+  }
+
+  static setSubTab(tab) {
+    this.currentTab = tab;
+    this.render(document.getElementById('main-workspace'), { id: this.selectedCompanyId });
+  }
+
+  static editCompanyCodeModal(companyId, currentCode) {
+    ModalManager.open({
+      title: 'Edit Company Code',
+      contentHtml: `
+        <form onsubmit="event.preventDefault(); AccountsPage.handleSaveCompanyCode(${companyId});">
+          <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 12px;">
+            The Company Code is fully editable and used for internal tracking and short referencing (e.g. CSA, ETC001, FS01).
+          </p>
+          <div class="form-group">
+            <label class="form-label">Company Code</label>
+            <input type="text" id="edit-comp-code-input" class="form-input" value="${currentCode}" required />
+          </div>
+          <div style="text-align: right;">
+            <button type="submit" class="btn btn-primary">Update Code</button>
+          </div>
+        </form>
+      `
+    });
+  }
+
+  static async handleSaveCompanyCode(companyId) {
+    const code = document.getElementById('edit-comp-code-input').value.trim();
+    try {
+      await ApiService.updateCompany(companyId, { company_code: code });
+      ModalManager.close();
+      Toast.show(`Company Code updated to "${code}"!`, 'success');
+      this.render(document.getElementById('main-workspace'), { id: companyId });
+    } catch (e) {
+      Toast.show(e.message, 'error');
+    }
+  }
+
+  static openAddOpportunityModal(companyId) {
+    ModalManager.open({
+      title: 'Add New Business Opportunity',
+      contentHtml: `
+        <form onsubmit="event.preventDefault(); AccountsPage.handleSaveOpportunity(${companyId});">
+          <div class="form-group">
+            <label class="form-label">Opportunity Title</label>
+            <input type="text" id="opp-title" class="form-input" placeholder="e.g. Commercial Campaign - Q3" required />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Opportunity Type</label>
+            <select id="opp-type" class="form-select">
+              <option value="Commercial VFX">Commercial VFX</option>
+              <option value="3D Asset Creation">3D Asset Creation</option>
+              <option value="AI Production">AI Production</option>
+              <option value="Paint & Roto">Paint & Roto</option>
+              <option value="Animation">Animation</option>
+              <option value="VR/XR">VR/XR</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Subtype / Workflow</label>
+            <select id="opp-subtype" class="form-select">
+              <option value="Paint & Roto / Compositing">Paint & Roto / Compositing</option>
+              <option value="3D Asset">3D Asset</option>
+              <option value="AI Commercial">AI Commercial</option>
+              <option value="AI Product Film">AI Product Film</option>
+              <option value="AI 2D Animation">AI 2D Animation</option>
+              <option value="AI Hybrid Production">AI Hybrid Production</option>
+            </select>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">Estimated Value ($ USD)</label>
+              <input type="number" id="opp-val" class="form-input" value="25000" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Stage</label>
+              <select id="opp-stage" class="form-select">
+                <option value="Qualification">Qualification</option>
+                <option value="In Discussion">In Discussion</option>
+                <option value="Proposal Sent">Proposal Sent</option>
+                <option value="Pilot/Test">Pilot/Test</option>
+              </select>
+            </div>
+          </div>
+          <div style="text-align: right;">
+            <button type="submit" class="btn btn-primary">Save Opportunity</button>
+          </div>
+        </form>
+      `
+    });
+  }
+
+  static async handleSaveOpportunity(companyId) {
+    const title = document.getElementById('opp-title').value;
+    const oppType = document.getElementById('opp-type').value;
+    const subtype = document.getElementById('opp-subtype').value;
+    const val = parseFloat(document.getElementById('opp-val').value) || 0;
+    const stage = document.getElementById('opp-stage').value;
+
+    try {
+      await ApiService.createOpportunity({
+        company_id: companyId,
+        title,
+        opportunity_type: oppType,
+        subtype,
+        estimated_value: val,
+        stage,
+        status: 'Active'
+      });
+      ModalManager.close();
+      Toast.show('Opportunity created successfully!', 'success');
+      this.render(document.getElementById('main-workspace'), { id: companyId });
+    } catch (e) {
+      Toast.show(e.message, 'error');
+    }
+  }
+
+  static openNewAccountModal() {
+    ModalManager.open({
+      title: 'Add Target Creative Studio / Account',
+      contentHtml: `
+        <form onsubmit="event.preventDefault(); AccountsPage.handleSaveNewAccount();">
+          <div class="form-group">
+            <label class="form-label">Studio / Company Name</label>
+            <input type="text" id="new-comp-name" class="form-input" required />
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">Company Code (e.g. CSA)</label>
+              <input type="text" id="new-comp-code" class="form-input" placeholder="Editable code" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Country</label>
+              <select id="new-comp-country" class="form-select">
+                <option value="United Kingdom">United Kingdom</option>
+                <option value="United States">United States</option>
+                <option value="Canada">Canada</option>
+                <option value="Australia">Australia</option>
+                <option value="UAE">UAE</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Website</label>
+            <input type="url" id="new-comp-website" class="form-input" placeholder="https://..." />
+          </div>
+          <div style="text-align: right;">
+            <button type="submit" class="btn btn-primary">Create Account</button>
+          </div>
+        </form>
+      `
+    });
+  }
+
+  static async handleSaveNewAccount() {
+    const name = document.getElementById('new-comp-name').value;
+    const code = document.getElementById('new-comp-code').value;
+    const country = document.getElementById('new-comp-country').value;
+    const website = document.getElementById('new-comp-website').value;
+
+    try {
+      const comp = await ApiService.createCompany({
+        company_name: name,
+        company_code: code,
+        country,
+        website,
+        priority: 'High',
+        relationship_status: 'Active',
+        account_health_score: 85
+      });
+      ModalManager.close();
+      Toast.show(`Account "${name}" created!`, 'success');
+      this.selectedCompanyId = comp.id;
+      this.render(document.getElementById('main-workspace'), { id: comp.id });
+    } catch (e) {
+      Toast.show(e.message, 'error');
+    }
+  }
+}
+
+window.AccountsPage = AccountsPage;

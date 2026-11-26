@@ -1,0 +1,274 @@
+/* Accounts / Account Workspace */
+.company-header-card {
+  background: #FFFFFF;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  padding: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.company-profile-summary {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.company-logo-badge {
+  width: 54px;
+  height: 54px;
+  border-radius: 12px;
+  background: #0F172A;
+  color: #FFFFFF;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  flex-shrink: 0;
+}
+
+.company-identity-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.company-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.company-name-heading {
+  font-size: 20px;
+  font-weight: 800;
+  color: var(--text-main);
+}
+
+.company-code-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  background: #F1F5F9;
+  border-radius: 6px;
+  color: var(--text-muted);
+  cursor: pointer;
+  border: 1px dashed var(--border-color);
+}
+
+.company-code-badge:hover {
+  background: #E2E8F0;
+  color: var(--text-main);
+}
+
+.company-meta-links {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.company-meta-links a {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+}
+
+.company-meta-links a:hover {
+  color: var(--primary);
+}
+
+/* 2-Column Matrix & Opportunities Grid */
+.account-overview-grid {
+  display: grid;
+  grid-template-columns: 1.1fr 0.9fr;
+  gap: 20px;
+}
+
+/* Business Fit Matrix Table */
+.fit-matrix-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.fit-matrix-table th {
+  text-align: left;
+  padding: 8px 12px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--text-subtle);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.fit-matrix-table td {
+  padding: 10px 12px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border-light);
+}
+
+.fit-service-name {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.fit-stars {
+  color: #10B981;
+  letter-spacing: 2px;
+}
+
+.fit-score-val {
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+/* Top Opportunity Area Cards */
+.top-opps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.top-opp-card {
+  background: #F8FAFC;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  transition: all var(--transition-fast);
+}
+
+.top-opp-card:hover {
+  background: #FFFFFF;
+  border-color: var(--border-color);
+  box-shadow: var(--shadow-xs);
+}
+
+.top-opp-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.top-opp-rank {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background: #EEF2FF;
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.top-opp-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.top-opp-brief {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.top-opp-fit-badge {
+  font-size: 12px;
+  font-weight: 700;
+  color: #10B981;
+  background: #ECFDF5;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid #A7F3D0;
+}
+
+/* Key Decision Makers Data Table */
+.data-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.data-table th {
+  text-align: left;
+  padding: 10px 14px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--text-subtle);
+  border-bottom: 1px solid var(--border-color);
+  background: #F8FAFC;
+}
+
+.data-table td {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-light);
+  color: var(--text-main);
+}
+
+.data-table tbody tr:hover {
+  background: #F8FAFC;
+}
+
+.dm-profile-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.dm-avatar-sm {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.dm-name-link {
+  font-weight: 700;
+  color: var(--primary);
+}
+
+.dm-name-link:hover {
+  text-decoration: underline;
+}
+
+/* Key Account Info Metadata */
+.account-info-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+}
+
+.account-info-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.info-item-label {
+  font-size: 11px;
+  color: var(--text-subtle);
+  text-transform: uppercase;
+  font-weight: 600;
+}
+
+.info-item-val {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+}

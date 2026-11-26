@@ -1,0 +1,203 @@
+/* Reports & Performance Page */
+.reports-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.report-kpi-card {
+  background: #FFFFFF;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  box-shadow: var(--shadow-xs);
+  min-height: 120px;
+}
+
+.report-kpi-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.report-kpi-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+}
+
+.report-kpi-icon.green { background: #ECFDF5; color: #10B981; }
+.report-kpi-icon.blue { background: #EFF6FF; color: #3B82F6; }
+.report-kpi-icon.amber { background: #FFFBEB; color: #F59E0B; }
+.report-kpi-icon.purple { background: #F5F3FF; color: #8B5CF6; }
+
+.report-kpi-body {
+  margin: 10px 0 6px;
+}
+
+.report-kpi-number {
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--text-main);
+  line-height: 1.1;
+}
+
+.report-kpi-target {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.report-kpi-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* 3-Column Middle Performance Section */
+.reports-section-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 20px;
+  margin-bottom: 20px;
+}
+
+/* Funnel Visualization */
+.funnel-container {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.funnel-stage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  background: #F8FAFC;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-light);
+  font-size: 12px;
+}
+
+.funnel-stage-name {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.funnel-stage-count {
+  font-weight: 700;
+  color: var(--primary);
+}
+
+/* Engagement Overview (LinkedIn vs Email) */
+.engagement-compare-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.engagement-box {
+  background: #F8FAFC;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  padding: 12px;
+}
+
+.engagement-box-title {
+  font-size: 12px;
+  font-weight: 700;
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.engagement-stat-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  padding: 3px 0;
+  color: var(--text-muted);
+}
+
+.engagement-stat-val {
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+/* Monthly Trend Line Chart SVG Container */
+.trend-chart-container {
+  width: 100%;
+  height: 140px;
+  margin-top: 10px;
+}
+
+/* Bottom Nova Analysis & Strategic Recommendations Banner */
+.nova-reports-analysis-card {
+  background: #FFFFFF;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  padding: 20px;
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  gap: 24px;
+}
+
+.analysis-points-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.analysis-point-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-main);
+}
+
+.analysis-point-item svg {
+  color: #10B981;
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
+.recs-points-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.rec-point-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-main);
+}
+
+.rec-point-item svg {
+  color: var(--primary);
+  margin-top: 2px;
+  flex-shrink: 0;
+}

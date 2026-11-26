@@ -1,0 +1,101 @@
+# StressFree BD Copilot v1.0
+
+AI-powered Business Development Operating System built for VFX and Creative Production businesses (Commercial VFX, 3D Asset Creation, Paint & Roto, Animation, AI Production, and VR/XR).
+
+Built around the core BD workflow:
+**Target Account → Decision Maker → LinkedIn Relationship → Opportunity → Meeting → Pilot/Test → Client → Revenue**
+
+---
+
+## Quick Start (Single Click)
+
+Double-click `run.bat` in the root folder, or run in your terminal:
+
+```bash
+run.bat
+```
+
+or with Python:
+
+```bash
+python run.py
+```
+
+The application will start at **`http://localhost:8000`** and open in your default browser automatically.
+
+---
+
+## Development setup and verification
+
+The repository includes sample data in `bd_copilot.db` for local evaluation. Treat it as demo
+data, not live CRM data. Do not commit a `.env` file or a database containing real contact data.
+
+### Windows (PowerShell)
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m pytest -q
+python run.py
+```
+
+### macOS / Linux
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m pytest -q
+python run.py
+```
+
+Tests use a temporary SQLite database created by `tests/conftest.py`; they must never mutate
+`bd_copilot.db`. To refresh the checked-in API contract snapshot:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\record_api_contract.py
+```
+
+If Node.js is installed, check frontend syntax with:
+
+```powershell
+Get-ChildItem frontend\js -Recurse -Filter *.js | ForEach-Object { node --check $_.FullName }
+```
+
+See `docs/BASELINE.md` for the verified baseline, known limitations and safe next steps.
+
+---
+
+## System Architecture
+
+```
+Frontend (Modular HTML5 + Vanilla CSS + Vanilla JS)
+        │
+        ▼ REST API
+FastAPI Backend (Python 3.12)
+        │
+        ▼ ORM Layer
+SQLAlchemy (SQLite default / PostgreSQL ready via DATABASE_URL)
+        │
+        ▼ Intelligence & Automation
+Nova AI Copilot Engine & Alembic Migrations
+```
+
+---
+
+## Approved Navigation & Workspaces
+
+1. **Mission Control (`#mission-control`)**: Answers *"What should I do today?"* — KPI row, 2x5 Pipeline Snapshot, Business Goals with progress tracking, Action Items, and Nova Morning Brief.
+2. **Relationships (`#relationships`)**: Answers *"How do I move this person forward?"* — Lead list with filters (`In Conversation`, `Follow-up`, `Connected`, `Pending`), Lead Header with editable stage, AI Relationship Summary, Recent Activity timeline, and Nova Outreach Drafter.
+3. **Accounts (`#accounts`)**: Answers *"Is this company worth pursuing, and how should I win it?"* — Account list, Company Header with editable **Company Code**, Account Health Score, Business Fit Matrix (Traditional VFX, 3D Assets, AI Commercials, Animation, VR/XR), Top Opportunity Areas, Key Decision Makers table, and Active Opportunities.
+4. **Nova Intelligence (`#intelligence`)**: Answers *"What opportunities or important signals am I missing?"* — Today's Intelligence brief, Live Studio Hiring Signals, Opportunity Radar ranking target accounts, and Natural Language AI search.
+5. **Reports & Performance (`#reports`)**: Answers *"How am I performing?"* — Monthly overview KPIs ($14,200 / $20,000, 71%), Pipeline Funnel, Engagement comparison (LinkedIn vs Email), Top Regions, Top Services, 6-Month Monthly Trend chart, Nova Monthly Analysis, and detailed drill-down drawers.
+6. **Workspace Settings (`#settings`)**: Answers *"How do I configure the system?"* — Card-based configuration for Profile, Business Goals, Target Markets, Service Portfolio, Pipeline Stages, Nova AI preferences, Integrations, and CSV Import/Export with duplicate detection.
+7. **Nova Copilot (Right Dock Panel)**: Global context-aware assistant generating custom connection notes, first messages, follow-up messages, email pitches, meeting agendas, and company dossiers.
+
+---
+
+## API Documentation
+
+When the server is running, visit **`http://localhost:8000/docs`** for interactive Swagger API documentation.

@@ -1,0 +1,336 @@
+/* Right Dock Nova AI Copilot Panel */
+#nova-copilot-panel {
+  grid-area: copilot;
+  background: #FFFFFF;
+  border-left: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  position: relative;
+  z-index: 80;
+  box-shadow: -2px 0 10px rgba(0, 0, 0, 0.02);
+  transition: width var(--transition-normal);
+  overflow: hidden;
+}
+
+/* Copilot Header */
+.copilot-header {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border-light);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.copilot-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.copilot-avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--primary-gradient);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 6px rgba(99, 102, 241, 0.3);
+}
+
+.copilot-avatar svg {
+  width: 16px;
+  height: 16px;
+  fill: #FFFFFF;
+}
+
+.copilot-heading {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.copilot-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.copilot-icon-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-subtle);
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.copilot-icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-main);
+}
+
+/* Copilot Tabs (Assistant vs Insights / Ask Nova) */
+.copilot-tabs {
+  display: flex;
+  border-bottom: 1px solid var(--border-light);
+  padding: 0 16px;
+}
+
+.copilot-tab-item {
+  flex: 1;
+  text-align: center;
+  padding: 10px 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+  transition: all var(--transition-fast);
+}
+
+.copilot-tab-item:hover {
+  color: var(--text-main);
+}
+
+.copilot-tab-item.active {
+  color: var(--primary);
+  border-bottom-color: var(--primary);
+}
+
+/* Copilot Content Stream */
+.copilot-content {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* Context Cards in Assistant */
+.copilot-card {
+  background: #F8FAFC;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 14px;
+}
+
+.copilot-card-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-main);
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.copilot-prompt-actions-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.copilot-action-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  background: #FFFFFF;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-main);
+  cursor: pointer;
+  transition: all var(--transition-fast);
+  text-align: left;
+}
+
+.copilot-action-btn:hover {
+  border-color: var(--primary);
+  background: var(--primary-light);
+  color: var(--primary);
+}
+
+.copilot-action-btn svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  stroke: currentColor;
+}
+
+/* Response Output Bubble */
+.copilot-response-bubble {
+  background: #FFFFFF;
+  border: 1px solid rgba(99, 102, 241, 0.25);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  box-shadow: 0 4px 12px rgba(99, 102, 241, 0.06);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-main);
+}
+
+.copilot-response-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--primary);
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.copilot-copy-btn {
+  font-size: 10px;
+  padding: 3px 8px;
+  background: var(--primary-light);
+  color: var(--primary);
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.copilot-copy-btn:hover {
+  background: #E0E7FF;
+}
+
+.copilot-response-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Quick Signal / Activity Feed Items in Copilot */
+.copilot-feed-item {
+  display: flex;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border-light);
+  font-size: 12px;
+}
+
+.copilot-feed-item:last-child {
+  border-bottom: none;
+}
+
+.feed-icon-circle {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--primary-light);
+  color: var(--primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.feed-icon-circle svg {
+  width: 14px;
+  height: 14px;
+}
+
+.feed-content-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.feed-item-title {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.feed-item-time {
+  font-size: 10px;
+  color: var(--text-subtle);
+}
+
+/* Bottom Input Bar */
+.copilot-input-area {
+  padding: 12px 16px;
+  border-top: 1px solid var(--border-light);
+  background: #FFFFFF;
+}
+
+.copilot-input-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #F8FAFC;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-pill);
+  padding: 6px 8px 6px 14px;
+  transition: all var(--transition-fast);
+}
+
+.copilot-input-box:focus-within {
+  background: #FFFFFF;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.12);
+}
+
+.copilot-input-box input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  font-size: 12px;
+  color: var(--text-main);
+  outline: none;
+}
+
+.copilot-input-icons {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.input-tool-btn {
+  background: transparent;
+  border: none;
+  color: var(--text-subtle);
+  cursor: pointer;
+  padding: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+}
+
+.input-tool-btn:hover {
+  color: var(--text-main);
+}
+
+.copilot-send-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--primary-gradient);
+  border: none;
+  color: #FFFFFF;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 2px 5px rgba(99, 102, 241, 0.3);
+  transition: transform var(--transition-fast);
+}
+
+.copilot-send-btn:hover {
+  transform: scale(1.05);
+}
+
+.copilot-send-btn svg {
+  width: 14px;
+  height: 14px;
+  fill: #FFFFFF;
+}
