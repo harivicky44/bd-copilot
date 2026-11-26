@@ -1,8 +1,8 @@
 # Phase 2B — Truthful CRM Data Foundation, Audit and Time Semantics
 
-**Status:** implemented and verified (outside the final commit-hash line, which is recorded in the follow-up documentation commit).
+**Status:** implemented and verified.
 
-**Implementation commit:** `PENDING_COMMIT`
+**Implementation commit:** `1d074ba`
 
 **Scope:** Phase 2B only. Phase 2C lifecycle work, Phase 2D workflow work, Phase 2E calculated reporting and Phase 2F scale/audit UI were not started.
 
