@@ -1,10 +1,13 @@
-"""Reusable authentication, CSRF and temporary CRM write-gap dependencies."""
+"""Reusable authentication and workspace-context dependencies."""
 
 import datetime
+from dataclasses import dataclass
+from typing import FrozenSet
 
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
+from backend.app.auth.roles import VALID_ROLES, permissions_for_role
 from backend.app.auth.sessions import (
     UNSAFE_METHODS,
     hash_token,
@@ -13,7 +16,24 @@ from backend.app.auth.sessions import (
 )
 from backend.app.config import settings
 from backend.app.database import get_db
-from backend.app.models.models import User, UserSession, utcnow
+from backend.app.models.models import (
+    User,
+    UserSession,
+    Workspace,
+    WorkspaceMembership,
+    utcnow,
+)
+
+
+@dataclass(frozen=True)
+class RequestContext:
+    user: User
+    workspace: Workspace
+    membership: WorkspaceMembership
+    session: UserSession
+    role: str
+    permissions: FrozenSet[str]
+
 
 
 def _unauthenticated() -> HTTPException:
@@ -69,20 +89,84 @@ def get_current_user(
     return session.user
 
 
-def block_unsupported_crm_writes(
-    request: Request,
-    user: User = Depends(get_current_user),
-) -> None:
-    """Authenticate every CRM request and block legacy writes until Slice 1D.
+def get_current_workspace(
+    session: UserSession = Depends(get_current_session),
+    db: Session = Depends(get_db),
+) -> RequestContext:
+    """Resolve the session's active workspace after verifying membership.
 
-    The dependency deliberately runs authentication first, so an anonymous
-    write receives 401 rather than a misleading 409.
+    A workspace ID supplied by the browser in a header, query or body is never
+    consulted here. The only selection sources are the server-side session and
+    an unambiguous single active membership.
     """
-    if request.method in UNSAFE_METHODS:
+    user = session.user
+    if user is None or not user.is_active:
+        raise _unauthenticated()
+
+    memberships = (
+        db.query(WorkspaceMembership)
+        .join(Workspace, Workspace.id == WorkspaceMembership.workspace_id)
+        .filter(
+            WorkspaceMembership.user_id == user.id,
+            WorkspaceMembership.status == "active",
+            Workspace.is_active.is_(True),
+            Workspace.deleted_at.is_(None),
+        )
+        .all()
+    )
+
+    if not memberships:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No active workspace membership is available.",
+        )
+
+    membership = None
+    if session.active_workspace_id is not None:
+        membership = next(
+            (
+                candidate
+                for candidate in memberships
+                if candidate.workspace_id == session.active_workspace_id
+            ),
+            None,
+        )
+        if membership is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="The selected workspace is not available.",
+            )
+    elif len(memberships) == 1:
+        membership = memberships[0]
+        session.active_workspace_id = membership.workspace_id
+        db.commit()
+    else:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=(
-                "Workspace-aware CRM writes are not enabled yet. "
-                "No records were changed."
-            ),
+            detail="Workspace selection is required before accessing CRM data.",
         )
+
+    workspace = membership.workspace
+    if (
+        workspace is None
+        or not workspace.is_active
+        or workspace.deleted_at is not None
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The selected workspace is not available.",
+        )
+    if membership.role not in VALID_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The workspace membership role is not recognized.",
+        )
+
+    return RequestContext(
+        user=user,
+        workspace=workspace,
+        membership=membership,
+        session=session,
+        role=membership.role,
+        permissions=permissions_for_role(membership.role),
+    )

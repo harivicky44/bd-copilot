@@ -76,14 +76,7 @@ Do not place a password in command-line arguments or source control.
 
 ## Temporary CRM write behavior
 
-Until workspace-aware CRUD is implemented (Slice 1D), authenticated unsafe operations on legacy CRM routers return:
-
-```text
-409 Conflict
-{"detail": "Workspace-aware CRM writes are not enabled yet. No records were changed."}
-```
-
-This prevents unhandled 500 responses caused by the new non-null `workspace_id` columns. It does not assign a default workspace and does not bypass database constraints.
+**Superseded by Slice 1C.** The temporary `409` write guard was removed when workspace-aware CRM handling was implemented. See `docs/SLICE_1C_WORKSPACES.md` for current write and permission behavior.
 
 ## Security decisions
 
@@ -99,7 +92,7 @@ This prevents unhandled 500 responses caused by the new non-null `workspace_id` 
 
 ## Tests
 
-`tests/test_auth.py` covers successful login, generic incorrect-password failure, inactive accounts, repeated-failure lockout, throttling, session persistence, expiry, revocation, logout, CSRF, cookie attributes, unauthenticated access and the legacy-write 409 response.
+`tests/test_auth.py` covers successful login, generic incorrect-password failure, inactive accounts, repeated-failure lockout, throttling, session persistence, expiry, revocation, logout, CSRF, cookie attributes, unauthenticated access and authenticated workspace writes.
 
 `tests/test_cli.py` covers initial CLI password setup, Argon2id storage, absence of password output and refusal to overwrite.
 

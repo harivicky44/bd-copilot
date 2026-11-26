@@ -1,7 +1,7 @@
-import datetime
 from typing import Dict, Any, Optional
 from sqlalchemy.orm import Session
-from backend.app.models.models import Lead, Company, Activity, Opportunity, Signal, Task, Goal
+from backend.app.models.models import Lead, Company, Activity, Opportunity, Signal, Task
+from backend.app.services.report_calculator import calculate_monthly_report
 
 class NovaService:
     @staticmethod
@@ -10,11 +10,21 @@ class NovaService:
         lead: Lead,
         company: Company,
         db: Session,
+        workspace_id: int,
         custom_situation: Optional[str] = None
     ) -> Dict[str, Any]:
         # Gathers real context
-        activities = db.query(Activity).filter(Activity.lead_id == lead.id).order_by(Activity.activity_date.desc()).all()
-        signals = db.query(Signal).filter(Signal.company_id == company.id).all()
+        activities = (
+            db.query(Activity)
+            .filter(Activity.workspace_id == workspace_id, Activity.lead_id == lead.id)
+            .order_by(Activity.activity_date.desc())
+            .all()
+        )
+        signals = (
+            db.query(Signal)
+            .filter(Signal.workspace_id == workspace_id, Signal.company_id == company.id)
+            .all()
+        )
         hiring = [s for s in signals if s.signal_type == "Hiring"]
         recent_activity_desc = activities[0].description if activities else "No recent communication recorded."
 
@@ -138,11 +148,27 @@ class NovaService:
     def generate_company_intelligence(
         action_type: str,
         company: Company,
-        db: Session
+        db: Session,
+        workspace_id: int,
     ) -> Dict[str, Any]:
-        decision_makers = db.query(Lead).filter(Lead.company_id == company.id).all()
-        signals = db.query(Signal).filter(Signal.company_id == company.id).all()
-        opps = db.query(Opportunity).filter(Opportunity.company_id == company.id).all()
+        decision_makers = (
+            db.query(Lead)
+            .filter(Lead.workspace_id == workspace_id, Lead.company_id == company.id)
+            .all()
+        )
+        signals = (
+            db.query(Signal)
+            .filter(Signal.workspace_id == workspace_id, Signal.company_id == company.id)
+            .all()
+        )
+        opps = (
+            db.query(Opportunity)
+            .filter(
+                Opportunity.workspace_id == workspace_id,
+                Opportunity.company_id == company.id,
+            )
+            .all()
+        )
 
         if action_type == "company_intel":
             title = f"Nova Intelligence Dossier: {company.company_name}"
@@ -222,60 +248,132 @@ class NovaService:
         entity_id: Optional[int],
         prompt_action: Optional[str],
         custom_message: Optional[str],
-        db: Session
+        db: Session,
+        workspace_id: int,
     ) -> Dict[str, Any]:
         if context_page == "relationships" and entity_id:
-            lead = db.query(Lead).filter(Lead.id == entity_id).first()
+            lead = (
+                db.query(Lead)
+                .filter(Lead.workspace_id == workspace_id, Lead.id == entity_id)
+                .first()
+            )
             if lead:
-                company = db.query(Company).filter(Company.id == lead.company_id).first()
-                return NovaService.generate_outreach(
-                    action_type=prompt_action or "situation",
-                    lead=lead,
-                    company=company,
-                    db=db,
-                    custom_situation=custom_message
+                company = (
+                    db.query(Company)
+                    .filter(
+                        Company.workspace_id == workspace_id,
+                        Company.id == lead.company_id,
+                    )
+                    .first()
                 )
+                if company:
+                    return NovaService.generate_outreach(
+                        action_type=prompt_action or "situation",
+                        lead=lead,
+                        company=company,
+                        db=db,
+                        workspace_id=workspace_id,
+                        custom_situation=custom_message,
+                    )
 
         if context_page == "accounts" and entity_id:
-            company = db.query(Company).filter(Company.id == entity_id).first()
+            company = (
+                db.query(Company)
+                .filter(
+                    Company.workspace_id == workspace_id,
+                    Company.id == entity_id,
+                )
+                .first()
+            )
             if company:
                 return NovaService.generate_company_intelligence(
                     action_type=prompt_action or "intel",
                     company=company,
-                    db=db
+                    db=db,
+                    workspace_id=workspace_id,
                 )
 
         # General / Mission Control / Reports context
         if context_page == "reports":
+            report = calculate_monthly_report(db, workspace_id)
+            overview = report["month_overview"]
+            top_service = report["top_services"][0] if report["top_services"] else None
+            content_lines = [
+                "**Workspace Performance Synthesis:**",
+                "",
+                f"• Revenue: ${overview['revenue_current']:,.0f} of ${overview['revenue_target']:,.0f} "
+                f"({overview['revenue_percentage']}%).",
+                f"• Pipeline leads: {report['pipeline_funnel'][0]['count']}.",
+                f"• Overdue follow-ups: {report['outreach_summary']['overdue_follow_ups']}.",
+            ]
+            if top_service:
+                content_lines.append(
+                    f"• Top service by opportunities: {top_service['service']} "
+                    f"({top_service['opportunities']} opportunities)."
+                )
+            content_lines.append(
+                "• Use the Reports workspace for the full scoped funnel, regions and services."
+            )
             return {
                 "status": "success",
                 "context_page": "reports",
-                "response_title": "Nova Monthly Performance Brief",
-                "content": (
-                    "**Performance Synthesis:**\n\n"
-                    "• **Revenue Target:** $14,200 achieved against $20,000 goal (71%).\n"
-                    "• **Best Region:** United Kingdom ($6,200, 4 meetings, 1 new client).\n"
-                    "• **Strongest Converting Service:** Traditional VFX at 25% win rate.\n"
-                    "• **Key Recommendation:** Follow up with 8 overdue Canadian prospects and book 1 more intro call to secure the monthly target."
-                ),
+                "response_title": "Nova Workspace Performance Brief",
+                "content": "\n".join(content_lines),
                 "suggested_actions": ["View Full Funnel", "Export CSV Report", "Open Relationships"],
-                "metadata": {}
+                "metadata": {"workspace_id": workspace_id},
             }
 
         # Default Mission Control Copilot
+        pending_tasks = (
+            db.query(Task)
+            .filter(Task.workspace_id == workspace_id, Task.status == "Pending")
+            .all()
+        )
+        follow_ups = [
+            task
+            for task in pending_tasks
+            if "follow" in (task.task_type or "").lower()
+            and task.due_date is not None
+        ]
+        leads = db.query(Lead).filter(Lead.workspace_id == workspace_id).all()
+        top_lead = sorted(
+            [lead for lead in leads if lead.next_follow_up_at is not None],
+            key=lambda lead: lead.next_follow_up_at,
+        )[0] if any(lead.next_follow_up_at is not None for lead in leads) else (leads[0] if leads else None)
+
+        if top_lead is not None:
+            top_company = (
+                db.query(Company)
+                .filter(
+                    Company.workspace_id == workspace_id,
+                    Company.id == top_lead.company_id,
+                )
+                .first()
+            )
+            top_priority_line = (
+                f"• **{top_lead.full_name}**"
+                + (f" at **{top_company.company_name}**" if top_company else "")
+                + " is the next relationship to review."
+            )
+            recommended = f"Open {top_lead.full_name}'s relationship record."
+        else:
+            top_priority_line = "• No active lead context is available in this workspace."
+            recommended = "Add a company or lead to begin the workspace pipeline."
+
         return {
             "status": "success",
             "context_page": "mission_control",
-            "response_title": "Good morning, Demo! ☀️",
+            "response_title": "Workspace Morning Brief",
             "content": (
-                "You have **8 follow-ups due today** and **2 unread replies**.\n\n"
+                f"You have **{len(follow_ups)} follow-up tasks** and "
+                f"**{len(leads)} workspace leads**.\n\n"
                 "**Top Priority:**\n"
-                "• **Demo Studio Alpha & Demo Studio Bravo** - Demo Contact 01 replied recently. Follow-up is recommended today.\n\n"
+                f"{top_priority_line}\n\n"
                 "**Suggested Focus:**\n"
-                "• Reconnect with high-potential UK accounts.\n"
-                "• Send revised proposal terms to Demo Contact 06.\n"
-                "• Follow up on pending proposals."
+                "• Review due follow-ups.\n"
+                "• Update the next action on active opportunities.\n"
+                "• Keep relationship notes current."
             ),
-            "suggested_actions": ["Start Working", "View Overdue Follow-ups", "Open Demo Studio Bravo Lead"],
-            "metadata": {}
+            "suggested_actions": ["Start Working", "View Overdue Follow-ups", "Open Relationships"],
+            "metadata": {"workspace_id": workspace_id},
         }

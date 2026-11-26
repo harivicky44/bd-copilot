@@ -4,7 +4,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from sqlalchemy import inspect
-from backend.app.auth.dependencies import block_unsupported_crm_writes, get_current_user
+from backend.app.auth.dependencies import get_current_workspace
+from backend.app.auth.permissions import require_permission
+from backend.app.auth.roles import AI_USE
 from backend.app.config import settings
 from backend.app.database import engine, SessionLocal
 from backend.app.services.seed_data import seed_database
@@ -105,41 +107,36 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Authentication is public; the existing CRM surface requires a session.
+# Authentication is public; the existing CRM surface requires a session and an
+# active, verified workspace membership.
 app.include_router(auth_routes.router, prefix=settings.API_V1_STR)
 
-# Read-only CRM routers require an authenticated session.
-for router_module in (dashboard, intelligence, reports, search):
-    app.include_router(
-        router_module.router,
-        prefix=settings.API_V1_STR,
-        dependencies=[Depends(get_current_user)],
-    )
-
-# Routers containing legacy write endpoints authenticate first, then return a
-# controlled 409 until workspace-aware CRUD is implemented in Slice 1D.
 for router_module in (
+    dashboard,
     leads,
     companies,
     opportunities,
     activities,
     tasks,
     goals,
+    intelligence,
+    reports,
     settings_router,
+    search,
     import_export,
 ):
     app.include_router(
         router_module.router,
         prefix=settings.API_V1_STR,
-        dependencies=[Depends(block_unsupported_crm_writes)],
+        dependencies=[Depends(get_current_workspace)],
     )
 
-# Nova currently performs read-only template generation; it is authenticated
-# but deliberately not treated as a workspace-aware write surface.
+# Nova is read-only template generation here. Viewer roles are denied by the
+# ai.use permission, and every context query is workspace-scoped in Slice 1C.
 app.include_router(
     ai.router,
     prefix=settings.API_V1_STR,
-    dependencies=[Depends(get_current_user)],
+    dependencies=[Depends(require_permission(AI_USE))],
 )
 
 # Mount Frontend static files

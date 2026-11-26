@@ -8,7 +8,7 @@ from backend.app.auth.throttle import login_throttle
 from backend.app.config import settings
 from backend.app.database import SessionLocal
 from backend.app.main import app
-from backend.app.models.models import User, UserSession, utcnow
+from backend.app.models.models import Company, Lead, User, UserSession, utcnow
 
 
 def _login(client, email, password):
@@ -237,15 +237,16 @@ def test_unauthenticated_api_access_is_rejected(client):
     assert client.get("/").status_code == 200
 
 
-def test_legacy_crm_write_requires_csrf_and_returns_controlled_conflict(client, sample_credentials):
+def test_workspace_write_requires_csrf_and_persists_owner_context(client, sample_credentials):
     login = _login(client, sample_credentials["email"], sample_credentials["password"])
     assert login.status_code == 200
     csrf = login.json()["csrf_token"]
 
+    company_id = client.get("/api/companies").json()[0]["id"]
     payload = {
         "first_name": "Slice",
-        "last_name": "OneB",
-        "company_id": 1,
+        "last_name": "OneC",
+        "company_id": company_id,
         "designation": "Producer",
     }
     assert client.post("/api/leads", json=payload).status_code == 403
@@ -255,8 +256,18 @@ def test_legacy_crm_write_requires_csrf_and_returns_controlled_conflict(client, 
         json=payload,
         headers={"X-CSRF-Token": csrf},
     )
-    assert response.status_code == 409
-    assert "not enabled yet" in response.json()["detail"]
+    assert response.status_code == 200, response.text
+    lead_id = response.json()["id"]
+
+    with SessionLocal() as db:
+        lead = db.get(Lead, lead_id)
+        assert lead is not None
+        assert lead.workspace_id == 1
+        assert lead.created_by_user_id == sample_credentials["user_id"]
+        assert lead.owner_id == sample_credentials["user_id"]
+        db.delete(lead)
+        db.commit()
+
 
 
 def test_session_rotation_revokes_the_old_token(auth_client):

@@ -1,123 +1,138 @@
+import datetime
+
 from sqlalchemy.orm import Session
-from backend.app.models.models import Company, Signal, Lead, Opportunity
 
-def get_intelligence_overview(db: Session):
-    # Retrieve top ranked accounts for Opportunity Radar
-    companies = db.query(Company).all()
-    signals = db.query(Signal).order_by(Signal.signal_date.desc()).all()
+from backend.app.models.models import Company, Opportunity, Signal, utcnow
 
-    hiring_signals = [s for s in signals if s.signal_type == "Hiring"]
-    linkedin_signals = [s for s in signals if s.signal_type != "Hiring"]
 
-    opportunity_radar = [
-        {
-            "company_id": 1,
-            "company_name": "Demo Studio Alpha",
-            "company_code": "DEMO01",
-            "country": "United Kingdom",
-            "score": 97,
-            "fit_service": "Commercial VFX / AI Commercial",
-            "recent_signal": "Hiring Commercial VFX Supervisor",
-            "signal_days_ago": 3,
-            "outreach_recommendation": "Pitch AI commercial hybrid workflow & senior compositing capacity."
-        },
-        {
-            "company_id": 2,
-            "company_name": "Demo Studio Bravo",
-            "company_code": "DEMO02",
-            "country": "United Kingdom",
-            "score": 92,
-            "fit_service": "Compositing & Roto Overflow",
-            "recent_signal": "Hiring Senior Compositors (2 Openings)",
-            "signal_days_ago": 2,
-            "outreach_recommendation": "Send follow-up message to Demo Contact 01 referencing September commercial kickoff."
-        },
-        {
-            "company_id": 3,
-            "company_name": "Demo Studio Charlie",
-            "company_code": "DEMO03",
-            "country": "United States",
-            "score": 88,
-            "fit_service": "AI Product Film / 3D Assets",
-            "recent_signal": "Nike 2025 Campaign Announced",
-            "signal_days_ago": 5,
-            "outreach_recommendation": "Share AI style-transfer demo reel with Demo Contact 09."
-        },
-        {
-            "company_id": 4,
-            "company_name": "Demo Studio Delta",
-            "company_code": "DEMO04",
-            "country": "United Kingdom",
-            "score": 85,
-            "fit_service": "Automotive CG / Rig Removal",
-            "recent_signal": "Shared new automotive campaign breakdown",
-            "signal_days_ago": 7,
-            "outreach_recommendation": "Follow up on pending connection request with Demo Contact 03."
-        },
-        {
-            "company_id": 5,
-            "company_name": "Demo Studio Echo",
-            "company_code": "DEMO05",
-            "country": "United Kingdom",
-            "score": 82,
-            "fit_service": "Episodic Roto & Prep Roster",
-            "recent_signal": "Episodic Division Expansion",
-            "signal_days_ago": 4,
-            "outreach_recommendation": "Prepare case studies for upcoming intro call with Demo Contact 10."
-        }
-    ]
+def _days_ago(value: datetime.datetime | None, now: datetime.datetime) -> int:
+    if value is None:
+        return 0
+    return max(0, (now - value).days)
 
-    smart_recommendations = [
-        {
-            "id": 1,
-            "type": "Hiring Action",
-            "title": "Demo Studio Bravo is hiring 2 Senior Compositors in London",
-            "action": "Position Demo Studio as an immediate external compositing overflow partner to alleviate delivery pressure without headcount overhead.",
-            "target_company_id": 2,
-            "target_company_name": "Demo Studio Bravo",
-            "confidence": "98%"
-        },
-        {
-            "id": 2,
-            "type": "Campaign Signal",
-            "title": "Demo Studio Alpha announced Q3 beverage brand campaign",
-            "action": "Offer a rapid 2-day exploratory AI Concept & Styleframe pilot to Demo Contact 02 and Demo Contact 07.",
-            "target_company_id": 1,
-            "target_company_name": "Demo Studio Alpha",
-            "confidence": "95%"
-        },
-        {
-            "id": 3,
-            "type": "Follow-up Signal",
-            "title": "Canadian accounts uncontacted in 14+ days",
-            "action": "Re-engage Demo Contact 04 (Demo Studio Hotel) and Demo Contact 05 (Demo Studio Golf) with updated rate cards and 3D asset showreels.",
-            "target_company_id": 7,
-            "target_company_name": "Demo Studio Golf",
-            "confidence": "88%"
-        }
-    ]
 
-    market_stats = {
-        "active_hiring_studios": 6,
-        "new_signals_this_week": 14,
-        "high_fit_accounts": 12,
-        "top_market": "United Kingdom (62% opportunity volume)"
-    }
+def get_intelligence_overview(db: Session, workspace_id: int):
+    companies = db.query(Company).filter(Company.workspace_id == workspace_id).all()
+    signals = (
+        db.query(Signal)
+        .filter(Signal.workspace_id == workspace_id)
+        .order_by(Signal.signal_date.desc())
+        .all()
+    )
+    opportunities = (
+        db.query(Opportunity)
+        .filter(Opportunity.workspace_id == workspace_id)
+        .all()
+    )
+
+    hiring_signals = [signal for signal in signals if signal.signal_type == "Hiring"]
+    linkedin_signals = [signal for signal in signals if signal.signal_type != "Hiring"]
+    now = utcnow()
+
+    signals_by_company = {}
+    for signal in signals:
+        signals_by_company.setdefault(signal.company_id, signal)
+
+    opportunities_by_company = {}
+    for opportunity in opportunities:
+        opportunities_by_company.setdefault(opportunity.company_id, opportunity)
+
+    radar = []
+    for company in companies:
+        latest_signal = signals_by_company.get(company.id)
+        opportunity = opportunities_by_company.get(company.id)
+        score = int(company.account_health_score or 0)
+        if latest_signal is not None:
+            score = max(score, int(latest_signal.relevance_score or 0))
+        radar.append(
+            {
+                "company_id": company.id,
+                "company_name": company.company_name,
+                "company_code": company.company_code,
+                "country": company.country or "Unknown",
+                "score": min(100, score),
+                "fit_service": opportunity.opportunity_type if opportunity else "General VFX",
+                "recent_signal": latest_signal.title if latest_signal else "No recent signal",
+                "signal_days_ago": _days_ago(latest_signal.signal_date, now) if latest_signal else 0,
+                "outreach_recommendation": (
+                    "Review the latest signal and existing contacts."
+                    if latest_signal
+                    else "Research the account and identify a relevant decision maker."
+                ),
+            }
+        )
+    radar.sort(key=lambda item: item["score"], reverse=True)
+    opportunity_radar = radar[:5]
+
+    smart_recommendations = []
+    for signal in signals[:3]:
+        company = next((item for item in companies if item.id == signal.company_id), None)
+        if company is None:
+            continue
+        smart_recommendations.append(
+            {
+                "id": len(smart_recommendations) + 1,
+                "type": signal.signal_type,
+                "title": signal.title,
+                "action": "Review the signal and decide whether to create a follow-up task.",
+                "target_company_id": company.id,
+                "target_company_name": company.company_name,
+                "confidence": f"{min(100, int(signal.relevance_score or 0))}%",
+            }
+        )
+
+    week_ago = now - datetime.timedelta(days=7)
+    active_hiring_studios = len({signal.company_id for signal in hiring_signals})
+    new_signals_this_week = len(
+        [
+            signal
+            for signal in signals
+            if signal.signal_date is not None and signal.signal_date >= week_ago
+        ]
+    )
+    high_fit_accounts = len(
+        [company for company in companies if (company.account_health_score or 0) >= 85]
+    )
+    country_counts = {}
+    for company in companies:
+        country = company.country or "Unknown"
+        country_counts[country] = country_counts.get(country, 0) + 1
+    top_country = (
+        max(country_counts.items(), key=lambda item: item[1])[0]
+        if country_counts
+        else "No data"
+    )
+
+    if signals:
+        today_summary = (
+            f"{new_signals_this_week} workspace signals were recorded this week across "
+            f"{len({signal.company_id for signal in signals})} accounts."
+        )
+    elif companies:
+        today_summary = "No workspace signals have been recorded yet."
+    else:
+        today_summary = "No accounts or signals are available in this workspace."
 
     return {
-        "today_summary": "14 new company signals detected this week. Demo Studio Bravo and Demo Studio Alpha show the strongest outsourcing signals driven by London commercial hiring deadlines.",
+        "today_summary": today_summary,
         "opportunity_radar": opportunity_radar,
         "hiring_signals": hiring_signals,
         "linkedin_signals": linkedin_signals,
         "smart_recommendations": smart_recommendations,
-        "market_stats": market_stats
+        "market_stats": {
+            "active_hiring_studios": active_hiring_studios,
+            "new_signals_this_week": new_signals_this_week,
+            "high_fit_accounts": high_fit_accounts,
+            "top_market": top_country,
+        },
     }
 
-def process_natural_language_search(query_text: str, db: Session):
+
+def process_natural_language_search(query_text: str, db: Session, workspace_id: int):
     q = query_text.lower()
-    companies = db.query(Company).all()
-    leads = db.query(Lead).all()
-    signals = db.query(Signal).all()
+    companies = db.query(Company).filter(Company.workspace_id == workspace_id).all()
+    leads = db.query(Lead).filter(Lead.workspace_id == workspace_id).all()
+    signals = db.query(Signal).filter(Signal.workspace_id == workspace_id).all()
 
     matched_companies = []
     matched_leads = []
@@ -125,30 +140,51 @@ def process_natural_language_search(query_text: str, db: Session):
     ai_interpretation = ""
 
     if "hiring" in q or "compositor" in q or "producer" in q:
-        ai_interpretation = "Filtered accounts with active hiring signals in compositing and production."
-        matched_signals = [s for s in signals if s.signal_type == "Hiring"]
-        matched_company_ids = {s.company_id for s in matched_signals}
-        matched_companies = [c for c in companies if c.id in matched_company_ids]
+        ai_interpretation = "Filtered workspace accounts with active hiring signals in compositing and production."
+        matched_signals = [signal for signal in signals if signal.signal_type == "Hiring"]
+        matched_company_ids = {signal.company_id for signal in matched_signals}
+        matched_companies = [company for company in companies if company.id in matched_company_ids]
     elif "uk" in q or "london" in q:
-        ai_interpretation = "Showing United Kingdom creative studios and active leads."
-        matched_companies = [c for c in companies if c.country == "United Kingdom"]
-        matched_leads = [l for l in leads if "London" in l.location or "UK" in l.location]
+        ai_interpretation = "Showing workspace companies and leads in the United Kingdom."
+        matched_companies = [company for company in companies if company.country == "United Kingdom"]
+        matched_leads = [
+            lead for lead in leads if "London" in (lead.location or "") or "UK" in (lead.location or "")
+        ]
     elif "ai" in q or "commercial" in q:
-        ai_interpretation = "Identified accounts with AI Production and Commercial VFX opportunities."
-        matched_companies = [c for c in companies if "Commercial" in (c.industry or "") or "Electric" in c.company_name or "Demo Studio Charlie" in c.company_name]
+        ai_interpretation = "Identified workspace accounts with Commercial VFX or AI Production opportunities."
+        matched_companies = [
+            company
+            for company in companies
+            if "Commercial" in (company.industry or "")
+            or "Electric" in company.company_name
+            or "Demo Studio Charlie" in company.company_name
+        ]
     elif "30 days" in q or "follow" in q or "uncontacted" in q:
-        ai_interpretation = "Target accounts requiring re-engagement or follow-up."
-        matched_leads = [l for l in leads if l.relationship_stage in ["Follow-up", "In Conversation"]]
-        matched_companies = [c for c in companies if c.relationship_status in ["Follow-up", "Active"]]
+        ai_interpretation = "Workspace accounts and leads requiring re-engagement or follow-up."
+        matched_leads = [
+            lead for lead in leads if lead.relationship_stage in ["Follow-up", "In Conversation"]
+        ]
+        matched_companies = [
+            company for company in companies if company.relationship_status in ["Follow-up", "Active"]
+        ]
     else:
-        ai_interpretation = f"Search results matching '{query_text}' across companies and contacts."
-        matched_companies = [c for c in companies if q in c.company_name.lower() or (c.company_code and q in c.company_code.lower())]
-        matched_leads = [l for l in leads if q in l.full_name.lower() or q in l.designation.lower()]
+        ai_interpretation = f"Search results matching '{query_text}' within the current workspace."
+        matched_companies = [
+            company
+            for company in companies
+            if q in company.company_name.lower()
+            or (company.company_code and q in company.company_code.lower())
+        ]
+        matched_leads = [
+            lead
+            for lead in leads
+            if q in lead.full_name.lower() or q in lead.designation.lower()
+        ]
 
     return {
         "query": query_text,
         "ai_interpretation": ai_interpretation,
         "matched_companies": matched_companies,
         "matched_leads": matched_leads,
-        "matched_signals": matched_signals
+        "matched_signals": matched_signals,
     }

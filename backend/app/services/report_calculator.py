@@ -1,139 +1,319 @@
+import calendar
 import datetime
+from collections import defaultdict
+
 from sqlalchemy.orm import Session
-from sqlalchemy import func
+
 from backend.app.models.models import (
-    Lead, Company, Opportunity, Activity, Goal, Task
+    Activity,
+    Company,
+    Goal,
+    Lead,
+    Opportunity,
+    Task,
+    utcnow,
 )
 
-def calculate_monthly_report(db: Session, period: str = "This Month"):
-    # Target and current goals
-    revenue_goal = db.query(Goal).filter(Goal.goal_key == "monthly_revenue").first()
-    intro_goal = db.query(Goal).filter(Goal.goal_key == "weekly_intro_calls").first()
-    test_proj_goal = db.query(Goal).filter(Goal.goal_key == "monthly_test_projects").first()
-    new_client_goal = db.query(Goal).filter(Goal.goal_key == "monthly_new_clients").first()
-    reply_rate_goal = db.query(Goal).filter(Goal.goal_key == "reply_rate").first()
 
-    rev_target = revenue_goal.target_value if revenue_goal else 20000.0
-    rev_curr = revenue_goal.current_value if revenue_goal else 14200.0
-    rev_pct = round((rev_curr / rev_target) * 100, 1) if rev_target > 0 else 0.0
+def _goal(db: Session, workspace_id: int, goal_key: str):
+    return (
+        db.query(Goal)
+        .filter(Goal.workspace_id == workspace_id, Goal.goal_key == goal_key)
+        .first()
+    )
 
-    intro_target = int(intro_goal.target_value) if intro_goal else 4
-    intro_curr = int(intro_goal.current_value) if intro_goal else 3
-    intro_pct = round((intro_curr / intro_target) * 100, 1) if intro_target > 0 else 0.0
 
-    test_target = int(test_proj_goal.target_value) if test_proj_goal else 1
+def _pct(current: float, target: float) -> float:
+    return round((current / target) * 100, 1) if target > 0 else 0.0
+
+
+def _month_start(value: datetime.datetime) -> datetime.datetime:
+    return value.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def _next_month(value: datetime.datetime) -> datetime.datetime:
+    if value.month == 12:
+        return value.replace(year=value.year + 1, month=1, day=1)
+    return value.replace(month=value.month + 1, day=1)
+
+
+def _percentage_string(numerator: int, denominator: int) -> str:
+    return f"{round((numerator / denominator) * 100, 1)}%" if denominator else "N/A"
+
+
+def calculate_monthly_report(
+    db: Session,
+    workspace_id: int,
+    period: str = "This Month",
+):
+    now = utcnow()
+    companies = db.query(Company).filter(Company.workspace_id == workspace_id).all()
+    leads = db.query(Lead).filter(Lead.workspace_id == workspace_id).all()
+    activities = db.query(Activity).filter(Activity.workspace_id == workspace_id).all()
+    opportunities = (
+        db.query(Opportunity)
+        .filter(Opportunity.workspace_id == workspace_id)
+        .all()
+    )
+    tasks = db.query(Task).filter(Task.workspace_id == workspace_id).all()
+
+    revenue_goal = _goal(db, workspace_id, "monthly_revenue")
+    intro_goal = _goal(db, workspace_id, "weekly_intro_calls")
+    test_proj_goal = _goal(db, workspace_id, "monthly_test_projects")
+    new_client_goal = _goal(db, workspace_id, "monthly_new_clients")
+    reply_rate_goal = _goal(db, workspace_id, "reply_rate")
+
+    rev_target = revenue_goal.target_value if revenue_goal else 0.0
+    rev_curr = revenue_goal.current_value if revenue_goal else 0.0
+    intro_target = int(intro_goal.target_value) if intro_goal else 0
+    intro_curr = int(intro_goal.current_value) if intro_goal else 0
+    test_target = int(test_proj_goal.target_value) if test_proj_goal else 0
     test_curr = int(test_proj_goal.current_value) if test_proj_goal else 0
-    test_pct = round((test_curr / test_target) * 100, 1) if test_target > 0 else 0.0
-
-    client_target = int(new_client_goal.target_value) if new_client_goal else 1
+    client_target = int(new_client_goal.target_value) if new_client_goal else 0
     client_curr = int(new_client_goal.current_value) if new_client_goal else 0
-    client_pct = round((client_curr / client_target) * 100, 1) if client_target > 0 else 0.0
+    reply_rate_curr = reply_rate_goal.current_value if reply_rate_goal else 0.0
 
-    reply_rate_curr = reply_rate_goal.current_value if reply_rate_goal else 36.0
-
-    # Pipeline Funnel numbers matching reference
+    total_leads = len(leads)
+    in_conversation = len([lead for lead in leads if lead.relationship_stage == "In Conversation"])
+    meetings = len([activity for activity in activities if activity.activity_type == "Meeting"])
+    proposals = len([opp for opp in opportunities if opp.stage == "Proposal Sent"])
+    won = len([opp for opp in opportunities if opp.status == "Won"])
     funnel = [
-        {"stage_name": "Total Leads", "count": 245, "percentage": 100.0},
-        {"stage_name": "In Conversation", "count": 89, "percentage": 36.3},
-        {"stage_name": "Meetings", "count": 41, "percentage": 16.7},
-        {"stage_name": "Proposals", "count": 18, "percentage": 7.3},
-        {"stage_name": "Won", "count": 6, "percentage": 2.4}
+        {"stage_name": "Total Leads", "count": total_leads, "percentage": 100.0 if total_leads else 0.0},
+        {"stage_name": "In Conversation", "count": in_conversation, "percentage": round((in_conversation / total_leads) * 100, 1) if total_leads else 0.0},
+        {"stage_name": "Meetings", "count": meetings, "percentage": round((meetings / total_leads) * 100, 1) if total_leads else 0.0},
+        {"stage_name": "Proposals", "count": proposals, "percentage": round((proposals / total_leads) * 100, 1) if total_leads else 0.0},
+        {"stage_name": "Won", "count": won, "percentage": round((won / total_leads) * 100, 1) if total_leads else 0.0},
     ]
 
-    # Engagement Overview matching reference
+    linkedin_requests = len([a for a in activities if a.activity_type == "Connection Request"])
+    linkedin_accepted = len([a for a in activities if a.activity_type == "Connection Accepted"])
+    linkedin_replies = len([a for a in activities if a.activity_type == "LinkedIn Reply"])
+    linkedin_meetings = len(
+        [a for a in activities if a.activity_type == "Meeting" and (a.channel or "").lower() == "linkedin"]
+    )
+    email_sent = len([a for a in activities if a.activity_type == "Email Sent"])
+    email_replies = len([a for a in activities if a.activity_type == "Email Reply"])
+    email_meetings = len(
+        [a for a in activities if a.activity_type == "Meeting" and (a.channel or "").lower() == "email"]
+    )
     engagement = {
         "linkedin": {
-            "requests_sent": 62,
-            "accepted": 41,
-            "accepted_pct": "66%",
-            "replies": 18,
-            "replies_pct": "29%",
-            "meetings_booked": 5,
-            "active_conversations": 11
+            "requests_sent": linkedin_requests,
+            "accepted": linkedin_accepted,
+            "accepted_pct": _percentage_string(linkedin_accepted, linkedin_requests),
+            "replies": linkedin_replies,
+            "replies_pct": _percentage_string(linkedin_replies, linkedin_requests),
+            "meetings_booked": linkedin_meetings,
+            "active_conversations": in_conversation,
         },
         "email": {
-            "emails_sent": 86,
-            "open_rate": "52%",
-            "replies": 18,
-            "reply_rate": "21%",
-            "meetings_generated": 3
-        }
+            "emails_sent": email_sent,
+            # Opens are not available from CRM records; do not invent them.
+            "open_rate": "N/A",
+            "replies": email_replies,
+            "reply_rate": _percentage_string(email_replies, email_sent),
+            "meetings_generated": email_meetings,
+        },
     }
 
-    # Top Performing Regions
+    companies_by_id = {company.id: company for company in companies}
+    region_stats = defaultdict(lambda: {"meetings": 0, "clients": 0, "revenue": 0.0})
+    for activity in activities:
+        if activity.activity_type != "Meeting":
+            continue
+        company = companies_by_id.get(activity.company_id)
+        if company is not None:
+            region_stats[company.country or "Unknown"]["meetings"] += 1
+    for opp in opportunities:
+        if opp.status != "Won":
+            continue
+        company = companies_by_id.get(opp.company_id)
+        if company is None:
+            continue
+        region = region_stats[company.country or "Unknown"]
+        region["clients"] += 1
+        region["revenue"] += float(opp.estimated_value or 0.0)
+
     regions = [
-        {"region": "United Kingdom", "meetings": 4, "clients": 1, "revenue": 6200.0},
-        {"region": "United States", "meetings": 2, "clients": 0, "revenue": 3800.0},
-        {"region": "Canada", "meetings": 1, "clients": 0, "revenue": 2100.0},
-        {"region": "Australia", "meetings": 1, "clients": 0, "revenue": 1200.0},
-        {"region": "UAE", "meetings": 0, "clients": 0, "revenue": 900.0}
+        {
+            "region": region,
+            "meetings": values["meetings"],
+            "clients": values["clients"],
+            "revenue": round(values["revenue"], 2),
+        }
+        for region, values in sorted(
+            region_stats.items(),
+            key=lambda item: (item[1]["revenue"], item[1]["meetings"]),
+            reverse=True,
+        )[:5]
     ]
 
-    # Top Performing Services
+    service_stats = defaultdict(lambda: {"opportunities": 0, "won": 0})
+    for opp in opportunities:
+        service = opp.opportunity_type or "Unspecified"
+        service_stats[service]["opportunities"] += 1
+        if opp.status == "Won":
+            service_stats[service]["won"] += 1
     services = [
-        {"service": "Traditional VFX", "opportunities": 12, "won": 3, "win_rate": 25.0},
-        {"service": "3D Asset Creation", "opportunities": 8, "won": 2, "win_rate": 25.0},
-        {"service": "AI Production", "opportunities": 6, "won": 1, "win_rate": 16.7},
-        {"service": "2D / 3D Animation", "opportunities": 4, "won": 0, "win_rate": 0.0},
-        {"service": "VR / XR Production", "opportunities": 2, "won": 0, "win_rate": 0.0}
+        {
+            "service": service,
+            "opportunities": values["opportunities"],
+            "won": values["won"],
+            "win_rate": round((values["won"] / values["opportunities"]) * 100, 1)
+            if values["opportunities"]
+            else 0.0,
+        }
+        for service, values in sorted(
+            service_stats.items(),
+            key=lambda item: (item[1]["won"], item[1]["opportunities"]),
+            reverse=True,
+        )[:5]
     ]
 
-    # Monthly Trend (Last 6 Months)
-    monthly_trend = [
-        {"month": "Dec", "revenue": 8500.0, "meetings": 2, "new_clients": 0},
-        {"month": "Jan", "revenue": 11200.0, "meetings": 3, "new_clients": 1},
-        {"month": "Feb", "revenue": 9800.0, "meetings": 2, "new_clients": 0},
-        {"month": "Mar", "revenue": 13400.0, "meetings": 4, "new_clients": 1},
-        {"month": "Apr", "revenue": 10500.0, "meetings": 3, "new_clients": 0},
-        {"month": "May", "revenue": 14200.0, "meetings": 4, "new_clients": 1}
-    ]
+    monthly_trend = []
+    month_cursor = _month_start(now)
+    for offset in range(5, -1, -1):
+        cursor = month_cursor
+        for _ in range(offset):
+            cursor = _month_start(cursor - datetime.timedelta(days=1))
+        month_start = cursor
+        month_end = _next_month(cursor)
+        month_revenue = sum(
+            float(opp.estimated_value or 0.0)
+            for opp in opportunities
+            if opp.status == "Won"
+            and (opp.expected_close_date or opp.updated_at or opp.created_at)
+            and month_start <= (opp.expected_close_date or opp.updated_at or opp.created_at) < month_end
+        )
+        month_meetings = len(
+            [
+                activity
+                for activity in activities
+                if activity.activity_type == "Meeting"
+                and activity.activity_date
+                and month_start <= activity.activity_date < month_end
+            ]
+        )
+        month_clients = len(
+            [
+                opp
+                for opp in opportunities
+                if opp.status == "Won"
+                and (opp.expected_close_date or opp.updated_at or opp.created_at)
+                and month_start <= (opp.expected_close_date or opp.updated_at or opp.created_at) < month_end
+            ]
+        )
+        monthly_trend.append(
+            {
+                "month": calendar.month_abbr[month_start.month],
+                "revenue": round(month_revenue, 2),
+                "meetings": month_meetings,
+                "new_clients": month_clients,
+            }
+        )
 
-    # Outreach Summary
+    outreach_target_goal = _goal(db, workspace_id, "outreach_target")
+    outreach_target = int(outreach_target_goal.target_value) if outreach_target_goal else 0
+    completed_outreach = len(
+        [
+            activity
+            for activity in activities
+            if activity.activity_type in {"Connection Request", "LinkedIn Message", "Email Sent"}
+        ]
+    )
+    follow_ups_pending = len(
+        [
+            task
+            for task in tasks
+            if task.status == "Pending" and "follow" in (task.task_type or "").lower()
+        ]
+    )
+    overdue_follow_ups = len(
+        [
+            task
+            for task in tasks
+            if task.status == "Pending"
+            and "follow" in (task.task_type or "").lower()
+            and task.due_date is not None
+            and task.due_date < now
+        ]
+    )
+    new_connections = len(
+        [
+            activity
+            for activity in activities
+            if activity.activity_type == "Connection Accepted"
+            and activity.activity_date
+            and activity.activity_date >= now - datetime.timedelta(days=30)
+        ]
+    )
     outreach = {
-        "outreach_target": 100,
-        "completed": 68,
-        "completed_percentage": 68.0,
-        "follow_ups_pending": 24,
-        "overdue_follow_ups": 8,
-        "new_connections": 41
+        "outreach_target": outreach_target,
+        "completed": completed_outreach,
+        "completed_percentage": _pct(completed_outreach, outreach_target) if outreach_target else 0.0,
+        "follow_ups_pending": follow_ups_pending,
+        "overdue_follow_ups": overdue_follow_ups,
+        "new_connections": new_connections,
     }
 
-    # Nova Monthly Analysis & Recommendations
-    nova_analysis = [
-        "Revenue has reached 71% of the monthly goal with one week remaining.",
-        "Traditional VFX continues to deliver the highest conversion rate (25%).",
-        "United Kingdom is the top performing region with 4 meetings and 1 new client.",
-        "Canadian outreach shows high initial interest but requires stronger follow-up cadences.",
-        "AI Production opportunities are increasing; target 1 commercial pilot this month."
-    ]
+    health_scores = [company.account_health_score for company in companies if company.account_health_score is not None]
+    bd_health_score = round(sum(health_scores) / len(health_scores)) if health_scores else 0
+    if bd_health_score >= 80:
+        bd_health_label = "Excellent"
+    elif bd_health_score >= 60:
+        bd_health_label = "Good"
+    elif bd_health_score > 0:
+        bd_health_label = "Needs attention"
+    else:
+        bd_health_label = "No data"
 
-    recommendations = [
-        "Book 1 more intro call this week to achieve the monthly target.",
-        "Follow up with Canadian prospects contacted more than 14 days ago.",
-        "Prioritize Traditional VFX messaging in upcoming outbound outreach.",
-        "Identify one AI Production prospect for a rapid 2-day proof-of-concept test project.",
-        "Re-engage high-priority UK accounts before month-end."
-    ]
+    nova_analysis = []
+    recommendations = []
+    if total_leads:
+        nova_analysis.append(
+            f"The workspace has {total_leads} leads, with {in_conversation} in active conversation."
+        )
+    if revenue_goal:
+        nova_analysis.append(
+            f"Revenue goal progress is {_pct(rev_curr, rev_target)}% of the configured monthly target."
+        )
+    if services:
+        top_service = services[0]
+        nova_analysis.append(
+            f"{top_service['service']} is the leading service by opportunity count."
+        )
+    if not nova_analysis:
+        nova_analysis.append("No CRM records are available for this workspace yet.")
+
+    if rev_target > 0 and rev_curr < rev_target:
+        recommendations.append("Review the remaining revenue target with the team.")
+    if overdue_follow_ups:
+        recommendations.append(f"Clear {overdue_follow_ups} overdue follow-up task(s).")
+    if proposals:
+        recommendations.append("Review opportunities with proposals sent.")
+    if not recommendations:
+        recommendations.append("Keep the workspace pipeline current and add the next action.")
 
     return {
         "period": period,
         "month_overview": {
             "revenue_current": rev_curr,
             "revenue_target": rev_target,
-            "revenue_percentage": rev_pct,
+            "revenue_percentage": _pct(rev_curr, rev_target),
             "intro_calls_current": intro_curr,
             "intro_calls_target": intro_target,
-            "intro_calls_percentage": intro_pct,
+            "intro_calls_percentage": _pct(intro_curr, intro_target),
             "pilot_projects_current": test_curr,
             "pilot_projects_target": test_target,
-            "pilot_projects_percentage": test_pct,
+            "pilot_projects_percentage": _pct(test_curr, test_target),
             "new_clients_current": client_curr,
             "new_clients_target": client_target,
-            "new_clients_percentage": client_pct,
+            "new_clients_percentage": _pct(client_curr, client_target),
             "reply_rate_current": reply_rate_curr,
-            "reply_rate_change": "+8% vs last month",
-            "bd_health_score": 86,
-            "bd_health_label": "Excellent"
+            "reply_rate_change": "No comparison available",
+            "bd_health_score": bd_health_score,
+            "bd_health_label": bd_health_label,
         },
         "pipeline_funnel": funnel,
         "engagement": engagement,
@@ -142,5 +322,5 @@ def calculate_monthly_report(db: Session, period: str = "This Month"):
         "monthly_trend": monthly_trend,
         "outreach_summary": outreach,
         "nova_analysis": nova_analysis,
-        "recommendations": recommendations
+        "recommendations": recommendations,
     }

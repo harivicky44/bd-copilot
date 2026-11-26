@@ -1,12 +1,37 @@
 from typing import List, Optional
+
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy.orm import Session
 from sqlalchemy import or_
+from sqlalchemy.orm import Session
+
+from backend.app.auth.dependencies import RequestContext, get_current_workspace
+from backend.app.auth.permissions import (
+    ensure_can_delete_record,
+    ensure_can_update_record,
+    require_permission,
+)
+from backend.app.auth.roles import CRM_CREATE
 from backend.app.database import get_db
-from backend.app.models.models import Lead, Company, Activity, Task, Opportunity
-from backend.app.schemas.schemas import LeadOut, LeadDetailOut, LeadCreate, LeadUpdate, ActivityOut, TaskOut, OpportunityOut
+from backend.app.models.models import Activity, Company, Lead, Opportunity, Task
+from backend.app.schemas.schemas import (
+    ActivityOut,
+    LeadCreate,
+    LeadDetailOut,
+    LeadOut,
+    LeadUpdate,
+    OpportunityOut,
+    TaskOut,
+)
+from backend.app.services.workspace_scope import (
+    ensure_no_foreign_lead_children,
+    get_company_or_404,
+    get_lead_or_404,
+    scoped_query,
+    validate_assignee,
+)
 
 router = APIRouter(prefix="/leads", tags=["Leads & Relationships"])
+
 
 @router.get("", response_model=List[LeadOut])
 def get_leads(
@@ -15,9 +40,15 @@ def get_leads(
     company_id: Optional[int] = Query(None, description="Filter by company ID"),
     priority: Optional[str] = Query(None, description="Filter by priority"),
     search: Optional[str] = Query(None, description="Search by name, title, company"),
-    db: Session = Depends(get_db)
+    ctx: RequestContext = Depends(get_current_workspace),
+    db: Session = Depends(get_db),
 ):
-    query = db.query(Lead)
+    query = scoped_query(db, Lead, ctx)
+    needs_company_join = bool(country or search)
+    if needs_company_join:
+        query = query.join(Company, Lead.company_id == Company.id).filter(
+            Company.workspace_id == ctx.workspace.id
+        )
 
     if stage and stage.lower() != "all":
         # Handle stage mapping like "in_conversation" -> "In Conversation"
@@ -29,12 +60,15 @@ def get_leads(
     if company_id:
         query = query.filter(Lead.company_id == company_id)
 
+    if country:
+        query = query.filter(Company.country.ilike(f"%{country}%"))
+
     if priority:
         query = query.filter(Lead.priority.ilike(f"%{priority}%"))
 
     if search:
         s = f"%{search}%"
-        query = query.join(Company, Lead.company_id == Company.id).filter(
+        query = query.filter(
             or_(
                 Lead.full_name.ilike(s),
                 Lead.first_name.ilike(s),
@@ -43,32 +77,72 @@ def get_leads(
                 Lead.department.ilike(s),
                 Lead.email.ilike(s),
                 Company.company_name.ilike(s),
-                Company.company_code.ilike(s)
+                Company.company_code.ilike(s),
             )
         )
 
     leads = query.order_by(Lead.updated_at.desc()).all()
     results = []
-    for l in leads:
-        lead_out = LeadOut.model_validate(l)
-        lead_out.company_name = l.company.company_name if l.company else None
-        lead_out.company_code = l.company.company_code if l.company else None
-        lead_out.activities_count = len(l.activities)
-        lead_out.tasks_count = len(l.tasks)
-        lead_out.opportunities_count = len(l.opportunities)
+    for lead in leads:
+        lead_out = LeadOut.model_validate(lead)
+        same_workspace_company = (
+            lead.company
+            if lead.company and lead.company.workspace_id == ctx.workspace.id
+            else None
+        )
+        lead_out.company_name = same_workspace_company.company_name if same_workspace_company else None
+        lead_out.company_code = same_workspace_company.company_code if same_workspace_company else None
+        lead_out.activities_count = (
+            db.query(Activity)
+            .filter(Activity.workspace_id == ctx.workspace.id, Activity.lead_id == lead.id)
+            .count()
+        )
+        lead_out.tasks_count = (
+            db.query(Task)
+            .filter(Task.workspace_id == ctx.workspace.id, Task.lead_id == lead.id)
+            .count()
+        )
+        lead_out.opportunities_count = (
+            db.query(Opportunity)
+            .filter(
+                Opportunity.workspace_id == ctx.workspace.id,
+                Opportunity.lead_id == lead.id,
+            )
+            .count()
+        )
         results.append(lead_out)
     return results
 
-@router.get("/{lead_id}", response_model=LeadDetailOut)
-def get_lead_detail(lead_id: int, db: Session = Depends(get_db)):
-    lead = db.query(Lead).filter(Lead.id == lead_id).first()
-    if not lead:
-        raise HTTPException(status_code=404, detail="Lead not found")
 
-    company = lead.company
-    activities = db.query(Activity).filter(Activity.lead_id == lead_id).order_by(Activity.activity_date.desc()).all()
-    tasks = db.query(Task).filter(Task.lead_id == lead_id).order_by(Task.due_date.asc()).all()
-    opps = db.query(Opportunity).filter(Opportunity.lead_id == lead_id).all()
+@router.get("/{lead_id}", response_model=LeadDetailOut)
+def get_lead_detail(
+    lead_id: int,
+    ctx: RequestContext = Depends(get_current_workspace),
+    db: Session = Depends(get_db),
+):
+    lead = get_lead_or_404(db, ctx, lead_id)
+    company = (
+        lead.company
+        if lead.company and lead.company.workspace_id == ctx.workspace.id
+        else None
+    )
+    activities = (
+        scoped_query(db, Activity, ctx)
+        .filter(Activity.lead_id == lead_id)
+        .order_by(Activity.activity_date.desc())
+        .all()
+    )
+    tasks = (
+        scoped_query(db, Task, ctx)
+        .filter(Task.lead_id == lead_id)
+        .order_by(Task.due_date.asc())
+        .all()
+    )
+    opps = (
+        scoped_query(db, Opportunity, ctx)
+        .filter(Opportunity.lead_id == lead_id)
+        .all()
+    )
 
     lead_out = LeadDetailOut.model_validate(lead)
     lead_out.company_name = company.company_name if company else None
@@ -87,92 +161,117 @@ def get_lead_detail(lead_id: int, db: Session = Depends(get_db)):
             "industry": company.industry,
             "location": f"{company.city}, {company.country}",
             "health_score": company.account_health_score,
-            "ai_summary": company.ai_summary
+            "ai_summary": company.ai_summary,
         }
 
     act_outs = []
-    for a in activities:
-        act_out = ActivityOut.model_validate(a)
+    for activity in activities:
+        act_out = ActivityOut.model_validate(activity)
         act_out.company_name = company.company_name if company else None
         act_out.lead_name = lead.full_name
         act_outs.append(act_out)
 
     task_outs = []
-    for t in tasks:
-        t_out = TaskOut.model_validate(t)
-        t_out.lead_name = lead.full_name
-        t_out.company_name = company.company_name if company else None
-        task_outs.append(t_out)
+    for task in tasks:
+        task_out = TaskOut.model_validate(task)
+        task_out.lead_name = lead.full_name
+        task_out.company_name = company.company_name if company else None
+        task_outs.append(task_out)
 
     opp_outs = []
-    for o in opps:
-        o_out = OpportunityOut.model_validate(o)
-        o_out.company_name = company.company_name if company else None
-        o_out.lead_name = lead.full_name
-        opp_outs.append(o_out)
+    for opp in opps:
+        opp_out = OpportunityOut.model_validate(opp)
+        opp_out.company_name = company.company_name if company else None
+        opp_out.lead_name = lead.full_name
+        opp_outs.append(opp_out)
 
     lead_out.recent_activities = act_outs
     lead_out.tasks = task_outs
     lead_out.opportunities = opp_outs
-
     return lead_out
 
+
 @router.post("", response_model=LeadOut)
-def create_lead(lead_in: LeadCreate, db: Session = Depends(get_db)):
-    full_name = f"{lead_in.first_name} {lead_in.last_name}"
+def create_lead(
+    lead_in: LeadCreate,
+    ctx: RequestContext = Depends(require_permission(CRM_CREATE)),
+    db: Session = Depends(get_db),
+):
+    company = get_company_or_404(db, ctx, lead_in.company_id)
+    data = lead_in.model_dump()
+    requested_owner_id = data.pop("owner_id", None)
+    data.pop("company_id", None)
+    data.pop("full_name", None)
+    owner_id = validate_assignee(db, ctx, requested_owner_id)
+
     new_lead = Lead(
-        company_id=lead_in.company_id,
-        first_name=lead_in.first_name,
-        last_name=lead_in.last_name,
-        full_name=full_name,
-        designation=lead_in.designation,
-        department=lead_in.department,
-        linkedin_url=lead_in.linkedin_url,
-        email=lead_in.email,
-        phone=lead_in.phone,
-        location=lead_in.location,
-        relationship_stage=lead_in.relationship_stage,
-        priority=lead_in.priority,
-        notes=lead_in.notes,
-        owner_id=lead_in.owner_id
+        **data,
+        company_id=company.id,
+        full_name=f"{lead_in.first_name} {lead_in.last_name}",
+        owner_id=owner_id,
+        workspace_id=ctx.workspace.id,
+        created_by_user_id=ctx.user.id,
     )
     db.add(new_lead)
     db.commit()
     db.refresh(new_lead)
 
     out = LeadOut.model_validate(new_lead)
-    out.company_name = new_lead.company.company_name if new_lead.company else None
-    out.company_code = new_lead.company.company_code if new_lead.company else None
+    out.company_name = company.company_name
+    out.company_code = company.company_code
     return out
 
+
 @router.put("/{lead_id}", response_model=LeadOut)
-def update_lead(lead_id: int, update_data: LeadUpdate, db: Session = Depends(get_db)):
-    lead = db.query(Lead).filter(Lead.id == lead_id).first()
-    if not lead:
-        raise HTTPException(status_code=404, detail="Lead not found")
+def update_lead(
+    lead_id: int,
+    update_data: LeadUpdate,
+    ctx: RequestContext = Depends(get_current_workspace),
+    db: Session = Depends(get_db),
+):
+    lead = get_lead_or_404(db, ctx, lead_id)
+    ensure_can_update_record(ctx, lead)
 
-    data_dict = update_data.dict(exclude_unset=True)
-    if "first_name" in data_dict or "last_name" in data_dict:
-        fn = data_dict.get("first_name", lead.first_name)
-        ln = data_dict.get("last_name", lead.last_name)
-        lead.full_name = f"{fn} {ln}"
+    data = update_data.model_dump(exclude_unset=True)
+    if "company_id" in data:
+        if data["company_id"] is None:
+            raise HTTPException(
+                status_code=422,
+                detail="company_id cannot be null.",
+            )
+        get_company_or_404(db, ctx, data["company_id"])
 
-    for key, value in data_dict.items():
+    if "first_name" in data or "last_name" in data:
+        first_name = data.get("first_name", lead.first_name)
+        last_name = data.get("last_name", lead.last_name)
+        lead.full_name = f"{first_name} {last_name}"
+
+    for key, value in data.items():
         setattr(lead, key, value)
 
     db.commit()
     db.refresh(lead)
 
     out = LeadOut.model_validate(lead)
-    out.company_name = lead.company.company_name if lead.company else None
-    out.company_code = lead.company.company_code if lead.company else None
+    same_workspace_company = (
+        lead.company
+        if lead.company and lead.company.workspace_id == ctx.workspace.id
+        else None
+    )
+    out.company_name = same_workspace_company.company_name if same_workspace_company else None
+    out.company_code = same_workspace_company.company_code if same_workspace_company else None
     return out
 
+
 @router.delete("/{lead_id}")
-def delete_lead(lead_id: int, db: Session = Depends(get_db)):
-    lead = db.query(Lead).filter(Lead.id == lead_id).first()
-    if not lead:
-        raise HTTPException(status_code=404, detail="Lead not found")
+def delete_lead(
+    lead_id: int,
+    ctx: RequestContext = Depends(get_current_workspace),
+    db: Session = Depends(get_db),
+):
+    lead = get_lead_or_404(db, ctx, lead_id)
+    ensure_can_delete_record(ctx)
+    ensure_no_foreign_lead_children(db, ctx, lead_id)
     db.delete(lead)
     db.commit()
     return {"status": "success", "message": f"Lead {lead_id} deleted successfully"}
