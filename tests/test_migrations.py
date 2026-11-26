@@ -1,0 +1,318 @@
+import sqlite3
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _alembic_config(database_path: Path) -> Config:
+    config = Config(str(PROJECT_ROOT / "backend" / "alembic.ini"))
+    config.set_main_option("script_location", str(PROJECT_ROOT / "backend" / "alembic"))
+    config.set_main_option("sqlalchemy.url", f"sqlite:///{database_path.as_posix()}")
+    return config
+
+
+def _create_legacy_database(database_path: Path) -> None:
+    config = _alembic_config(database_path)
+    command.upgrade(config, "0001")
+
+    connection = sqlite3.connect(database_path)
+    connection.execute("PRAGMA foreign_keys=OFF")
+    connection.execute(
+        "INSERT INTO users (id, name, email, designation) VALUES (1, 'Legacy Owner', 'owner@example.test', 'BD Director')"
+    )
+    connection.execute(
+        "INSERT INTO companies (id, company_code, company_name) VALUES (1, 'LEG001', 'Legacy Studio')"
+    )
+    connection.execute(
+        """
+        INSERT INTO leads (
+            id, company_id, first_name, last_name, full_name, designation,
+            email, owner_id, relationship_stage
+        ) VALUES (1, 1, 'Legacy', 'Contact', 'Legacy Contact', 'Producer',
+                  'contact@example.test', 1, 'In Conversation')
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO activities (id, lead_id, company_id, activity_type, description)
+        VALUES (1, 1, 1, 'Note', 'Legacy activity')
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO opportunities (
+            id, company_id, lead_id, opportunity_type, title, stage, status
+        ) VALUES (1, 1, 1, 'Commercial VFX', 'Legacy Opportunity', 'Qualification', 'Active')
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO tasks (id, lead_id, company_id, title, status, owner_id)
+        VALUES (1, 1, 1, 'Legacy task', 'Pending', 1)
+        """
+    )
+    connection.execute(
+        "INSERT INTO goals (id, goal_key, title, target_value) VALUES (1, 'monthly_revenue', 'Revenue', 10000)"
+    )
+    connection.execute(
+        """
+        INSERT INTO signals (id, company_id, signal_type, title, description)
+        VALUES (1, 1, 'Hiring', 'Legacy signal', 'Legacy signal description')
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO settings (id, "key", value_json) VALUES (1, 'target_markets', '[]')
+        """
+    )
+    connection.commit()
+    connection.close()
+
+
+def _upgraded_database(database_path: Path) -> None:
+    _create_legacy_database(database_path)
+    command.upgrade(_alembic_config(database_path), "head")
+
+
+def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_path):
+    database_path = tmp_path / "fresh.db"
+    command.upgrade(_alembic_config(database_path), "head")
+
+    connection = sqlite3.connect(database_path)
+    connection.execute("PRAGMA foreign_keys=ON")
+
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0002",)
+    tables = {
+        row[0]
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )
+    }
+    assert {
+        "workspaces",
+        "workspace_memberships",
+        "workspace_invitations",
+        "user_sessions",
+        "user_tokens",
+        "audit_events",
+        "companies",
+        "leads",
+        "activities",
+        "opportunities",
+        "tasks",
+        "goals",
+        "signals",
+        "settings",
+    } <= tables
+
+    assert connection.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0] == 0
+    for table in (
+        "companies",
+        "leads",
+        "activities",
+        "opportunities",
+        "tasks",
+        "goals",
+        "signals",
+        "settings",
+    ):
+        columns = {
+            row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')
+        }
+        assert "workspace_id" in columns
+        assert connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0] == 0
+
+    assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+    connection.close()
+
+
+def test_existing_database_upgrade_preserves_rows_ids_and_relationships(tmp_path):
+    database_path = tmp_path / "legacy.db"
+    _upgraded_database(database_path)
+
+    connection = sqlite3.connect(database_path)
+    connection.execute("PRAGMA foreign_keys=ON")
+
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0002",)
+    assert connection.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0] == 1
+    assert connection.execute("SELECT COUNT(*) FROM workspace_memberships").fetchone()[0] == 1
+    assert connection.execute(
+        "SELECT name, slug, owner_user_id, is_demo FROM workspaces"
+    ).fetchone() == ("Default Workspace", "default", 1, 1)
+    assert connection.execute(
+        "SELECT workspace_id, user_id, role, status FROM workspace_memberships"
+    ).fetchone() == (1, 1, "Owner", "active")
+
+    expected_counts = {
+        "users": 1,
+        "companies": 1,
+        "leads": 1,
+        "activities": 1,
+        "opportunities": 1,
+        "tasks": 1,
+        "goals": 1,
+        "signals": 1,
+        "settings": 1,
+    }
+    for table, expected in expected_counts.items():
+        assert connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0] == expected
+
+    for table in (
+        "companies",
+        "leads",
+        "activities",
+        "opportunities",
+        "tasks",
+        "goals",
+        "signals",
+        "settings",
+    ):
+        assert connection.execute(
+            f'SELECT COUNT(*) FROM "{table}" WHERE workspace_id IS NULL'
+        ).fetchone()[0] == 0
+        assert connection.execute(
+            f'SELECT DISTINCT workspace_id FROM "{table}"'
+        ).fetchall() == [(1,)]
+
+    assert connection.execute(
+        "SELECT company_id, lead_id FROM opportunities WHERE id = 1"
+    ).fetchone() == (1, 1)
+    assert connection.execute(
+        "SELECT company_id, lead_id FROM activities WHERE id = 1"
+    ).fetchone() == (1, 1)
+    assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+    connection.close()
+
+
+def test_upgrade_refuses_to_invent_an_owner_for_legacy_crm_rows(tmp_path):
+    database_path = tmp_path / "no_owner.db"
+    config = _alembic_config(database_path)
+    command.upgrade(config, "0001")
+
+    connection = sqlite3.connect(database_path)
+    connection.execute(
+        "INSERT INTO companies (id, company_name) VALUES (1, 'Unowned Studio')"
+    )
+    connection.commit()
+    connection.close()
+
+    with pytest.raises(RuntimeError, match="no user exists"):
+        command.upgrade(config, "head")
+
+    connection = sqlite3.connect(database_path)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0001",)
+    assert connection.execute("SELECT COUNT(*) FROM companies").fetchone()[0] == 1
+    assert connection.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='workspaces'"
+    ).fetchone() is None
+    connection.close()
+
+
+def test_workspace_scoped_uniqueness_and_foreign_keys(tmp_path):
+    database_path = tmp_path / "constraints.db"
+    _upgraded_database(database_path)
+
+    connection = sqlite3.connect(database_path)
+    connection.execute("PRAGMA foreign_keys=ON")
+
+    # Second workspace is allowed to reuse a setting/goal key.
+    connection.execute(
+        """
+        INSERT INTO workspaces (name, slug, owner_user_id, is_demo, is_active)
+        VALUES ('Second', 'second', 1, 0, 1)
+        """
+    )
+    second_id = connection.execute(
+        "SELECT id FROM workspaces WHERE slug = 'second'"
+    ).fetchone()[0]
+    connection.execute(
+        'INSERT INTO settings (workspace_id, "key", value_json) VALUES (?, ?, ?)',
+        (second_id, "target_markets", "[]"),
+    )
+    connection.execute(
+        "INSERT INTO goals (workspace_id, goal_key, title) VALUES (?, ?, ?)",
+        (second_id, "monthly_revenue", "Second Revenue"),
+    )
+    connection.commit()
+
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute(
+            'INSERT INTO settings (workspace_id, "key", value_json) VALUES (1, ?, ?)',
+            ("target_markets", "[]"),
+        )
+    connection.rollback()
+
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute(
+            "INSERT INTO goals (workspace_id, goal_key, title) VALUES (1, ?, ?)",
+            ("monthly_revenue", "Duplicate"),
+        )
+    connection.rollback()
+
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute(
+            "INSERT INTO companies (workspace_id, company_name) VALUES (999999, 'Orphan')"
+        )
+    connection.rollback()
+
+    with pytest.raises(sqlite3.IntegrityError):
+        connection.execute("DELETE FROM workspaces WHERE id = 1")
+    connection.rollback()
+
+    assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+    connection.close()
+
+
+def test_downgrade_restores_legacy_shape_and_preserves_crm_rows(tmp_path):
+    database_path = tmp_path / "rollback.db"
+    _upgraded_database(database_path)
+    command.downgrade(_alembic_config(database_path), "0001")
+
+    connection = sqlite3.connect(database_path)
+    connection.execute("PRAGMA foreign_keys=ON")
+
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0001",)
+    tables = {
+        row[0]
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )
+    }
+    assert {
+        "workspaces",
+        "workspace_memberships",
+        "workspace_invitations",
+        "user_sessions",
+        "user_tokens",
+        "audit_events",
+    }.isdisjoint(tables)
+
+    expected_counts = {
+        "users": 1,
+        "companies": 1,
+        "leads": 1,
+        "activities": 1,
+        "opportunities": 1,
+        "tasks": 1,
+        "goals": 1,
+        "signals": 1,
+        "settings": 1,
+    }
+    for table, expected in expected_counts.items():
+        assert connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0] == expected
+
+    lead_columns = {
+        row[1] for row in connection.execute('PRAGMA table_info("leads")')
+    }
+    assert "workspace_id" not in lead_columns
+    assert "created_by_user_id" not in lead_columns
+    settings_indexes = {
+        row[1] for row in connection.execute('PRAGMA index_list("settings")')
+    }
+    assert "ix_settings_key" in settings_indexes
+    assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+    connection.close()

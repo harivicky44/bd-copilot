@@ -2,7 +2,8 @@ import json
 import datetime
 from sqlalchemy.orm import Session
 from backend.app.models.models import (
-    User, Company, Lead, Activity, Opportunity, Task, Goal, Signal, Setting
+    User, Workspace, WorkspaceMembership,
+    Company, Lead, Activity, Opportunity, Task, Goal, Signal, Setting
 )
 
 def seed_database(db: Session):
@@ -21,6 +22,27 @@ def seed_database(db: Session):
     db.add(main_user)
     db.commit()
     db.refresh(main_user)
+
+    # 1b. Seed Default Workspace and Owner membership
+    workspace = Workspace(
+        name="Default Workspace",
+        slug="default",
+        owner_user_id=main_user.id,
+        is_demo=True,
+    )
+    db.add(workspace)
+    db.commit()
+    db.refresh(workspace)
+
+    membership = WorkspaceMembership(
+        workspace_id=workspace.id,
+        user_id=main_user.id,
+        role="Owner",
+        status="active",
+        joined_at=datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None),
+    )
+    db.add(membership)
+    db.commit()
 
     # 2. Seed Companies
     companies_data = [
@@ -204,14 +226,19 @@ def seed_database(db: Session):
 
     company_objs = {}
     for c_data in companies_data:
-        comp = Company(**c_data)
+        comp = Company(
+            **c_data,
+            workspace_id=workspace.id,
+            created_by_user_id=main_user.id,
+            owner_id=main_user.id,
+        )
         db.add(comp)
         db.commit()
         db.refresh(comp)
         company_objs[comp.company_code] = comp
 
     # 3. Seed Leads
-    now = datetime.datetime.utcnow()
+    now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
     leads_data = [
         {
             "company_id": company_objs['DEMO02'].id,
@@ -427,7 +454,11 @@ def seed_database(db: Session):
 
     lead_objs = {}
     for l_data in leads_data:
-        lead = Lead(**l_data)
+        lead = Lead(
+            **l_data,
+            workspace_id=workspace.id,
+            created_by_user_id=main_user.id,
+        )
         db.add(lead)
         db.commit()
         db.refresh(lead)
@@ -506,7 +537,11 @@ def seed_database(db: Session):
     ]
 
     for a_data in activities_data:
-        act = Activity(**a_data)
+        act = Activity(
+            **a_data,
+            workspace_id=workspace.id,
+            created_by_user_id=main_user.id,
+        )
         db.add(act)
     db.commit()
 
@@ -605,7 +640,12 @@ def seed_database(db: Session):
     ]
 
     for opp_data in opportunities_data:
-        opp = Opportunity(**opp_data)
+        opp = Opportunity(
+            **opp_data,
+            workspace_id=workspace.id,
+            created_by_user_id=main_user.id,
+            owner_id=main_user.id,
+        )
         db.add(opp)
     db.commit()
 
@@ -679,7 +719,11 @@ def seed_database(db: Session):
     ]
 
     for t_data in tasks_data:
-        t = Task(**t_data)
+        t = Task(
+            **t_data,
+            workspace_id=workspace.id,
+            created_by_user_id=main_user.id,
+        )
         db.add(t)
     db.commit()
 
@@ -733,7 +777,11 @@ def seed_database(db: Session):
     ]
 
     for g_data in goals_data:
-        g = Goal(**g_data)
+        g = Goal(
+            **g_data,
+            workspace_id=workspace.id,
+            created_by_user_id=main_user.id,
+        )
         db.add(g)
     db.commit()
 
@@ -791,7 +839,11 @@ def seed_database(db: Session):
     ]
 
     for s_data in signals_data:
-        s = Signal(**s_data)
+        s = Signal(
+            **s_data,
+            workspace_id=workspace.id,
+            created_by_user_id=main_user.id,
+        )
         db.add(s)
     db.commit()
 
@@ -850,6 +902,10 @@ def seed_database(db: Session):
     ]
 
     for st_data in settings_data:
-        st = Setting(**st_data)
+        st = Setting(
+            **st_data,
+            workspace_id=workspace.id,
+            updated_by_user_id=main_user.id,
+        )
         db.add(st)
     db.commit()

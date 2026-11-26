@@ -10,11 +10,79 @@ import shutil
 import tempfile
 from pathlib import Path
 
+import pytest
+from alembic import command
+from alembic.config import Config
+
 TEST_DB_DIR = Path(tempfile.mkdtemp(prefix="bd_copilot_tests_"))
 TEST_DB_PATH = TEST_DB_DIR / "bd_copilot_test.db"
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB_PATH.as_posix()}"
 os.environ["ENVIRONMENT"] = "test"
+os.environ["SESSION_COOKIE_SECURE"] = "false"
+os.environ["SESSION_COOKIE_SAMESITE"] = "lax"
+
+# The app refuses to start on an unmigrated schema. Run the real migrations
+# against the isolated test database before test modules import the app.
+_alembic_config = Config(str(PROJECT_ROOT / "backend" / "alembic.ini"))
+_alembic_config.set_main_option(
+    "script_location", str(PROJECT_ROOT / "backend" / "alembic")
+)
+_alembic_config.set_main_option("sqlalchemy.url", os.environ["DATABASE_URL"])
+command.upgrade(_alembic_config, "head")
+
+TEST_PASSWORD = "CorrectHorseBatteryStaple!2026"
+
+
+@pytest.fixture
+def client():
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def sample_credentials(client):
+    """Reset the seeded sample user to a known active test credential."""
+    from backend.app.auth.passwords import hash_password
+    from backend.app.auth.throttle import login_throttle
+    from backend.app.database import SessionLocal
+    from backend.app.models.models import User
+
+    login_throttle.clear()
+    with SessionLocal() as db:
+        user = db.query(User).order_by(User.id).first()
+        assert user is not None, "Seeded sample user is missing"
+        user.password_hash = hash_password(TEST_PASSWORD)
+        user.is_active = True
+        user.failed_login_count = 0
+        user.locked_until = None
+        db.commit()
+        return {
+            "email": user.email,
+            "password": TEST_PASSWORD,
+            "user_id": user.id,
+        }
+
+
+@pytest.fixture
+def auth_client(client, sample_credentials):
+    response = client.post(
+        "/api/auth/login",
+        json={
+            "email": sample_credentials["email"],
+            "password": sample_credentials["password"],
+        },
+    )
+    assert response.status_code == 200, response.text
+    csrf_token = response.json()["csrf_token"]
+    client.headers.update({"X-CSRF-Token": csrf_token})
+    yield client
+    client.headers.pop("X-CSRF-Token", None)
+    client.cookies.clear()
 
 
 def pytest_sessionfinish(session, exitstatus):

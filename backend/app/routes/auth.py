@@ -1,0 +1,141 @@
+"""Local email/password authentication and session lifecycle endpoints."""
+
+import datetime
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from backend.app.auth.dependencies import get_current_session
+from backend.app.auth.passwords import verify_dummy_password, verify_password
+from backend.app.auth.schemas import AuthResponse, LoginRequest, MessageResponse, UserOut
+from backend.app.auth.sessions import (
+    clear_auth_cookies,
+    create_session,
+    revoke_session,
+    set_auth_cookies,
+)
+from backend.app.auth.throttle import login_throttle
+from backend.app.config import settings
+from backend.app.database import get_db
+from backend.app.models.models import User, UserSession, utcnow
+
+
+router = APIRouter(prefix="/auth", tags=["Authentication"])
+
+
+def _generic_login_error() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid email or password",
+    )
+
+
+def _client_key(request: Request) -> str:
+    if request.client is None or not request.client.host:
+        return "unknown"
+    return request.client.host
+
+
+@router.post("/login", response_model=AuthResponse)
+def login(
+    payload: LoginRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    client_key = _client_key(request)
+    login_throttle.hit(client_key)
+
+    user = (
+        db.query(User)
+        .filter(func.lower(User.email) == payload.email)
+        .first()
+    )
+    now = utcnow()
+
+    if user is None:
+        verify_dummy_password(payload.password)
+        raise _generic_login_error()
+
+    if user.locked_until is not None and user.locked_until > now:
+        # Perform a verification anyway so locked and unknown accounts do not
+        # become trivially distinguishable by response timing.
+        if user.password_hash:
+            verify_password(payload.password, user.password_hash)
+        else:
+            verify_dummy_password(payload.password)
+        raise _generic_login_error()
+
+    if not user.password_hash:
+        verify_dummy_password(payload.password)
+        raise _generic_login_error()
+
+    if not verify_password(payload.password, user.password_hash):
+        user.failed_login_count = (user.failed_login_count or 0) + 1
+        if user.failed_login_count >= max(1, settings.LOGIN_MAX_FAILED_ATTEMPTS):
+            user.locked_until = now + datetime.timedelta(
+                minutes=max(1, settings.LOGIN_LOCKOUT_MINUTES)
+            )
+        db.commit()
+        raise _generic_login_error()
+
+    # Do not reveal whether a valid password belongs to an inactive account.
+    if not user.is_active:
+        raise _generic_login_error()
+
+    login_throttle.reset(client_key)
+    user.failed_login_count = 0
+    user.locked_until = None
+    user.last_login_at = now
+    db.commit()
+
+    session, session_token, csrf_token = create_session(db, user, request)
+    set_auth_cookies(response, session_token, csrf_token, session.expires_at)
+    response.headers["Cache-Control"] = "no-store"
+
+    return AuthResponse(
+        user=UserOut.model_validate(user),
+        csrf_token=csrf_token,
+        expires_at=session.expires_at,
+    )
+
+
+@router.get("/me", response_model=UserOut)
+def current_user(
+    response: Response,
+    session: UserSession = Depends(get_current_session),
+):
+    response.headers["Cache-Control"] = "no-store"
+    return UserOut.model_validate(session.user)
+
+
+@router.post("/logout", response_model=MessageResponse)
+def logout(
+    response: Response,
+    session: UserSession = Depends(get_current_session),
+    db: Session = Depends(get_db),
+):
+    revoke_session(db, session)
+    clear_auth_cookies(response)
+    response.headers["Cache-Control"] = "no-store"
+    return MessageResponse(status="success", message="Logged out.")
+
+
+@router.post("/session/rotate", response_model=AuthResponse)
+def rotate_session(
+    request: Request,
+    response: Response,
+    session: UserSession = Depends(get_current_session),
+    db: Session = Depends(get_db),
+):
+    user = session.user
+    new_session, session_token, csrf_token = create_session(db, user, request)
+    revoke_session(db, session)
+    set_auth_cookies(response, session_token, csrf_token, new_session.expires_at)
+    response.headers["Cache-Control"] = "no-store"
+    return AuthResponse(
+        user=UserOut.model_validate(user),
+        csrf_token=csrf_token,
+        expires_at=new_session.expires_at,
+    )

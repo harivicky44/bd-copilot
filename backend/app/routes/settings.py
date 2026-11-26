@@ -65,7 +65,17 @@ def update_profile(data: Dict[str, Any] = Body(...), db: Session = Depends(get_d
 
     db.commit()
     db.refresh(user)
-    return {"status": "success", "profile": user}
+    return {
+        "status": "success",
+        "profile": {
+            "id": user.id,
+            "name": user.name,
+            "email": user.email,
+            "designation": user.designation,
+            "timezone": user.timezone,
+            "avatar": user.avatar,
+        },
+    }
 
 @router.put("/{key}")
 def update_setting(key: str, data: Any = Body(...), db: Session = Depends(get_db)):
