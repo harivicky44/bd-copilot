@@ -17,12 +17,15 @@ from backend.app.crm_constants import (
     OPPORTUNITY_STAGES,
     OPPORTUNITY_STATUSES,
     SIGNAL_TYPES,
+    SUPPORTED_CURRENCIES,
     TASK_PRIORITIES,
     TASK_STATUSES,
     TASK_TYPES,
     clean_optional_text,
     is_email,
     is_http_url,
+    normalize_currency,
+    normalize_currency_pair,
 )
 from backend.app.schemas.common import APIModel as BaseModel
 from backend.app.schemas.team import AuditEventOut
@@ -54,6 +57,7 @@ class ActivityCreate(BaseModel):
     activity_date: Optional[datetime] = None
     lead_id: Optional[int] = None
     company_id: int
+    opportunity_id: Optional[int] = None
 
     @field_validator("activity_type")
     @classmethod
@@ -88,6 +92,9 @@ class ActivityUpdate(BaseModel):
     subject: Optional[str] = None
     description: Optional[str] = None
     activity_date: Optional[datetime] = None
+    lead_id: Optional[int] = None
+    company_id: Optional[int] = None
+    opportunity_id: Optional[int] = None
 
     @field_validator("activity_type")
     @classmethod
@@ -130,11 +137,17 @@ class ActivityOut(BaseModel):
     id: int
     lead_id: Optional[int] = None
     company_id: int
+    opportunity_id: Optional[int] = None
     company_name: Optional[str] = None
     lead_name: Optional[str] = None
+    opportunity_name: Optional[str] = None
     provenance: Dict[str, str] = Field(default_factory=dict)
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class ActivityDetailOut(ActivityOut):
+    audit_events: List[AuditEventOut] = []
 
 
 # --- OPPORTUNITY SCHEMAS ---
@@ -144,6 +157,7 @@ class OpportunityBase(BaseModel):
     title: str
     description: Optional[str] = None
     estimated_value: Optional[float] = None
+    currency: Optional[str] = None
     probability: Optional[int] = None
     stage: Optional[str] = None
     status: Optional[str] = None
@@ -168,6 +182,14 @@ class OpportunityBase(BaseModel):
         if value is not None and value < 0:
             raise ValueError("Estimated value cannot be negative.")
         return value
+
+    @field_validator("currency")
+    @classmethod
+    def validate_currency(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = normalize_currency(value)
+        if cleaned and cleaned not in SUPPORTED_CURRENCIES:
+            raise ValueError("Unsupported currency code.")
+        return cleaned
 
     @field_validator("probability", "fit_score")
     @classmethod
@@ -206,6 +228,14 @@ class OpportunityCreate(OpportunityBase):
     lead_id: Optional[int] = None
     owner_id: Optional[int] = None
 
+    @model_validator(mode="after")
+    def validate_value_currency(self):
+        try:
+            normalize_currency_pair(self.estimated_value, self.currency)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
+        return self
+
 
 class OpportunityUpdate(BaseModel):
     opportunity_type: Optional[str] = None
@@ -213,6 +243,7 @@ class OpportunityUpdate(BaseModel):
     title: Optional[str] = None
     description: Optional[str] = None
     estimated_value: Optional[float] = None
+    currency: Optional[str] = None
     probability: Optional[int] = None
     stage: Optional[str] = None
     status: Optional[str] = None
@@ -220,6 +251,8 @@ class OpportunityUpdate(BaseModel):
     confidence: Optional[str] = None
     next_action: Optional[str] = None
     expected_close_date: Optional[datetime] = None
+    outcome_reason: Optional[str] = None
+    outcome_at: Optional[datetime] = None
     owner_id: Optional[int] = None
 
     @field_validator("estimated_value")
@@ -228,6 +261,14 @@ class OpportunityUpdate(BaseModel):
         if value is not None and value < 0:
             raise ValueError("Estimated value cannot be negative.")
         return value
+
+    @field_validator("currency")
+    @classmethod
+    def validate_currency(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = normalize_currency(value)
+        if cleaned and cleaned not in SUPPORTED_CURRENCIES:
+            raise ValueError("Unsupported currency code.")
+        return cleaned
 
     @field_validator("probability", "fit_score")
     @classmethod
@@ -261,11 +302,34 @@ class OpportunityUpdate(BaseModel):
         return cleaned
 
 
+class OpportunityHistoryOut(BaseModel):
+    id: int
+    event_type: str
+    from_stage: Optional[str] = None
+    to_stage: Optional[str] = None
+    from_status: Optional[str] = None
+    to_status: Optional[str] = None
+    outcome_reason: Optional[str] = None
+    note: Optional[str] = None
+    occurred_at: Optional[datetime] = None
+    actor_user_id: Optional[int] = None
+    actor_name: Optional[str] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class OpportunityOut(OpportunityBase):
     id: int
     company_id: int
     lead_id: Optional[int] = None
     owner_id: Optional[int] = None
+    owner_name: Optional[str] = None
+    created_by_user_id: Optional[int] = None
+    created_by_name: Optional[str] = None
+    outcome_at: Optional[datetime] = None
+    outcome_reason: Optional[str] = None
+    outcome_by_user_id: Optional[int] = None
+    outcome_by_name: Optional[str] = None
     company_name: Optional[str] = None
     lead_name: Optional[str] = None
     provenance: Dict[str, str] = Field(default_factory=dict)
@@ -273,6 +337,51 @@ class OpportunityOut(OpportunityBase):
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class StageTransitionRequest(BaseModel):
+    stage: str
+    note: Optional[str] = Field(default=None, max_length=500)
+
+    @field_validator("stage")
+    @classmethod
+    def validate_stage(cls, value: str) -> str:
+        cleaned = clean_optional_text(value)
+        if cleaned not in OPPORTUNITY_STAGES:
+            raise ValueError("Unsupported opportunity stage.")
+        return cleaned
+
+
+class OutcomeRequest(BaseModel):
+    status: str
+    outcome_reason: str = Field(min_length=1, max_length=2000)
+    outcome_at: datetime
+    final_value: Optional[float] = None
+    currency: Optional[str] = None
+
+    @field_validator("status")
+    @classmethod
+    def validate_status(cls, value: str) -> str:
+        cleaned = clean_optional_text(value)
+        if cleaned not in {"Won", "Lost"}:
+            raise ValueError("Outcome status must be Won or Lost.")
+        return cleaned
+
+    @field_validator("outcome_reason")
+    @classmethod
+    def validate_reason(cls, value: str) -> str:
+        cleaned = clean_optional_text(value)
+        if not cleaned:
+            raise ValueError("An outcome reason is required.")
+        return cleaned
+
+    @field_validator("currency")
+    @classmethod
+    def validate_currency(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = normalize_currency(value)
+        if cleaned and cleaned not in SUPPORTED_CURRENCIES:
+            raise ValueError("Unsupported currency code.")
+        return cleaned
 
 
 # --- TASK SCHEMAS ---
@@ -318,6 +427,7 @@ class TaskBase(BaseModel):
 class TaskCreate(TaskBase):
     lead_id: Optional[int] = None
     company_id: Optional[int] = None
+    opportunity_id: Optional[int] = None
     owner_id: Optional[int] = None
 
 class TaskUpdate(BaseModel):
@@ -328,6 +438,9 @@ class TaskUpdate(BaseModel):
     priority: Optional[str] = None
     status: Optional[str] = None
     owner_id: Optional[int] = None
+    lead_id: Optional[int] = None
+    company_id: Optional[int] = None
+    opportunity_id: Optional[int] = None
 
     @field_validator("title")
     @classmethod
@@ -367,13 +480,30 @@ class TaskOut(TaskBase):
     id: int
     lead_id: Optional[int] = None
     company_id: Optional[int] = None
+    opportunity_id: Optional[int] = None
     lead_name: Optional[str] = None
     company_name: Optional[str] = None
+    opportunity_name: Optional[str] = None
+    owner_name: Optional[str] = None
+    created_by_name: Optional[str] = None
+    due_state: str = "no_due_date"
+    is_overdue: bool = False
     created_at: datetime
     completed_at: Optional[datetime] = None
     provenance: Dict[str, str] = Field(default_factory=dict)
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class TaskDetailOut(TaskOut):
+    audit_events: List[AuditEventOut] = []
+
+
+class OpportunityDetailOut(OpportunityOut):
+    stage_history: List[OpportunityHistoryOut] = []
+    activities: List[ActivityOut] = []
+    tasks: List[TaskOut] = []
+    audit_events: List[AuditEventOut] = []
 
 
 # --- LEAD SCHEMAS ---
@@ -1005,7 +1135,9 @@ class RegionPerformance(BaseModel):
     region: str
     meetings: int
     clients: int
-    revenue: float
+    revenue: Optional[float] = None
+    currency: Optional[str] = None
+    mixed_currency: bool = False
 
 class ServicePerformance(BaseModel):
     service: str
@@ -1023,7 +1155,9 @@ class OutreachSummary(BaseModel):
 
 class MonthlyTrendPoint(BaseModel):
     month: str
-    revenue: float
+    revenue: Optional[float] = None
+    currency: Optional[str] = None
+    mixed_currency: bool = False
     meetings: int
     new_clients: int
 

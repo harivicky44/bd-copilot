@@ -80,3 +80,40 @@ def local_date_range_to_naive_utc(
 ) -> tuple[datetime.datetime, datetime.datetime]:
     start, end = local_date_range_to_utc(start_date, end_date, timezone_name)
     return naive_utc(start), naive_utc(end)
+
+
+def local_today_range_naive_utc(
+    timezone_name: str,
+    now: datetime.datetime | None = None,
+) -> tuple[datetime.datetime, datetime.datetime, datetime.date]:
+    """Return today's exclusive UTC range and local date for an IANA timezone."""
+    tz = parse_iana_timezone(timezone_name)
+    current = ensure_utc(now) or datetime.datetime.now(UTC)
+    local_date = current.astimezone(tz).date()
+    start, end = local_date_range_to_naive_utc(local_date, local_date, timezone_name)
+    return start, end, local_date
+
+
+def task_due_state(
+    due_date: datetime.datetime | None,
+    status: str | None,
+    timezone_name: str,
+    now: datetime.datetime | None = None,
+) -> str:
+    """Classify a task due date honestly for the user's local timezone."""
+    if status in {"Completed", "Cancelled"}:
+        return "completed" if status == "Completed" else "cancelled"
+    if due_date is None:
+        return "no_due_date"
+
+    due_aware = ensure_utc(due_date)
+    current = ensure_utc(now) or datetime.datetime.now(UTC)
+    if due_aware is None:
+        return "no_due_date"
+    if due_aware < current:
+        return "overdue"
+
+    tz = parse_iana_timezone(timezone_name)
+    if due_aware.astimezone(tz).date() == current.astimezone(tz).date():
+        return "due_today"
+    return "upcoming"

@@ -300,10 +300,29 @@ class ApiService {
     return this.request('/activities', { method: 'POST', body: JSON.stringify(data) });
   }
 
+  static getActivityDetail(activityId) {
+    return this.request(`/activities/${activityId}`);
+  }
+
+  static updateActivity(activityId, data) {
+    return this.request(`/activities/${activityId}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  static deleteActivity(activityId) {
+    return this.request(`/activities/${activityId}`, { method: 'DELETE' });
+  }
+
   // Opportunities
   static getOpportunities(params = {}) {
     const query = new URLSearchParams(params).toString();
     return this.request(`/opportunities${query ? `?${query}` : ''}`);
+  }
+
+  static getOpportunityDetail(oppId) {
+    return this.request(`/opportunities/${oppId}`);
   }
 
   static createOpportunity(data) {
@@ -314,6 +333,24 @@ class ApiService {
     return this.request(`/opportunities/${oppId}`, { method: 'PUT', body: JSON.stringify(data) });
   }
 
+  static transitionOpportunityStage(oppId, data) {
+    return this.request(`/opportunities/${oppId}/stage`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  static recordOpportunityOutcome(oppId, data) {
+    return this.request(`/opportunities/${oppId}/outcome`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  static getOpportunityDeletionImpact(oppId) {
+    return this.request(`/opportunities/${oppId}/deletion-impact`);
+  }
+
   static deleteOpportunity(oppId) {
     return this.request(`/opportunities/${oppId}`, { method: 'DELETE' });
   }
@@ -322,6 +359,10 @@ class ApiService {
   static getTasks(params = {}) {
     const query = new URLSearchParams(params).toString();
     return this.request(`/tasks${query ? `?${query}` : ''}`);
+  }
+
+  static getTaskDetail(taskId) {
+    return this.request(`/tasks/${taskId}`);
   }
 
   static createTask(data) {

@@ -34,6 +34,37 @@ def get_configured_services(db: Session, workspace_id: int) -> list[str]:
     return [name.strip() for name in names if name and name.strip()]
 
 
+def _pipeline_summary(opportunities) -> dict:
+    by_currency = {}
+    uncurrencied = 0.0
+    for opportunity in opportunities:
+        value = opportunity.estimated_value
+        if value is None:
+            continue
+        if opportunity.currency:
+            by_currency[opportunity.currency] = (
+                by_currency.get(opportunity.currency, 0.0) + float(value)
+            )
+        else:
+            uncurrencied += float(value)
+    mixed = uncurrencied > 0 or len(by_currency) > 1
+    pipeline_value = None
+    pipeline_currency = None
+    if not mixed and len(by_currency) == 1:
+        pipeline_currency, pipeline_value = next(iter(by_currency.items()))
+        pipeline_value = round(pipeline_value, 2)
+    elif not mixed and not by_currency:
+        pipeline_value = 0.0
+    return {
+        "pipeline_value": pipeline_value,
+        "pipeline_currency": pipeline_currency,
+        "pipeline_by_currency": {
+            code: round(value, 2) for code, value in by_currency.items()
+        },
+        "pipeline_mixed_currency": mixed,
+    }
+
+
 def build_company_assessment(db: Session, workspace_id: int, company: Company) -> dict:
     decision_makers = (
         db.query(Lead)
@@ -75,14 +106,14 @@ def build_company_assessment(db: Session, workspace_id: int, company: Company) -
             continue
         open_matching = [opp for opp in matching if opp.status == "Active"]
         won_matching = [opp for opp in matching if opp.status == "Won"]
-        pipeline_value = sum(float(opp.estimated_value or 0) for opp in open_matching)
+        pipeline = _pipeline_summary(open_matching)
         matrix.append(
             {
                 "service": service,
                 "opportunity_count": len(matching),
                 "open_opportunity_count": len(open_matching),
                 "won_opportunity_count": len(won_matching),
-                "pipeline_value": round(pipeline_value, 2),
+                **pipeline,
                 "assessment": "rule_based",
                 "rationale": (
                     f"Based on {len(matching)} recorded opportunity(ies) for this service; "
@@ -107,6 +138,7 @@ def build_company_assessment(db: Session, workspace_id: int, company: Company) -
                 "title": opportunity.title,
                 "opportunity_type": opportunity.opportunity_type,
                 "estimated_value": opportunity.estimated_value,
+                "currency": opportunity.currency,
                 "stage": opportunity.stage,
                 "status": opportunity.status,
                 "brief": (

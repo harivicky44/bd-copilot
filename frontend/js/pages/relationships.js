@@ -341,11 +341,99 @@ class RelationshipsPage {
                 <span class="timeline-event-time">${escapeHtml(formatDateTime(activity.activity_date))} • ${escapeHtml(AppState.memberName(activity.created_by_user_id))}</span>
               </div>
               <p class="timeline-event-desc">${escapeHtml(activity.description)}</p>
+              <div style="display: flex; gap: 6px; margin-top: 6px;">
+                ${AppState.canEditRecord(activity)
+                  ? `<button class="btn btn-sm btn-ghost" style="font-size: 10px; padding: 2px 6px;" onclick="RelationshipsPage.openEditActivityModal(${activity.id})">Edit</button>`
+                  : ''}
+                ${AppState.can('crm.delete')
+                  ? `<button class="btn btn-sm btn-ghost" style="font-size: 10px; padding: 2px 6px; color: #DC2626;" onclick="RelationshipsPage.openDeleteActivityModal(${activity.id})">Delete</button>`
+                  : ''}
+              </div>
             </div>
           </div>
         `).join('')}
       </div>
     `;
+  }
+
+  static openEditActivityModal(activityId) {
+    if (!AppState.can('crm.update') && AppState.role !== 'Member') {
+      Toast.show('Your role cannot edit activities.', 'error');
+      return;
+    }
+    ApiService.getActivityDetail(activityId).then((activity) => {
+      if (!AppState.canEditRecord(activity)) {
+        Toast.show('You cannot edit this activity.', 'error');
+        return;
+      }
+      ModalManager.open({
+        title: 'Edit Activity',
+        contentHtml: `
+          <form onsubmit="event.preventDefault(); RelationshipsPage.saveActivityEdit(${activityId});">
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+              <div class="form-group"><label class="form-label">Activity Type</label>
+                <select id="activity-edit-type" class="form-select">${['Call', 'Meeting', 'Email Sent', 'Email Reply', 'LinkedIn Message', 'LinkedIn Reply', 'Proposal', 'Follow-up', 'Note', 'Other'].map((type) => `<option value="${type}" ${activity.activity_type === type ? 'selected' : ''}>${type}</option>`).join('')}</select>
+              </div>
+              <div class="form-group"><label class="form-label">Channel</label>
+                <select id="activity-edit-channel" class="form-select"><option value="">Not recorded</option>${['LinkedIn', 'Email', 'Meeting', 'Phone', 'System'].map((channel) => `<option value="${channel}" ${activity.channel === channel ? 'selected' : ''}>${channel}</option>`).join('')}</select>
+              </div>
+            </div>
+            <div class="form-group"><label class="form-label">Subject</label><input id="activity-edit-subject" class="form-input" value="${escapeHtml(activity.subject || '')}" /></div>
+            <div class="form-group"><label class="form-label">Description</label><textarea id="activity-edit-description" class="form-textarea" rows="4" required>${escapeHtml(activity.description)}</textarea></div>
+            <div class="form-group"><label class="form-label">Activity Date</label><input id="activity-edit-date" type="datetime-local" class="form-input" value="${formatDateTimeInput(activity.activity_date)}" /></div>
+            <div style="text-align: right;"><button class="btn btn-primary" type="submit">Save Activity</button></div>
+          </form>
+        `,
+      });
+    }).catch((error) => Toast.show(error.message || 'Unable to load activity.', 'error'));
+  }
+
+  static async saveActivityEdit(activityId) {
+    const payload = {
+      activity_type: document.getElementById('activity-edit-type').value,
+      channel: document.getElementById('activity-edit-channel').value || null,
+      subject: document.getElementById('activity-edit-subject').value.trim() || null,
+      description: document.getElementById('activity-edit-description').value.trim(),
+      activity_date: document.getElementById('activity-edit-date').value
+        ? zonedDateTimeToUtcISO(document.getElementById('activity-edit-date').value)
+        : null,
+    };
+    try {
+      await ApiService.updateActivity(activityId, payload);
+      ModalManager.close();
+      Toast.show('Activity updated.', 'success');
+      this.render(App.workspaceContainer(), { id: this.selectedLeadId });
+    } catch (error) {
+      Toast.show(error.message || 'Unable to update activity.', 'error');
+    }
+  }
+
+  static openDeleteActivityModal(activityId) {
+    if (!AppState.can('crm.delete')) {
+      Toast.show('Your role cannot delete activities.', 'error');
+      return;
+    }
+    ModalManager.open({
+      title: 'Archive Activity',
+      contentHtml: `
+        <p style="font-size: 13px; color: var(--text-muted);">The activity will be archived from active timelines. Its audit record is retained.</p>
+        <div style="display: flex; justify-content: flex-end; gap: 8px;">
+          <button class="btn btn-secondary" onclick="ModalManager.close()">Cancel</button>
+          <button class="btn btn-primary" style="background:#DC2626;" onclick="RelationshipsPage.confirmDeleteActivity(${activityId})">Archive Activity</button>
+        </div>
+      `,
+    });
+  }
+
+  static async confirmDeleteActivity(activityId) {
+    try {
+      await ApiService.deleteActivity(activityId);
+      ModalManager.close();
+      Toast.show('Activity archived.', 'success');
+      this.render(App.workspaceContainer(), { id: this.selectedLeadId });
+    } catch (error) {
+      Toast.show(error.message || 'Unable to archive activity.', 'error');
+    }
   }
 
   static auditHistory(events) {
@@ -515,12 +603,12 @@ class RelationshipsPage {
               ? '<p style="color: var(--text-muted); font-size: 13px;">No opportunities are linked to this company yet.</p>'
               : `<div style="display: flex; flex-direction: column; gap: 12px;">
                   ${lead.opportunities.map(o => `
-                    <div class="top-opp-card">
+                    <div class="top-opp-card" style="cursor: pointer;" onclick="window.location.hash='#opportunities?id=${o.id}'">
                       <div class="top-opp-left">
-                        <div class="top-opp-rank">$</div>
+                        <div class="top-opp-rank">◆</div>
                         <div>
                           <div class="top-opp-title">${escapeHtml(o.title)}</div>
-                          <div class="top-opp-brief">${escapeHtml(o.opportunity_type)} • Est: ${escapeHtml(formatMoney(o.estimated_value))} • Stage: ${escapeHtml(o.stage || 'Not recorded')}</div>
+                          <div class="top-opp-brief">${escapeHtml(o.opportunity_type)} • ${escapeHtml(formatDealValue(o.estimated_value, o.currency))} • Stage: ${escapeHtml(o.stage || 'Not recorded')}</div>
                         </div>
                       </div>
                       <span class="badge badge-active">${escapeHtml(o.status || 'Status not recorded')}</span>
@@ -633,9 +721,14 @@ class RelationshipsPage {
               <option value="LinkedIn Message">LinkedIn Message</option>
               <option value="LinkedIn Reply">LinkedIn Reply</option>
               <option value="Email Sent">Email Sent</option>
+              <option value="Email Reply">Email Reply</option>
               <option value="Meeting">Meeting</option>
-              <option value="Proposal">Proposal Sent</option>
+              <option value="Call">Call</option>
+              <option value="Proposal">Proposal</option>
+              <option value="Follow-up">Follow-up</option>
+              <option value="Note">Note</option>
               <option value="File Shared">File Shared</option>
+              <option value="Other">Other</option>
             </select>
           </div>
           <div class="form-group">
@@ -662,6 +755,9 @@ class RelationshipsPage {
     const actType = document.getElementById('act-type').value;
     const subject = document.getElementById('act-subject').value;
     const desc = document.getElementById('act-desc').value;
+    const channel = actType.includes('Email')
+      ? 'Email'
+      : (actType === 'Call' ? 'Phone' : (actType === 'Meeting' ? 'Meeting' : (actType === 'Note' ? 'System' : 'LinkedIn')));
 
     try {
       await ApiService.logActivity({
@@ -670,7 +766,7 @@ class RelationshipsPage {
         activity_type: actType,
         subject,
         description: desc,
-        channel: actType.includes('Email') ? 'Email' : 'LinkedIn'
+        channel
       });
       ModalManager.close();
       Toast.show('Activity logged!', 'success');
@@ -1150,6 +1246,10 @@ class RelationshipsPage {
             </select>
           </div>
           <div class="form-group">
+            <label class="form-label">Due Date</label>
+            <input type="datetime-local" id="lead-task-due" class="form-input" />
+          </div>
+          <div class="form-group">
             <label class="form-label">Notes</label>
             <textarea id="lead-task-desc" class="form-textarea" rows="3"></textarea>
           </div>
@@ -1164,12 +1264,14 @@ class RelationshipsPage {
   static async handleSaveLeadTask(leadId, companyId) {
     const title = document.getElementById('lead-task-title').value.trim();
     const priority = document.getElementById('lead-task-priority').value;
+    const due = document.getElementById('lead-task-due').value;
     const description = document.getElementById('lead-task-desc').value;
     try {
       await ApiService.createTask({
         title,
         priority,
         description,
+        due_date: due ? zonedDateTimeToUtcISO(due) : null,
         status: 'Pending',
         task_type: 'Follow-up',
         lead_id: leadId,

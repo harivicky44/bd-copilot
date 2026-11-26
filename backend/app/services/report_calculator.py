@@ -16,6 +16,31 @@ from backend.app.models.models import (
 )
 
 
+def _aggregate_currency_values(
+    values: list[tuple[float | None, str | None]],
+) -> tuple[float | None, str | None, bool]:
+    """Aggregate only a single known currency; never mix currencies silently."""
+    by_currency: dict[str, float] = {}
+    uncurrencied = 0.0
+    counted = 0
+    for value, currency in values:
+        if value is None:
+            continue
+        counted += 1
+        if currency:
+            by_currency[currency] = by_currency.get(currency, 0.0) + float(value)
+        else:
+            uncurrencied += float(value)
+    if counted == 0:
+        return 0.0, None, False
+    if uncurrencied:
+        return None, None, True
+    if len(by_currency) == 1:
+        currency, total = next(iter(by_currency.items()))
+        return round(total, 2), currency, False
+    return None, None, True
+
+
 def _goal(db: Session, workspace_id: int, goal_key: str):
     return (
         db.query(Goal)
@@ -152,7 +177,7 @@ def calculate_monthly_report(
     }
 
     companies_by_id = {company.id: company for company in companies}
-    region_stats = defaultdict(lambda: {"meetings": 0, "clients": 0, "revenue": 0.0})
+    region_stats = defaultdict(lambda: {"meetings": 0, "clients": 0, "values": []})
     for activity in activities:
         if activity.activity_type != "Meeting":
             continue
@@ -167,21 +192,31 @@ def calculate_monthly_report(
             continue
         region = region_stats[company.country or "Unknown"]
         region["clients"] += 1
-        region["revenue"] += float(opp.estimated_value or 0.0)
+        region["values"].append((opp.estimated_value, opp.currency))
 
-    regions = [
-        {
-            "region": region,
-            "meetings": values["meetings"],
-            "clients": values["clients"],
-            "revenue": round(values["revenue"], 2),
-        }
-        for region, values in sorted(
-            region_stats.items(),
-            key=lambda item: (item[1]["revenue"], item[1]["meetings"]),
-            reverse=True,
-        )[:5]
-    ]
+    regions = []
+    for region, values in region_stats.items():
+        revenue, revenue_currency, mixed_currency = _aggregate_currency_values(
+            values["values"]
+        )
+        regions.append(
+            {
+                "region": region,
+                "meetings": values["meetings"],
+                "clients": values["clients"],
+                "revenue": revenue,
+                "currency": revenue_currency,
+                "mixed_currency": mixed_currency,
+            }
+        )
+    regions.sort(
+        key=lambda item: (
+            item["revenue"] if item["revenue"] is not None else -1,
+            item["meetings"],
+        ),
+        reverse=True,
+    )
+    regions = regions[:5]
 
     service_stats = defaultdict(lambda: {"opportunities": 0, "won": 0})
     for opp in opportunities:
@@ -213,12 +248,15 @@ def calculate_monthly_report(
             cursor = _month_start(cursor - datetime.timedelta(days=1))
         month_start = cursor
         month_end = _next_month(cursor)
-        month_revenue = sum(
-            float(opp.estimated_value or 0.0)
+        month_won = [
+            opp
             for opp in opportunities
             if opp.status == "Won"
             and (opp.expected_close_date or opp.updated_at or opp.created_at)
             and month_start <= (opp.expected_close_date or opp.updated_at or opp.created_at) < month_end
+        ]
+        month_revenue, month_currency, month_mixed = _aggregate_currency_values(
+            [(opp.estimated_value, opp.currency) for opp in month_won]
         )
         month_meetings = len(
             [
@@ -229,19 +267,13 @@ def calculate_monthly_report(
                 and month_start <= activity.activity_date < month_end
             ]
         )
-        month_clients = len(
-            [
-                opp
-                for opp in opportunities
-                if opp.status == "Won"
-                and (opp.expected_close_date or opp.updated_at or opp.created_at)
-                and month_start <= (opp.expected_close_date or opp.updated_at or opp.created_at) < month_end
-            ]
-        )
+        month_clients = len(month_won)
         monthly_trend.append(
             {
                 "month": calendar.month_abbr[month_start.month],
-                "revenue": round(month_revenue, 2),
+                "revenue": month_revenue,
+                "currency": month_currency,
+                "mixed_currency": month_mixed,
                 "meetings": month_meetings,
                 "new_clients": month_clients,
             }

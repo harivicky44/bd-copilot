@@ -255,7 +255,7 @@ class ReportsPage {
                     <td><strong>${escapeHtml(r.region)}</strong></td>
                     <td>${r.meetings}</td>
                     <td>${r.clients}</td>
-                    <td style="font-weight: 700; color: #10B981;">$${r.revenue.toLocaleString()}</td>
+                    <td style="font-weight: 700; color: #10B981;">${r.mixed_currency ? 'Mixed currencies' : escapeHtml(formatDealValue(r.revenue, r.currency))}</td>
                   </tr>
                 `).join('')}
               </tbody>
@@ -303,10 +303,13 @@ class ReportsPage {
           </div>
           <div class="card-body">
             <div style="display: flex; gap: 12px; font-size: 11px; margin-bottom: 6px;">
-              <span style="color: var(--primary); font-weight: 700;">◆ Revenue ($USD)</span>
+              <span style="color: var(--primary); font-weight: 700;">◆ Revenue (single known currency)</span>
             </div>
             <!-- Interactive SVG Trend Chart -->
             ${trendChart}
+            ${data.monthly_trend.some((point) => point.mixed_currency)
+              ? '<p style="font-size: 10px; color: var(--text-subtle); margin-top: 6px;">Revenue is not summed for months containing mixed or unrecorded currencies.</p>'
+              : ''}
           </div>
         </div>
 
@@ -386,6 +389,9 @@ class ReportsPage {
   static renderTrendChart(points) {
     if (!points.length) {
       return '<p style="font-size: 12px; color: var(--text-muted); padding: 20px 0; text-align: center;">No monthly trend data recorded.</p>';
+    }
+    if (points.every((point) => point.mixed_currency)) {
+      return '<p style="font-size: 12px; color: var(--text-muted); padding: 20px 0; text-align: center;">Monthly revenue is unavailable because the recorded opportunities use mixed or unrecorded currencies.</p>';
     }
     const maxRevenue = Math.max(...points.map((point) => Number(point.revenue || 0)), 1);
     const step = points.length > 1 ? 290 / (points.length - 1) : 0;

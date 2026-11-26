@@ -85,7 +85,7 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
     connection = sqlite3.connect(database_path)
     connection.execute("PRAGMA foreign_keys=ON")
 
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0004",)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0005",)
     tables = {
         row[0]
         for row in connection.execute(
@@ -100,6 +100,7 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
         "user_tokens",
         "audit_events",
         "data_provenance",
+        "opportunity_history",
         "companies",
         "leads",
         "activities",
@@ -127,11 +128,24 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
         assert "workspace_id" in columns
         assert connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0] == 0
     assert connection.execute("SELECT COUNT(*) FROM data_provenance").fetchone()[0] == 0
-    for table in ("companies", "leads"):
+    for table in ("companies", "leads", "opportunities", "tasks", "activities"):
         columns = {
             row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')
         }
         assert {"deleted_at", "deleted_by_user_id"} <= columns
+    opportunity_columns = {
+        row[1] for row in connection.execute('PRAGMA table_info("opportunities")')
+    }
+    assert {"currency", "outcome_at", "outcome_reason", "outcome_by_user_id"} <= opportunity_columns
+    task_columns = {
+        row[1] for row in connection.execute('PRAGMA table_info("tasks")')
+    }
+    activity_columns = {
+        row[1] for row in connection.execute('PRAGMA table_info("activities")')
+    }
+    assert "opportunity_id" in task_columns
+    assert "opportunity_id" in activity_columns
+    assert connection.execute("SELECT COUNT(*) FROM opportunity_history").fetchone()[0] == 0
 
     assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
     connection.close()
@@ -144,7 +158,7 @@ def test_existing_database_upgrade_preserves_rows_ids_and_relationships(tmp_path
     connection = sqlite3.connect(database_path)
     connection.execute("PRAGMA foreign_keys=ON")
 
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0004",)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0005",)
     assert connection.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0] == 1
     assert connection.execute("SELECT COUNT(*) FROM workspace_memberships").fetchone()[0] == 1
     assert connection.execute(
@@ -219,6 +233,13 @@ def test_existing_database_upgrade_preserves_rows_ids_and_relationships(tmp_path
     assert connection.execute(
         "SELECT deleted_at, deleted_by_user_id FROM leads WHERE id = 1"
     ).fetchone() == (None, None)
+    assert connection.execute(
+        "SELECT COUNT(*) FROM opportunity_history WHERE opportunity_id = 1"
+    ).fetchone()[0] == 1
+    assert connection.execute(
+        "SELECT event_type, from_stage, to_stage FROM opportunity_history "
+        "WHERE opportunity_id = 1"
+    ).fetchone() == ("legacy_snapshot", None, "Qualification")
     assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
     connection.close()
 
@@ -325,6 +346,7 @@ def test_downgrade_restores_legacy_shape_and_preserves_crm_rows(tmp_path):
         "user_tokens",
         "audit_events",
         "data_provenance",
+        "opportunity_history",
     }.isdisjoint(tables)
 
     expected_counts = {
@@ -348,6 +370,22 @@ def test_downgrade_restores_legacy_shape_and_preserves_crm_rows(tmp_path):
     assert "created_by_user_id" not in lead_columns
     assert "deleted_at" not in lead_columns
     assert "deleted_by_user_id" not in lead_columns
+    task_columns = {
+        row[1] for row in connection.execute('PRAGMA table_info("tasks")')
+    }
+    activity_columns = {
+        row[1] for row in connection.execute('PRAGMA table_info("activities")')
+    }
+    assert "opportunity_id" not in task_columns
+    assert "opportunity_id" not in activity_columns
+    assert "deleted_at" not in task_columns
+    assert "deleted_at" not in activity_columns
+    opportunity_columns = {
+        row[1] for row in connection.execute('PRAGMA table_info("opportunities")')
+    }
+    assert "currency" not in opportunity_columns
+    assert "outcome_at" not in opportunity_columns
+    assert "deleted_at" not in opportunity_columns
     company_columns = {
         row[1] for row in connection.execute('PRAGMA table_info("companies")')
     }

@@ -145,6 +145,13 @@ class App {
       case 'companies':
         AccountsPage.render(workspace, params);
         break;
+      case 'opportunities':
+      case 'pipeline':
+        OpportunitiesPage.render(workspace, params);
+        break;
+      case 'tasks':
+        TasksPage.render(workspace, params);
+        break;
       case 'intelligence':
       case 'nova-intelligence':
         IntelligencePage.render(workspace, params);
@@ -171,10 +178,48 @@ class App {
       RelationshipsPage.selectedLeadId = null;
       RelationshipsPage.activeFilterStage = 'all';
       RelationshipsPage.currentTab = 'overview';
+      RelationshipsPage.filters = {
+        search: '',
+        stage: 'all',
+        owner_id: '',
+        sort_by: 'updated_at',
+        sort_dir: 'desc',
+      };
     }
     if (window.AccountsPage) {
       AccountsPage.selectedCompanyId = null;
       AccountsPage.currentTab = 'overview';
+      AccountsPage.filters = {
+        search: '',
+        owner_id: '',
+        priority: '',
+        relationship_status: '',
+        sort_by: 'updated_at',
+        sort_dir: 'desc',
+      };
+    }
+    if (window.OpportunitiesPage) {
+      OpportunitiesPage.currentDetail = null;
+      OpportunitiesPage.filters = {
+        search: '',
+        owner_id: '',
+        status: '',
+        currency: '',
+        sort_by: 'updated_at',
+        sort_dir: 'desc',
+      };
+    }
+    if (window.TasksPage) {
+      TasksPage.currentTask = null;
+      TasksPage.filters = {
+        search: '',
+        status: '',
+        priority: '',
+        owner_id: '',
+        due: '',
+        sort_by: 'due_date',
+        sort_dir: 'asc',
+      };
     }
     if (window.ReportsPage) ReportsPage.currentPeriod = 'This Month';
     if (window.NovaCopilotComponent) {

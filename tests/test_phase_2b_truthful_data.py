@@ -285,6 +285,7 @@ def test_company_assessment_is_evidence_based(auth_client):
             "stage": "Qualification",
             "status": "Active",
             "estimated_value": 1200,
+            "currency": "USD",
         },
     )
     assert opportunity.status_code == 200, opportunity.text
@@ -416,12 +417,19 @@ def test_opportunity_audit_tracks_stage_outcome_and_assignment(auth_client):
     ).json()
     member_id = _create_secondary_member()
 
+    stage_update = auth_client.put(
+        f"/api/opportunities/{opportunity['id']}",
+        json={"stage": "Proposal Sent"},
+    )
+    assert stage_update.status_code == 200, stage_update.text
     update = auth_client.put(
         f"/api/opportunities/{opportunity['id']}",
         json={
-            "stage": "Proposal Sent",
             "status": "Won",
+            "outcome_reason": "Signed pilot",
+            "outcome_at": "2026-11-01T12:00:00Z",
             "estimated_value": 2500,
+            "currency": "USD",
             "owner_id": member_id,
         },
     )
@@ -432,7 +440,7 @@ def test_opportunity_audit_tracks_stage_outcome_and_assignment(auth_client):
     assert "opportunity.created" in actions
     assert "opportunity.updated" in actions
     assert "opportunity.stage_changed" in actions
-    assert "opportunity.outcome_changed" in actions
+    assert "opportunity.won" in actions
     assert "opportunity.reassigned" in actions
 
 

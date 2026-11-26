@@ -29,10 +29,23 @@ def scoped_query(db: Session, model: Type[Any], ctx: RequestContext) -> Query:
 
 
 def exclude_archived_parents(query: Query, model: Type[Any]) -> Query:
-    """Hide CRM children whose company or lead has been soft-deleted."""
+    """Hide CRM children whose company, lead or opportunity is archived."""
     if model is Activity:
-        return query.join(Company, Activity.company_id == Company.id).filter(
-            Company.deleted_at.is_(None)
+        return (
+            query.join(Company, Activity.company_id == Company.id)
+            .outerjoin(Lead, Activity.lead_id == Lead.id)
+            .outerjoin(Opportunity, Activity.opportunity_id == Opportunity.id)
+            .filter(
+                Company.deleted_at.is_(None),
+                or_(
+                    Activity.lead_id.is_(None),
+                    Lead.deleted_at.is_(None),
+                ),
+                or_(
+                    Activity.opportunity_id.is_(None),
+                    Opportunity.deleted_at.is_(None),
+                ),
+            )
         )
     if model is Opportunity:
         return query.join(Company, Opportunity.company_id == Company.id).filter(
@@ -46,9 +59,14 @@ def exclude_archived_parents(query: Query, model: Type[Any]) -> Query:
         return (
             query.outerjoin(Company, Task.company_id == Company.id)
             .outerjoin(Lead, Task.lead_id == Lead.id)
+            .outerjoin(Opportunity, Task.opportunity_id == Opportunity.id)
             .filter(
                 or_(Task.company_id.is_(None), Company.deleted_at.is_(None)),
                 or_(Task.lead_id.is_(None), Lead.deleted_at.is_(None)),
+                or_(
+                    Task.opportunity_id.is_(None),
+                    Opportunity.deleted_at.is_(None),
+                ),
             )
         )
     return query
@@ -81,6 +99,30 @@ def get_lead_or_404(db: Session, ctx: RequestContext, lead_id: int) -> Lead:
     return get_scoped_or_404(db, Lead, ctx, lead_id, detail="Lead not found")
 
 
+def get_opportunity_or_404(
+    db: Session,
+    ctx: RequestContext,
+    opportunity_id: int,
+) -> Opportunity:
+    opportunity = get_scoped_or_404(
+        db,
+        Opportunity,
+        ctx,
+        opportunity_id,
+        detail="Opportunity not found",
+    )
+    if (
+        opportunity.company is None
+        or opportunity.company.deleted_at is not None
+        or opportunity.company.workspace_id != ctx.workspace.id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Opportunity not found",
+        )
+    return opportunity
+
+
 def validate_lead_company(
     db: Session,
     ctx: RequestContext,
@@ -101,11 +143,19 @@ def validate_activity_relations(
     ctx: RequestContext,
     company_id: int,
     lead_id: Optional[int],
+    opportunity_id: Optional[int] = None,
 ) -> tuple[Company, Optional[Lead]]:
     company = get_company_or_404(db, ctx, company_id)
     lead = None
     if lead_id is not None:
         lead = validate_lead_company(db, ctx, lead_id, company.id)
+    if opportunity_id is not None:
+        opportunity = get_opportunity_or_404(db, ctx, opportunity_id)
+        if opportunity.company_id != company.id:
+            raise HTTPException(
+                status_code=422,
+                detail="The opportunity does not belong to the supplied company.",
+            )
     return company, lead
 
 
@@ -127,20 +177,32 @@ def validate_task_relations(
     ctx: RequestContext,
     company_id: Optional[int],
     lead_id: Optional[int],
+    opportunity_id: Optional[int] = None,
 ) -> tuple[Optional[Company], Optional[Lead]]:
     company = None
     lead = None
+    opportunity = None
     if lead_id is not None:
         lead = get_lead_or_404(db, ctx, lead_id)
+    if opportunity_id is not None:
+        opportunity = get_opportunity_or_404(db, ctx, opportunity_id)
     if company_id is not None:
         company = get_company_or_404(db, ctx, company_id)
-        if lead is not None and lead.company_id != company.id:
-            raise HTTPException(
-                status_code=422,
-                detail="The lead does not belong to the supplied company.",
-            )
+    elif opportunity is not None:
+        company = get_company_or_404(db, ctx, opportunity.company_id)
     elif lead is not None:
         company = get_company_or_404(db, ctx, lead.company_id)
+
+    if lead is not None and company is not None and lead.company_id != company.id:
+        raise HTTPException(
+            status_code=422,
+            detail="The lead does not belong to the supplied company.",
+        )
+    if opportunity is not None and company is not None and opportunity.company_id != company.id:
+        raise HTTPException(
+            status_code=422,
+            detail="The opportunity does not belong to the supplied company.",
+        )
     return company, lead
 
 

@@ -477,7 +477,9 @@ class Activity(Base):
     __table_args__ = (
         Index("ix_activities_workspace_company", "workspace_id", "company_id"),
         Index("ix_activities_workspace_lead", "workspace_id", "lead_id"),
+        Index("ix_activities_workspace_opportunity", "workspace_id", "opportunity_id"),
         Index("ix_activities_workspace_date", "workspace_id", "activity_date"),
+        Index("ix_activities_workspace_deleted", "workspace_id", "deleted_at"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -488,8 +490,13 @@ class Activity(Base):
     )
     lead_id = Column(Integer, ForeignKey("leads.id", ondelete="CASCADE"), nullable=True)
     company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False)
+    opportunity_id = Column(
+        Integer,
+        ForeignKey("opportunities.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     activity_type = Column(String(100), nullable=False)
-    # Types: Connection Request, Connection Accepted, LinkedIn Message, LinkedIn Reply, Email Sent, Email Reply, Meeting, Proposal, File Shared, Follow-up, Note, Status Change
+    # Types: Connection Request, Connection Accepted, LinkedIn Message, LinkedIn Reply, Email Sent, Email Reply, Meeting, Call, Proposal, File Shared, Follow-up, Note, Status Change, Other
     channel = Column(String(50), nullable=True)  # LinkedIn, Email, Meeting, Phone, System
     subject = Column(String(255), nullable=True)
     description = Column(Text, nullable=False)
@@ -501,11 +508,19 @@ class Activity(Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
+    deleted_at = Column(DateTime, nullable=True)
+    deleted_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
 
     workspace = relationship("Workspace", foreign_keys=[workspace_id])
     lead = relationship("Lead", back_populates="activities")
     company = relationship("Company", back_populates="activities")
+    opportunity = relationship("Opportunity", back_populates="activities")
     created_by_user = relationship("User", foreign_keys=[created_by_user_id])
+    deleted_by = relationship("User", foreign_keys=[deleted_by_user_id])
 
 
 class Opportunity(Base):
@@ -514,6 +529,9 @@ class Opportunity(Base):
         Index("ix_opportunities_workspace_company", "workspace_id", "company_id"),
         Index("ix_opportunities_workspace_stage", "workspace_id", "stage"),
         Index("ix_opportunities_workspace_status", "workspace_id", "status"),
+        Index("ix_opportunities_workspace_owner", "workspace_id", "owner_id"),
+        Index("ix_opportunities_workspace_currency", "workspace_id", "currency"),
+        Index("ix_opportunities_workspace_deleted", "workspace_id", "deleted_at"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -532,6 +550,7 @@ class Opportunity(Base):
     title = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
     estimated_value = Column(Float, nullable=True)
+    currency = Column(String(3), nullable=True)
     probability = Column(Integer, nullable=True)  # 0 to 100% when assessed
     stage = Column(String(100), nullable=True)  # Discovery, Qualification, In Discussion, Proposal Sent, Pilot/Test, Won, Lost
     status = Column(String(50), nullable=True)  # Active, Won, Lost, Paused
@@ -541,12 +560,25 @@ class Opportunity(Base):
     suggested_approach = Column(Text, nullable=True)
     next_action = Column(String(255), nullable=True)
     expected_close_date = Column(DateTime, nullable=True)
+    outcome_at = Column(DateTime, nullable=True)
+    outcome_reason = Column(Text, nullable=True)
+    outcome_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     owner_id = Column(
         Integer,
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
     created_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    deleted_at = Column(DateTime, nullable=True)
+    deleted_by_user_id = Column(
         Integer,
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
@@ -559,6 +591,61 @@ class Opportunity(Base):
     lead = relationship("Lead", back_populates="opportunities")
     owner = relationship("User", foreign_keys=[owner_id])
     created_by_user = relationship("User", foreign_keys=[created_by_user_id])
+    outcome_by = relationship("User", foreign_keys=[outcome_by_user_id])
+    deleted_by = relationship("User", foreign_keys=[deleted_by_user_id])
+    activities = relationship("Activity", back_populates="opportunity")
+    tasks = relationship("Task", back_populates="opportunity")
+    stage_history = relationship(
+        "OpportunityHistory",
+        back_populates="opportunity",
+        cascade="all, delete-orphan",
+        order_by="OpportunityHistory.id.asc()",
+    )
+
+
+class OpportunityHistory(Base):
+    """Immutable stage/outcome history for an opportunity."""
+
+    __tablename__ = "opportunity_history"
+    __table_args__ = (
+        Index(
+            "ix_opportunity_history_workspace_opportunity",
+            "workspace_id",
+            "opportunity_id",
+            "occurred_at",
+        ),
+        Index("ix_opportunity_history_workspace_event", "workspace_id", "event_type"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    workspace_id = Column(
+        Integer,
+        ForeignKey("workspaces.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    opportunity_id = Column(
+        Integer,
+        ForeignKey("opportunities.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    event_type = Column(String(50), nullable=False)
+    from_stage = Column(String(100), nullable=True)
+    to_stage = Column(String(100), nullable=True)
+    from_status = Column(String(50), nullable=True)
+    to_status = Column(String(50), nullable=True)
+    outcome_reason = Column(Text, nullable=True)
+    note = Column(String(500), nullable=True)
+    occurred_at = Column(DateTime, default=utcnow)
+    actor_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at = Column(DateTime, default=utcnow)
+
+    workspace = relationship("Workspace", foreign_keys=[workspace_id])
+    opportunity = relationship("Opportunity", back_populates="stage_history")
+    actor = relationship("User", foreign_keys=[actor_user_id])
 
 
 class Task(Base):
@@ -567,6 +654,8 @@ class Task(Base):
         Index("ix_tasks_workspace_status", "workspace_id", "status"),
         Index("ix_tasks_workspace_due", "workspace_id", "due_date"),
         Index("ix_tasks_workspace_owner", "workspace_id", "owner_id"),
+        Index("ix_tasks_workspace_opportunity", "workspace_id", "opportunity_id"),
+        Index("ix_tasks_workspace_deleted", "workspace_id", "deleted_at"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -577,6 +666,11 @@ class Task(Base):
     )
     lead_id = Column(Integer, ForeignKey("leads.id", ondelete="CASCADE"), nullable=True)
     company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=True)
+    opportunity_id = Column(
+        Integer,
+        ForeignKey("opportunities.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     title = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
     task_type = Column(String(100), nullable=True)
@@ -590,14 +684,22 @@ class Task(Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
+    deleted_at = Column(DateTime, nullable=True)
+    deleted_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     created_at = Column(DateTime, default=utcnow)
     completed_at = Column(DateTime, nullable=True)
 
     workspace = relationship("Workspace", foreign_keys=[workspace_id])
     lead = relationship("Lead", back_populates="tasks")
     company = relationship("Company", back_populates="tasks")
+    opportunity = relationship("Opportunity", back_populates="tasks")
     owner = relationship("User", back_populates="tasks", foreign_keys=[owner_id])
     created_by_user = relationship("User", foreign_keys=[created_by_user_id])
+    deleted_by = relationship("User", foreign_keys=[deleted_by_user_id])
 
 
 class Goal(Base):

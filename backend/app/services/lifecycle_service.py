@@ -11,12 +11,20 @@ def lead_deletion_impact(db: Session, workspace_id: int, lead: Lead) -> dict:
     counts = {
         "activities": (
             db.query(Activity)
-            .filter(Activity.workspace_id == workspace_id, Activity.lead_id == lead.id)
+            .filter(
+                Activity.workspace_id == workspace_id,
+                Activity.lead_id == lead.id,
+                Activity.deleted_at.is_(None),
+            )
             .count()
         ),
         "tasks": (
             db.query(Task)
-            .filter(Task.workspace_id == workspace_id, Task.lead_id == lead.id)
+            .filter(
+                Task.workspace_id == workspace_id,
+                Task.lead_id == lead.id,
+                Task.deleted_at.is_(None),
+            )
             .count()
         ),
         "opportunities": (
@@ -24,6 +32,7 @@ def lead_deletion_impact(db: Session, workspace_id: int, lead: Lead) -> dict:
             .filter(
                 Opportunity.workspace_id == workspace_id,
                 Opportunity.lead_id == lead.id,
+                Opportunity.deleted_at.is_(None),
             )
             .count()
         ),
@@ -56,6 +65,7 @@ def company_deletion_impact(db: Session, workspace_id: int, company: Company) ->
             .filter(
                 Activity.workspace_id == workspace_id,
                 Activity.company_id == company.id,
+                Activity.deleted_at.is_(None),
             )
             .count()
         ),
@@ -64,6 +74,7 @@ def company_deletion_impact(db: Session, workspace_id: int, company: Company) ->
             .filter(
                 Task.workspace_id == workspace_id,
                 Task.company_id == company.id,
+                Task.deleted_at.is_(None),
             )
             .count()
         ),
@@ -72,6 +83,7 @@ def company_deletion_impact(db: Session, workspace_id: int, company: Company) ->
             .filter(
                 Opportunity.workspace_id == workspace_id,
                 Opportunity.company_id == company.id,
+                Opportunity.deleted_at.is_(None),
             )
             .count()
         ),

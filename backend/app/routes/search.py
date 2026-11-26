@@ -108,7 +108,15 @@ def global_search(
             else ""
         )
         subtitle_parts = [
-            f"${opp.estimated_value:,.0f}" if opp.estimated_value is not None else "Value not set",
+            (
+                f"{opp.currency} {opp.estimated_value:,.2f}"
+                if opp.estimated_value is not None and opp.currency
+                else (
+                    f"{opp.estimated_value:,.2f} (currency not recorded)"
+                    if opp.estimated_value is not None
+                    else "Value not recorded"
+                )
+            ),
             opp.opportunity_type or "Service not recorded",
             company_name or "Company not available",
             opp.stage or "Stage not recorded",

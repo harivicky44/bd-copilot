@@ -202,6 +202,79 @@ class AccountsPage {
     `;
   }
 
+  static openEditActivityModal(activityId) {
+    ApiService.getActivityDetail(activityId).then((activity) => {
+      if (!AppState.canEditRecord(activity)) {
+        Toast.show('You cannot edit this activity.', 'error');
+        return;
+      }
+      ModalManager.open({
+        title: 'Edit Activity',
+        contentHtml: `
+          <form onsubmit="event.preventDefault(); AccountsPage.saveActivityEdit(${activityId});">
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+              <div class="form-group"><label class="form-label">Activity Type</label>
+                <select id="account-activity-type" class="form-select">${['Call', 'Meeting', 'Email Sent', 'Email Reply', 'LinkedIn Message', 'LinkedIn Reply', 'Proposal', 'Follow-up', 'Note', 'Other'].map((type) => `<option value="${type}" ${activity.activity_type === type ? 'selected' : ''}>${type}</option>`).join('')}</select>
+              </div>
+              <div class="form-group"><label class="form-label">Channel</label>
+                <select id="account-activity-channel" class="form-select"><option value="">Not recorded</option>${['LinkedIn', 'Email', 'Meeting', 'Phone', 'System'].map((channel) => `<option value="${channel}" ${activity.channel === channel ? 'selected' : ''}>${channel}</option>`).join('')}</select>
+              </div>
+            </div>
+            <div class="form-group"><label class="form-label">Subject</label><input id="account-activity-subject" class="form-input" value="${escapeHtml(activity.subject || '')}" /></div>
+            <div class="form-group"><label class="form-label">Description</label><textarea id="account-activity-description" class="form-textarea" rows="4" required>${escapeHtml(activity.description)}</textarea></div>
+            <div class="form-group"><label class="form-label">Activity Date</label><input id="account-activity-date" type="datetime-local" class="form-input" value="${formatDateTimeInput(activity.activity_date)}" /></div>
+            <div style="text-align: right;"><button class="btn btn-primary" type="submit">Save Activity</button></div>
+          </form>
+        `,
+      });
+    }).catch((error) => Toast.show(error.message || 'Unable to load activity.', 'error'));
+  }
+
+  static async saveActivityEdit(activityId) {
+    const payload = {
+      activity_type: document.getElementById('account-activity-type').value,
+      channel: document.getElementById('account-activity-channel').value || null,
+      subject: document.getElementById('account-activity-subject').value.trim() || null,
+      description: document.getElementById('account-activity-description').value.trim(),
+      activity_date: document.getElementById('account-activity-date').value
+        ? zonedDateTimeToUtcISO(document.getElementById('account-activity-date').value)
+        : null,
+    };
+    try {
+      await ApiService.updateActivity(activityId, payload);
+      ModalManager.close();
+      Toast.show('Activity updated.', 'success');
+      this.render(App.workspaceContainer(), { id: this.selectedCompanyId });
+    } catch (error) {
+      Toast.show(error.message || 'Unable to update activity.', 'error');
+    }
+  }
+
+  static openDeleteActivityModal(activityId) {
+    if (!AppState.can('crm.delete')) return;
+    ModalManager.open({
+      title: 'Archive Activity',
+      contentHtml: `
+        <p style="font-size: 13px; color: var(--text-muted);">The activity will be archived from active timelines. Its audit record is retained.</p>
+        <div style="display: flex; justify-content: flex-end; gap: 8px;">
+          <button class="btn btn-secondary" onclick="ModalManager.close()">Cancel</button>
+          <button class="btn btn-primary" style="background:#DC2626;" onclick="AccountsPage.confirmDeleteActivity(${activityId})">Archive Activity</button>
+        </div>
+      `,
+    });
+  }
+
+  static async confirmDeleteActivity(activityId) {
+    try {
+      await ApiService.deleteActivity(activityId);
+      ModalManager.close();
+      Toast.show('Activity archived.', 'success');
+      this.render(App.workspaceContainer(), { id: this.selectedCompanyId });
+    } catch (error) {
+      Toast.show(error.message || 'Unable to archive activity.', 'error');
+    }
+  }
+
   static renderSplitView(container, companies, company) {
     const health = this.healthLabel(company.account_health_score);
     const hasHealth = company.account_health_score !== null && company.account_health_score !== undefined && company.account_health_score !== '';
@@ -409,12 +482,12 @@ class AccountsPage {
               ? '<p style="color: var(--text-muted); font-size: 13px;">No opportunities recorded for this account.</p>'
               : `<div style="display: flex; flex-direction: column; gap: 12px;">
                   ${company.opportunities.map(o => `
-                    <div class="top-opp-card">
+                    <div class="top-opp-card" style="cursor: pointer;" onclick="window.location.hash='#opportunities?id=${o.id}'">
                       <div class="top-opp-left">
-                        <div class="top-opp-rank">$</div>
+                        <div class="top-opp-rank">◆</div>
                         <div>
                           <div class="top-opp-title">${escapeHtml(o.title)}</div>
-                          <div class="top-opp-brief">${escapeHtml(o.opportunity_type)} (${escapeHtml(o.subtype || 'General')}) • Value: ${escapeHtml(formatMoney(o.estimated_value))} • Stage: <strong>${escapeHtml(o.stage || 'Not recorded')}</strong>${o.probability === null || o.probability === undefined ? ' • Probability: not assessed' : ` (Prob: ${Number(o.probability)}%)`}</div>
+                          <div class="top-opp-brief">${escapeHtml(o.opportunity_type)} (${escapeHtml(o.subtype || 'General')}) • ${escapeHtml(formatDealValue(o.estimated_value, o.currency))} • Stage: <strong>${escapeHtml(o.stage || 'Not recorded')}</strong>${o.probability === null || o.probability === undefined ? ' • Probability: not assessed' : ` (Prob: ${Number(o.probability)}%)`}</div>
                         </div>
                       </div>
                       <span class="badge badge-active">${escapeHtml(o.status || 'Status not recorded')}</span>
@@ -446,6 +519,14 @@ class AccountsPage {
                           <span class="timeline-event-time">${escapeHtml(formatDateTime(activity.activity_date))} • ${escapeHtml(AppState.memberName(activity.created_by_user_id))}</span>
                         </div>
                         <p class="timeline-event-desc">${escapeHtml(activity.description)}</p>
+                        <div style="display: flex; gap: 6px; margin-top: 6px;">
+                          ${AppState.canEditRecord(activity)
+                            ? `<button class="btn btn-sm btn-ghost" style="font-size: 10px; padding: 2px 6px;" onclick="AccountsPage.openEditActivityModal(${activity.id})">Edit</button>`
+                            : ''}
+                          ${AppState.can('crm.delete')
+                            ? `<button class="btn btn-sm btn-ghost" style="font-size: 10px; padding: 2px 6px; color: #DC2626;" onclick="AccountsPage.openDeleteActivityModal(${activity.id})">Delete</button>`
+                            : ''}
+                        </div>
                       </div>
                     </div>
                   `).join('')}
@@ -556,6 +637,7 @@ class AccountsPage {
                       <td style="text-align: right; white-space: nowrap;">
                         <span class="fit-score-val">${Number(row.opportunity_count || 0)} opp.</span>
                         <div style="font-size: 10px; color: var(--text-subtle);">${Number(row.open_opportunity_count || 0)} active</div>
+                        <div style="font-size: 10px; color: var(--text-subtle);">${row.pipeline_mixed_currency ? 'Mixed / unrecorded currencies' : escapeHtml(formatDealValue(row.pipeline_value, row.pipeline_currency))}</div>
                       </td>
                     </tr>
                   `).join('')}
@@ -580,7 +662,7 @@ class AccountsPage {
                       <div class="top-opp-rank">${escapeHtml(opp.rank)}</div>
                       <div>
                         <div class="top-opp-title">${escapeHtml(opp.title)}</div>
-                        <div class="top-opp-brief">${escapeHtml(opp.brief || '')} • ${escapeHtml(formatMoney(opp.estimated_value))}</div>
+                        <div class="top-opp-brief">${escapeHtml(opp.brief || '')} • ${escapeHtml(formatDealValue(opp.estimated_value, opp.currency))}</div>
                       </div>
                     </div>
                     <span class="top-opp-fit-badge">${escapeHtml(opp.status || 'No status')}</span>
@@ -1108,19 +1190,27 @@ class AccountsPage {
           </div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
             <div class="form-group">
-              <label class="form-label">Estimated Value ($ USD)</label>
-              <input type="number" id="opp-val" class="form-input" min="0" placeholder="Leave blank if unknown" />
+              <label class="form-label">Estimated Value</label>
+              <input type="number" id="opp-val" class="form-input" min="0" step="0.01" placeholder="Leave blank if unknown" />
             </div>
             <div class="form-group">
-              <label class="form-label">Stage</label>
-              <select id="opp-stage" class="form-select">
+              <label class="form-label">Currency</label>
+              <select id="opp-currency" class="form-select">
                 <option value="">Not recorded</option>
-                <option value="Qualification">Qualification</option>
-                <option value="In Discussion">In Discussion</option>
-                <option value="Proposal Sent">Proposal Sent</option>
-                <option value="Pilot/Test">Pilot/Test</option>
+                ${['USD', 'GBP', 'EUR', 'CAD', 'AUD', 'AED', 'INR', 'JPY', 'NZD', 'SGD'].map((currency) => `<option value="${currency}">${currency}</option>`).join('')}
               </select>
             </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Stage</label>
+            <select id="opp-stage" class="form-select">
+              <option value="">Not recorded</option>
+              <option value="Qualification">Qualification</option>
+              <option value="Discovery">Discovery</option>
+              <option value="In Discussion">In Discussion</option>
+              <option value="Proposal Sent">Proposal Sent</option>
+              <option value="Pilot/Test">Pilot/Test</option>
+            </select>
           </div>
           <div style="text-align: right;">
             <button type="submit" class="btn btn-primary">Save Opportunity</button>
@@ -1140,7 +1230,16 @@ class AccountsPage {
     const subtype = document.getElementById('opp-subtype').value;
     const valueRaw = document.getElementById('opp-val').value.trim();
     const val = valueRaw === '' ? null : parseFloat(valueRaw);
+    const currency = document.getElementById('opp-currency').value || null;
     const stage = document.getElementById('opp-stage').value || null;
+    if (val !== null && !currency) {
+      Toast.show('Select a currency when entering an opportunity value.', 'error');
+      return;
+    }
+    if (val === null && currency) {
+      Toast.show('Clear the currency when clearing the opportunity value.', 'error');
+      return;
+    }
 
     try {
       await ApiService.createOpportunity({
@@ -1149,6 +1248,7 @@ class AccountsPage {
         opportunity_type: oppType,
         subtype,
         estimated_value: val,
+        currency,
         stage,
         status: 'Active'
       });

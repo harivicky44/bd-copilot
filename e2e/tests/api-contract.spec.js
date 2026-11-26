@@ -199,6 +199,7 @@ test.describe('Frontend/backend API contract integrity', () => {
         opportunity_type: 'Commercial VFX',
         title: 'Contract Opportunity',
         estimated_value: 1000,
+        currency: 'USD',
       },
     });
     expect(opportunityResponse.status()).toBe(200);

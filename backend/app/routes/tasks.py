@@ -1,6 +1,7 @@
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy import asc, desc, or_
 from sqlalchemy.orm import Session
 
 from backend.app.auth.dependencies import RequestContext, get_current_workspace
@@ -10,11 +11,19 @@ from backend.app.auth.permissions import (
     require_permission,
 )
 from backend.app.auth.roles import CRM_CREATE
+from backend.app.crm_constants import (
+    TASK_STATUSES,
+    clean_optional_text,
+    is_valid_task_status_transition,
+)
 from backend.app.database import get_db
-from backend.app.models.models import Task, utcnow
-from backend.app.schemas.schemas import TaskCreate, TaskOut, TaskUpdate
+from backend.app.models.models import Company, Lead, Opportunity, Task, utcnow
+from backend.app.schemas.schemas import TaskCreate, TaskDetailOut, TaskOut, TaskUpdate
+from backend.app.schemas.team import AuditEventOut
 from backend.app.services.audit_service import (
     audit_changes,
+    audit_event_dict,
+    list_entity_audit_events,
     record_crm_audit,
     schema_value_snapshot,
 )
@@ -31,7 +40,11 @@ from backend.app.services.workspace_scope import (
     validate_assignee,
     validate_task_relations,
 )
-from backend.app.time_utils import normalize_datetime_fields
+from backend.app.time_utils import (
+    local_today_range_naive_utc,
+    normalize_datetime_fields,
+    task_due_state,
+)
 
 router = APIRouter(prefix="/tasks", tags=["Tasks"])
 
@@ -44,25 +57,73 @@ AUDIT_TASK_FIELDS = (
     "owner_id",
     "lead_id",
     "company_id",
+    "opportunity_id",
 )
 
+TASK_SORT_FIELDS = {
+    "due_date": Task.due_date,
+    "created_at": Task.created_at,
+    "title": Task.title,
+    "priority": Task.priority,
+    "status": Task.status,
+    "completed_at": Task.completed_at,
+}
 
-def _populate_related_names(
-    task_out: TaskOut,
+
+def _active_task_or_404(db: Session, ctx: RequestContext, task_id: int) -> Task:
+    task = get_scoped_or_404(db, Task, ctx, task_id, detail="Task not found")
+    if (
+        (task.company and task.company.deleted_at is not None)
+        or (task.lead and task.lead.deleted_at is not None)
+        or (task.opportunity and task.opportunity.deleted_at is not None)
+    ):
+        raise HTTPException(status_code=404, detail="Task not found")
+    return task
+
+
+def _task_out(
     task: Task,
     workspace_id: int,
+    timezone_name: str,
+    provenance: Optional[dict[str, str]] = None,
 ) -> TaskOut:
-    task_out.lead_name = (
-        task.lead.full_name
-        if task.lead and task.lead.workspace_id == workspace_id
-        else None
-    )
-    task_out.company_name = (
+    out = TaskOut.model_validate(task)
+    out.company_name = (
         task.company.company_name
         if task.company and task.company.workspace_id == workspace_id
         else None
     )
-    return task_out
+    out.lead_name = (
+        task.lead.full_name
+        if task.lead
+        and task.lead.workspace_id == workspace_id
+        and task.lead.deleted_at is None
+        else None
+    )
+    out.opportunity_name = (
+        task.opportunity.title
+        if task.opportunity
+        and task.opportunity.workspace_id == workspace_id
+        and task.opportunity.deleted_at is None
+        else None
+    )
+    out.owner_name = task.owner.name if task.owner else None
+    out.created_by_name = (
+        task.created_by_user.name if task.created_by_user else None
+    )
+    out.due_state = task_due_state(task.due_date, task.status, timezone_name)
+    out.is_overdue = out.due_state == "overdue"
+    out.provenance = provenance or {}
+    return out
+
+
+def _validate_task_status(status: Optional[str]) -> Optional[str]:
+    if status is None:
+        return None
+    cleaned = clean_optional_text(status)
+    if cleaned not in TASK_STATUSES:
+        raise HTTPException(status_code=422, detail="Unsupported task status.")
+    return cleaned
 
 
 @router.get("", response_model=List[TaskOut])
@@ -71,33 +132,145 @@ def get_tasks(
     priority: Optional[str] = Query(None),
     lead_id: Optional[int] = Query(None),
     company_id: Optional[int] = Query(None),
+    opportunity_id: Optional[int] = Query(None),
+    owner_id: Optional[int] = Query(None),
+    due: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    sort_by: str = Query("due_date"),
+    sort_dir: str = Query("asc"),
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
     query = exclude_archived_parents(scoped_query(db, Task, ctx), Task)
-    if status:
-        query = query.filter(Task.status.ilike(f"%{status}%"))
+    if status and status.lower() != "all":
+        cleaned_status = _validate_task_status(status)
+        query = query.filter(Task.status == cleaned_status)
     if priority:
-        query = query.filter(Task.priority.ilike(f"%{priority}%"))
+        query = query.filter(Task.priority == priority)
     if lead_id:
         query = query.filter(Task.lead_id == lead_id)
     if company_id:
         query = query.filter(Task.company_id == company_id)
+    if opportunity_id:
+        query = query.filter(Task.opportunity_id == opportunity_id)
+    if owner_id is not None:
+        query = query.filter(Task.owner_id == owner_id)
 
-    tasks = query.order_by(Task.due_date.asc()).all()
+    now = utcnow()
+    today_start, today_end, _ = local_today_range_naive_utc(
+        ctx.user.timezone or "UTC",
+        now,
+    )
+    if due and due.lower() != "all":
+        due_clean = due.lower()
+        if due_clean == "overdue":
+            query = query.filter(
+                Task.status.in_(["Pending", "In Progress"]),
+                Task.due_date.is_not(None),
+                Task.due_date < now,
+            )
+        elif due_clean == "due_today":
+            query = query.filter(
+                Task.status.in_(["Pending", "In Progress"]),
+                Task.due_date >= today_start,
+                Task.due_date < today_end,
+            )
+        elif due_clean == "upcoming":
+            query = query.filter(
+                Task.status.in_(["Pending", "In Progress"]),
+                Task.due_date >= today_end,
+            )
+        elif due_clean == "no_due_date":
+            query = query.filter(Task.due_date.is_(None))
+        elif due_clean in {"completed", "cancelled"}:
+            query = query.filter(Task.status == due_clean.title())
+        else:
+            raise HTTPException(status_code=422, detail="Unsupported task due filter.")
+
+    if search:
+        term = f"%{search}%"
+        query = query.filter(
+            or_(
+                Task.title.ilike(term),
+                Task.description.ilike(term),
+                Task.task_type.ilike(term),
+                Company.company_name.ilike(term),
+                Lead.full_name.ilike(term),
+                Opportunity.title.ilike(term),
+            )
+        )
+
+    sort_column = TASK_SORT_FIELDS.get(sort_by)
+    if sort_column is None:
+        raise HTTPException(status_code=422, detail="Unsupported task sort field.")
+    direction = sort_dir.lower()
+    if direction not in {"asc", "desc"}:
+        raise HTTPException(status_code=422, detail="sort_dir must be asc or desc.")
+    ordering = asc(sort_column) if direction == "asc" else desc(sort_column)
+    tasks = query.order_by(ordering, Task.id.asc()).all()
+
     provenance = get_provenance_many(
         db,
         workspace_id=ctx.workspace.id,
         entity_type="task",
         entity_ids=[task.id for task in tasks],
     )
-    results = []
-    for task in tasks:
-        task_out = TaskOut.model_validate(task)
-        _populate_related_names(task_out, task, ctx.workspace.id)
-        task_out.provenance = provenance.get(task.id, {})
-        results.append(task_out)
-    return results
+    return [
+        _task_out(
+            task,
+            ctx.workspace.id,
+            ctx.user.timezone or "UTC",
+            provenance.get(task.id, {}),
+        )
+        for task in tasks
+    ]
+
+
+@router.get("/{task_id}", response_model=TaskDetailOut)
+def get_task_detail(
+    task_id: int,
+    ctx: RequestContext = Depends(get_current_workspace),
+    db: Session = Depends(get_db),
+):
+    task = _active_task_or_404(db, ctx, task_id)
+    detail = TaskDetailOut.model_validate(task)
+    detail.company_name = (
+        task.company.company_name
+        if task.company and task.company.workspace_id == ctx.workspace.id
+        else None
+    )
+    detail.lead_name = (
+        task.lead.full_name
+        if task.lead and task.lead.workspace_id == ctx.workspace.id
+        else None
+    )
+    detail.opportunity_name = (
+        task.opportunity.title
+        if task.opportunity and task.opportunity.workspace_id == ctx.workspace.id
+        else None
+    )
+    detail.owner_name = task.owner.name if task.owner else None
+    detail.created_by_name = (
+        task.created_by_user.name if task.created_by_user else None
+    )
+    detail.due_state = task_due_state(task.due_date, task.status, ctx.user.timezone or "UTC")
+    detail.is_overdue = detail.due_state == "overdue"
+    detail.provenance = get_provenance(
+        db,
+        workspace_id=ctx.workspace.id,
+        entity_type="task",
+        entity_id=task.id,
+    )
+    detail.audit_events = [
+        AuditEventOut(**audit_event_dict(event))
+        for event in list_entity_audit_events(
+            db,
+            ctx.workspace.id,
+            "task",
+            task.id,
+        )
+    ]
+    return detail
 
 
 @router.post("", response_model=TaskOut)
@@ -108,24 +281,30 @@ def create_task(
     db: Session = Depends(get_db),
 ):
     company, lead = validate_task_relations(
-        db, ctx, task_in.company_id, task_in.lead_id
+        db,
+        ctx,
+        task_in.company_id,
+        task_in.lead_id,
+        task_in.opportunity_id,
     )
-
-    data = normalize_datetime_fields(
-        task_in.model_dump(),
-        ("due_date",),
-    )
+    data = normalize_datetime_fields(task_in.model_dump(), ("due_date",))
     data.pop("company_id", None)
     data.pop("lead_id", None)
+    data.pop("opportunity_id", None)
     requested_owner_id = data.pop("owner_id", None)
     owner_id = validate_assignee(db, ctx, requested_owner_id)
+    status = _validate_task_status(data.get("status") or "Pending") or "Pending"
+    data["status"] = status
+
     new_task = Task(
         **data,
         company_id=company.id if company else None,
         lead_id=lead.id if lead else None,
+        opportunity_id=task_in.opportunity_id,
         workspace_id=ctx.workspace.id,
         owner_id=owner_id,
         created_by_user_id=ctx.user.id,
+        completed_at=utcnow() if status == "Completed" else None,
     )
     db.add(new_task)
     db.flush()
@@ -159,21 +338,22 @@ def create_task(
             "owner_id": {"to": new_task.owner_id},
             "lead_id": {"to": new_task.lead_id},
             "company_id": {"to": new_task.company_id},
+            "opportunity_id": {"to": new_task.opportunity_id},
         },
     )
     db.commit()
     db.refresh(new_task)
-
-    task_out = TaskOut.model_validate(new_task)
-    task_out.lead_name = lead.full_name if lead else None
-    task_out.company_name = company.company_name if company else None
-    task_out.provenance = get_provenance(
-        db,
-        workspace_id=ctx.workspace.id,
-        entity_type="task",
-        entity_id=new_task.id,
+    return _task_out(
+        new_task,
+        ctx.workspace.id,
+        ctx.user.timezone or "UTC",
+        get_provenance(
+            db,
+            workspace_id=ctx.workspace.id,
+            entity_type="task",
+            entity_id=new_task.id,
+        ),
     )
-    return task_out
 
 
 @router.put("/{task_id}", response_model=TaskOut)
@@ -184,7 +364,7 @@ def update_task(
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
-    task = get_scoped_or_404(db, Task, ctx, task_id, detail="Task not found")
+    task = _active_task_or_404(db, ctx, task_id)
     ensure_can_update_record(ctx, task)
 
     data = normalize_datetime_fields(
@@ -194,16 +374,44 @@ def update_task(
     if "owner_id" in data:
         data["owner_id"] = validate_assignee(db, ctx, data["owner_id"])
 
-    owner_before = task.owner_id
+    relationship_fields = {"lead_id", "company_id", "opportunity_id"}
+    if relationship_fields & set(data):
+        merged_company_id = data.get("company_id", task.company_id)
+        merged_lead_id = data.get("lead_id", task.lead_id)
+        merged_opportunity_id = data.get("opportunity_id", task.opportunity_id)
+        company, lead = validate_task_relations(
+            db,
+            ctx,
+            merged_company_id,
+            merged_lead_id,
+            merged_opportunity_id,
+        )
+        data["company_id"] = company.id if company else None
+        data["lead_id"] = lead.id if lead else None
+        data["opportunity_id"] = merged_opportunity_id
+
     status_before = task.status
+    owner_before = task.owner_id
+    if "status" in data:
+        new_status = _validate_task_status(data["status"])
+        if not is_valid_task_status_transition(task.status, new_status):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Invalid task status transition from {task.status or 'Not recorded'} "
+                    f"to {new_status}."
+                ),
+            )
+        data["status"] = new_status
+
     before = schema_value_snapshot(task, sorted(data))
     if data.get("status") == "Completed" and task.status != "Completed":
         task.completed_at = utcnow()
     elif "status" in data and data.get("status") != "Completed":
         task.completed_at = None
 
-    for key, val in data.items():
-        setattr(task, key, val)
+    for key, value in data.items():
+        setattr(task, key, value)
     after = schema_value_snapshot(task, sorted(data))
     changes = audit_changes(
         before,
@@ -262,19 +470,19 @@ def update_task(
                 entity_id=task.id,
                 changes={"owner_id": {"from": owner_before, "to": task.owner_id}},
             )
-
     db.commit()
     db.refresh(task)
-
-    task_out = TaskOut.model_validate(task)
-    _populate_related_names(task_out, task, ctx.workspace.id)
-    task_out.provenance = get_provenance(
-        db,
-        workspace_id=ctx.workspace.id,
-        entity_type="task",
-        entity_id=task.id,
+    return _task_out(
+        task,
+        ctx.workspace.id,
+        ctx.user.timezone or "UTC",
+        get_provenance(
+            db,
+            workspace_id=ctx.workspace.id,
+            entity_type="task",
+            entity_id=task.id,
+        ),
     )
-    return task_out
 
 
 @router.delete("/{task_id}")
@@ -284,8 +492,10 @@ def delete_task(
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
-    task = get_scoped_or_404(db, Task, ctx, task_id, detail="Task not found")
+    task = _active_task_or_404(db, ctx, task_id)
     ensure_can_delete_record(ctx)
+    task.deleted_at = utcnow()
+    task.deleted_by_user_id = ctx.user.id
     record_crm_audit(
         db,
         request=request,
@@ -295,7 +505,11 @@ def delete_task(
         entity_type="task",
         entity_id=task.id,
         changes={"title": {"from": task.title, "to": None}},
+        extra={"soft_delete": True},
     )
-    db.delete(task)
     db.commit()
-    return {"status": "success", "message": f"Task {task_id} deleted"}
+    return {
+        "status": "success",
+        "message": f"Task {task_id} archived. History was preserved.",
+        "soft_delete": True,
+    }

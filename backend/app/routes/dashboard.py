@@ -16,6 +16,7 @@ from backend.app.schemas.schemas import (
     TodayMissionMetrics,
 )
 from backend.app.services.workspace_scope import exclude_archived_parents, scoped_query
+from backend.app.time_utils import local_today_range_naive_utc
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
@@ -39,7 +40,10 @@ def get_dashboard_metrics(
 ):
     now = utcnow()
     week_ago = now - datetime.timedelta(days=7)
-    due_cutoff = now + datetime.timedelta(days=1)
+    _, today_end, _ = local_today_range_naive_utc(
+        ctx.user.timezone or "UTC",
+        now,
+    )
 
     tasks = (
         exclude_archived_parents(scoped_query(db, Task, ctx), Task)
@@ -58,7 +62,7 @@ def get_dashboard_metrics(
         for task in tasks
         if "follow" in (task.task_type or "").lower()
         and task.due_date is not None
-        and task.due_date <= due_cutoff
+        and task.due_date < today_end
     ]
     overdue_follow_ups = [
         task for task in follow_ups if task.due_date is not None and task.due_date < now

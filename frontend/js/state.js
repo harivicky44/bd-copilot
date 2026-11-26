@@ -8,6 +8,12 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
+function currentUserTimezone() {
+  return (typeof AppState !== 'undefined' && AppState.user && AppState.user.timezone)
+    ? AppState.user.timezone
+    : undefined;
+}
+
 function formatDateTime(value) {
   if (!value) return '—';
   const date = new Date(value);
@@ -18,6 +24,7 @@ function formatDateTime(value) {
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
+    timeZone: currentUserTimezone(),
   });
 }
 
@@ -29,15 +36,96 @@ function formatDate(value) {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
+    timeZone: currentUserTimezone(),
   });
+}
+
+function zonedDateTimeToUtcISO(value, timeZone = currentUserTimezone()) {
+  if (!value) return null;
+  if (!timeZone) return new Date(value).toISOString();
+  try {
+    const [datePart, timePart] = value.split('T');
+    const [year, month, day] = datePart.split('-').map(Number);
+    const [hour, minute, second = '0'] = (timePart || '00:00').split(':');
+    const targetUtc = Date.UTC(year, month - 1, day, Number(hour), Number(minute), Number(second));
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+    const offsetAt = (utcMs) => {
+      const parts = Object.fromEntries(
+        formatter.formatToParts(new Date(utcMs))
+          .filter((part) => part.type !== 'literal')
+          .map((part) => [part.type, Number(part.value)])
+      );
+      const represented = Date.UTC(
+        parts.year,
+        parts.month - 1,
+        parts.day,
+        parts.hour,
+        parts.minute,
+        parts.second
+      );
+      return represented - utcMs;
+    };
+    let utcMs = targetUtc - offsetAt(targetUtc);
+    utcMs = targetUtc - offsetAt(utcMs);
+    return new Date(utcMs).toISOString();
+  } catch (error) {
+    return new Date(value).toISOString();
+  }
 }
 
 function formatDateTimeInput(value) {
   if (!value) return '';
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '';
-  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
-  return local.toISOString().slice(0, 16);
+  const timeZone = currentUserTimezone();
+  if (!timeZone) {
+    const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+    return local.toISOString().slice(0, 16);
+  }
+  try {
+    const parts = Object.fromEntries(
+      new Intl.DateTimeFormat('en-US', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      }).formatToParts(date)
+        .filter((part) => part.type !== 'literal')
+        .map((part) => [part.type, part.value])
+    );
+    return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+  } catch (error) {
+    const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+    return local.toISOString().slice(0, 16);
+  }
+}
+
+function formatDealValue(value, currency) {
+  if (value === null || value === undefined || value === '') return 'Value not recorded';
+  const amount = Number(value);
+  if (Number.isNaN(amount)) return 'Value not recorded';
+  if (!currency) return `${amount.toLocaleString()} (currency not recorded)`;
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: 'currency',
+      currency,
+      maximumFractionDigits: 2,
+    }).format(amount);
+  } catch (error) {
+    return `${currency} ${amount.toLocaleString()}`;
+  }
 }
 
 function provenanceLabel(source) {
