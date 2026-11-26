@@ -48,7 +48,7 @@ class RelationshipsPage {
         <div class="card" style="padding: 24px; text-align: center; color: #DC2626;">
           <h3>Failed to load Leads</h3>
           <p style="font-size: 12px; margin-top: 6px;">${escapeHtml(err.message)}</p>
-          <button class="btn btn-primary" style="margin-top: 14px;" onclick="RelationshipsPage.render(document.getElementById('main-workspace'))">Retry</button>
+          <button class="btn btn-primary" style="margin-top: 14px;" onclick="RelationshipsPage.render(App.workspaceContainer())">Retry</button>
         </div>
       `;
     }
@@ -413,7 +413,7 @@ class RelationshipsPage {
 
   static selectLead(leadId) {
     this.selectedLeadId = leadId;
-    this.render(document.getElementById('main-workspace'), { id: leadId });
+    this.render(App.workspaceContainer(), { id: leadId });
   }
 
   static filterLeadsList(query) {
@@ -425,12 +425,12 @@ class RelationshipsPage {
 
   static setStageFilter(stage) {
     this.activeFilterStage = stage;
-    this.render(document.getElementById('main-workspace'));
+    this.render(App.workspaceContainer());
   }
 
   static setSubTab(tab) {
     this.currentTab = tab;
-    this.render(document.getElementById('main-workspace'), { id: this.selectedLeadId });
+    this.render(App.workspaceContainer(), { id: this.selectedLeadId });
   }
 
   static async updateLeadStage(leadId, newStage) {
@@ -441,10 +441,10 @@ class RelationshipsPage {
     try {
       await ApiService.updateLead(leadId, { relationship_stage: newStage });
       Toast.show(`Stage updated to ${newStage}`, 'success');
-      this.render(document.getElementById('main-workspace'), { id: leadId });
+      this.render(App.workspaceContainer(), { id: leadId });
     } catch (e) {
       Toast.show(e.message, 'error');
-      this.render(document.getElementById('main-workspace'), { id: leadId });
+      this.render(App.workspaceContainer(), { id: leadId });
     }
   }
 
@@ -504,7 +504,7 @@ class RelationshipsPage {
       });
       ModalManager.close();
       Toast.show('Activity logged!', 'success');
-      this.render(document.getElementById('main-workspace'), { id: leadId });
+      this.render(App.workspaceContainer(), { id: leadId });
     } catch (e) {
       Toast.show(e.message, 'error');
     }
@@ -597,7 +597,7 @@ class RelationshipsPage {
       ModalManager.close();
       Toast.show(`Lead ${fn} ${ln} created.`, 'success');
       this.selectedLeadId = newLead.id;
-      this.render(document.getElementById('main-workspace'), { id: newLead.id });
+      this.render(App.workspaceContainer(), { id: newLead.id });
     } catch (e) {
       Toast.show(e.message, 'error');
     }
@@ -653,7 +653,7 @@ class RelationshipsPage {
       });
       ModalManager.close();
       Toast.show('Task created.', 'success');
-      this.render(document.getElementById('main-workspace'), { id: leadId });
+      this.render(App.workspaceContainer(), { id: leadId });
     } catch (error) {
       Toast.show(error.message || 'Unable to create the task.', 'error');
     }
@@ -691,7 +691,7 @@ class RelationshipsPage {
       await ApiService.updateLead(leadId, { notes });
       ModalManager.close();
       Toast.show('Notes saved.', 'success');
-      this.render(document.getElementById('main-workspace'), { id: leadId });
+      this.render(App.workspaceContainer(), { id: leadId });
     } catch (error) {
       Toast.show(error.message || 'Unable to save notes.', 'error');
     }

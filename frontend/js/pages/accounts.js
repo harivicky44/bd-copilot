@@ -37,7 +37,7 @@ class AccountsPage {
         <div class="card" style="padding: 24px; text-align: center; color: #DC2626;">
           <h3>Failed to load Accounts</h3>
           <p style="font-size: 12px; margin-top: 6px;">${escapeHtml(err.message)}</p>
-          <button class="btn btn-primary" style="margin-top: 14px;" onclick="AccountsPage.render(document.getElementById('main-workspace'))">Retry</button>
+          <button class="btn btn-primary" style="margin-top: 14px;" onclick="AccountsPage.render(App.workspaceContainer())">Retry</button>
         </div>
       `;
     }
@@ -466,7 +466,7 @@ class AccountsPage {
 
   static selectAccount(companyId) {
     this.selectedCompanyId = companyId;
-    this.render(document.getElementById('main-workspace'), { id: companyId });
+    this.render(App.workspaceContainer(), { id: companyId });
   }
 
   static filterAccountsList(query) {
@@ -478,7 +478,7 @@ class AccountsPage {
 
   static setSubTab(tab) {
     this.currentTab = tab;
-    this.render(document.getElementById('main-workspace'), { id: this.selectedCompanyId });
+    this.render(App.workspaceContainer(), { id: this.selectedCompanyId });
   }
 
   static editCompanyCodeModal(companyId) {
@@ -513,7 +513,7 @@ class AccountsPage {
       await ApiService.updateCompany(companyId, { company_code: code });
       ModalManager.close();
       Toast.show(`Company Code updated to "${code}"!`, 'success');
-      this.render(document.getElementById('main-workspace'), { id: companyId });
+      this.render(App.workspaceContainer(), { id: companyId });
     } catch (e) {
       Toast.show(e.message, 'error');
     }
@@ -600,7 +600,7 @@ class AccountsPage {
       });
       ModalManager.close();
       Toast.show('Opportunity created successfully!', 'success');
-      this.render(document.getElementById('main-workspace'), { id: companyId });
+      this.render(App.workspaceContainer(), { id: companyId });
     } catch (e) {
       Toast.show(e.message, 'error');
     }
@@ -670,7 +670,7 @@ class AccountsPage {
       ModalManager.close();
       Toast.show(`Account "${name}" created!`, 'success');
       this.selectedCompanyId = comp.id;
-      this.render(document.getElementById('main-workspace'), { id: comp.id });
+      this.render(App.workspaceContainer(), { id: comp.id });
     } catch (e) {
       Toast.show(e.message, 'error');
     }

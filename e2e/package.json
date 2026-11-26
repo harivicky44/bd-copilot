@@ -1,0 +1,16 @@
+{
+  "name": "bd-copilot-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Repeatable browser tests for StressFree BD Copilot",
+  "scripts": {
+    "test": "playwright test",
+    "test:headed": "playwright test --headed",
+    "test:debug": "playwright test --debug",
+    "test:install": "playwright install chromium",
+    "report": "playwright show-report playwright-report"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  }
+}

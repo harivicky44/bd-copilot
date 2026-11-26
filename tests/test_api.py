@@ -54,6 +54,15 @@ def test_intelligence_api(auth_client):
     assert "smart_recommendations" in data
 
 
+def test_intelligence_search_api(auth_client):
+    response = auth_client.get("/api/intelligence/search?q=studio")
+    assert response.status_code == 200
+    data = response.json()
+    assert "ai_interpretation" in data
+    assert "matched_companies" in data
+    assert "matched_leads" in data
+
+
 def test_reports_api(auth_client):
     response = auth_client.get("/api/reports")
     assert response.status_code == 200

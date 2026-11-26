@@ -199,6 +199,9 @@ class AuthPage {
       AuthPage.renderInvitationError('This invitation link is incomplete.');
       return;
     }
+    // Keep the token in memory for this view only. Do not leave it in the
+    // address bar, browser history or test/reporting URLs after page load.
+    window.history.replaceState(null, '', '#invite');
 
     AuthPage.renderLoading('Checking your invitation...');
     let user = null;

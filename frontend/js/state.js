@@ -55,6 +55,41 @@ function formatMoney(value) {
   return `$${amount.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
 }
 
+// Prevent accidental duplicate submissions from rapid double-clicks. The
+// inline form handlers are asynchronous, so the browser's native submit event
+// can otherwise fire more than once before a modal closes or a request ends.
+function installSubmitGuard() {
+  document.addEventListener('submit', (event) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    if (form.dataset.submitting === 'true') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    form.dataset.submitting = 'true';
+    const button = form.querySelector('button[type="submit"]');
+    if (button) {
+      button.dataset.originalLabel = button.textContent;
+      button.disabled = true;
+      button.textContent = 'Saving...';
+    }
+    window.setTimeout(() => {
+      form.dataset.submitting = 'false';
+      if (button && button.isConnected) {
+        button.disabled = false;
+        if (button.dataset.originalLabel) button.textContent = button.dataset.originalLabel;
+      }
+    }, 1500);
+  }, true);
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', installSubmitGuard);
+} else {
+  installSubmitGuard();
+}
+
 class AppState {
   static user = null;
   static workspaces = [];

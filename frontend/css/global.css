@@ -64,6 +64,10 @@ button, input, select, textarea {
   min-width: 0;
 }
 
+.route-view {
+  min-height: 100%;
+}
+
 /* Custom Scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

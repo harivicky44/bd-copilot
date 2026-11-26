@@ -93,7 +93,7 @@ class TeamPage {
     document.querySelectorAll('[data-team-tab]').forEach((button) => {
       button.addEventListener('click', () => {
         TeamPage.activeTab = button.dataset.teamTab;
-        TeamPage.render(document.getElementById('main-workspace'), { tab: TeamPage.activeTab });
+        TeamPage.render(App.workspaceContainer(), { tab: TeamPage.activeTab });
       });
     });
   }

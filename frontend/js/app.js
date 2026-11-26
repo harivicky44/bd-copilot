@@ -109,19 +109,32 @@ class App {
     this.handleRoute();
   }
 
+  static workspaceContainer() {
+    return document.getElementById('route-view') || document.getElementById('main-workspace');
+  }
+
   static handleRoute() {
     if (!AppState.ready || !AppState.currentWorkspace || this.switchingWorkspace) return;
 
     const rawHash = window.location.hash || '#mission-control';
     const [path, queryString] = rawHash.replace('#', '').split('?');
     const params = Object.fromEntries(new URLSearchParams(queryString || ''));
-    const workspace = document.getElementById('main-workspace');
-    if (!workspace) return;
+    const main = document.getElementById('main-workspace');
+    if (!main) return;
 
     if (path === 'invite' || path === 'login') {
       window.history.replaceState(null, '', '#mission-control');
       return this.handleRoute();
     }
+
+    // Every route gets a fresh container. An in-flight request from the
+    // previous page can finish later, but it can only write into its now
+    // detached container instead of replacing the current page.
+    main.innerHTML = '';
+    const workspace = document.createElement('div');
+    workspace.id = 'route-view';
+    workspace.className = 'route-view';
+    main.appendChild(workspace);
 
     switch (path) {
       case 'relationships':

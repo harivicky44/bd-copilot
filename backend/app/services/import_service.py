@@ -7,6 +7,21 @@ from sqlalchemy.orm import Session
 from backend.app.models.models import Company, Lead
 
 
+# Spreadsheet applications treat cells beginning with these characters as
+# formulas. Prefixing with an apostrophe keeps exported CRM text inert while
+# preserving the visible value for a user opening the file.
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "\n")
+
+
+def safe_csv_cell(value: Any) -> Any:
+    if value is None:
+        return ""
+    text = str(value)
+    if text.startswith(_CSV_FORMULA_PREFIXES):
+        return f"'{text}"
+    return value
+
+
 def import_companies_csv(
     file_content: str,
     db: Session,
@@ -206,16 +221,16 @@ def export_companies_csv(db: Session, workspace_id: int) -> str:
     for company in companies:
         writer.writerow(
             [
-                company.company_code or "",
-                company.company_name,
-                company.website or "",
-                company.linkedin_url or "",
-                company.country or "",
-                company.city or "",
-                company.industry or "",
-                company.company_size or "",
-                company.priority or "",
-                company.relationship_status or "",
+                safe_csv_cell(company.company_code or ""),
+                safe_csv_cell(company.company_name),
+                safe_csv_cell(company.website or ""),
+                safe_csv_cell(company.linkedin_url or ""),
+                safe_csv_cell(company.country or ""),
+                safe_csv_cell(company.city or ""),
+                safe_csv_cell(company.industry or ""),
+                safe_csv_cell(company.company_size or ""),
+                safe_csv_cell(company.priority or ""),
+                safe_csv_cell(company.relationship_status or ""),
                 company.account_health_score,
             ]
         )
@@ -251,19 +266,19 @@ def export_leads_csv(db: Session, workspace_id: int) -> str:
         )
         writer.writerow(
             [
-                lead.first_name,
-                lead.last_name,
-                lead.full_name,
-                lead.designation,
-                lead.department,
-                company.company_name if company else "",
-                company.company_code if company else "",
-                lead.email or "",
-                lead.phone or "",
-                lead.linkedin_url or "",
-                lead.location or "",
-                lead.relationship_stage,
-                lead.priority,
+                safe_csv_cell(lead.first_name),
+                safe_csv_cell(lead.last_name),
+                safe_csv_cell(lead.full_name),
+                safe_csv_cell(lead.designation),
+                safe_csv_cell(lead.department),
+                safe_csv_cell(company.company_name if company else ""),
+                safe_csv_cell(company.company_code if company else ""),
+                safe_csv_cell(lead.email or ""),
+                safe_csv_cell(lead.phone or ""),
+                safe_csv_cell(lead.linkedin_url or ""),
+                safe_csv_cell(lead.location or ""),
+                safe_csv_cell(lead.relationship_stage),
+                safe_csv_cell(lead.priority),
             ]
         )
     return output.getvalue()

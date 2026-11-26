@@ -18,7 +18,7 @@ class IntelligencePage {
         <div class="card" style="padding: 24px; text-align: center; color: #DC2626;">
           <h3>Failed to load Intelligence</h3>
           <p style="font-size: 12px; margin-top: 6px;">${err.message}</p>
-          <button class="btn btn-primary" style="margin-top: 14px;" onclick="IntelligencePage.render(document.getElementById('main-workspace'))">Retry</button>
+          <button class="btn btn-primary" style="margin-top: 14px;" onclick="IntelligencePage.render(App.workspaceContainer())">Retry</button>
         </div>
       `;
     }
@@ -209,7 +209,7 @@ class IntelligencePage {
 
   static refresh() {
     Toast.show('Reloading stored workspace signals.', 'info');
-    IntelligencePage.render(document.getElementById('main-workspace'));
+    IntelligencePage.render(App.workspaceContainer());
   }
 }
 

@@ -18,7 +18,7 @@ class MissionControlPage {
         <div class="card" style="padding: 24px; text-align: center; color: #DC2626;">
           <h3>Failed to load Mission Control</h3>
           <p style="font-size: 12px; margin-top: 6px;">${err.message}</p>
-          <button class="btn btn-primary" style="margin-top: 14px;" onclick="MissionControlPage.render(document.getElementById('main-workspace'))">Retry</button>
+          <button class="btn btn-primary" style="margin-top: 14px;" onclick="MissionControlPage.render(App.workspaceContainer())">Retry</button>
         </div>
       `;
     }
@@ -265,7 +265,7 @@ class MissionControlPage {
       await ApiService.updateTask(taskId, { status: 'Completed' });
       Toast.show('Task marked completed.', 'success');
       ModalManager.close();
-      MissionControlPage.render(document.getElementById('main-workspace'));
+      MissionControlPage.render(App.workspaceContainer());
     } catch (error) {
       Toast.show(error.message || 'Unable to update the task.', 'error');
       if (button) {
@@ -323,7 +323,7 @@ class MissionControlPage {
       });
       ModalManager.close();
       Toast.show('Task created successfully!', 'success');
-      MissionControlPage.render(document.getElementById('main-workspace'));
+      MissionControlPage.render(App.workspaceContainer());
     } catch (err) {
       Toast.show(err.message, 'error');
     }

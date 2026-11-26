@@ -2,7 +2,7 @@ import datetime
 
 from sqlalchemy.orm import Session
 
-from backend.app.models.models import Company, Opportunity, Signal, utcnow
+from backend.app.models.models import Company, Lead, Opportunity, Signal, utcnow
 
 
 def _days_ago(value: datetime.datetime | None, now: datetime.datetime) -> int:

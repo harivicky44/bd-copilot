@@ -21,7 +21,7 @@ class SettingsPage {
         <div class="card" style="padding: 24px; text-align: center; color: #DC2626;">
           <h3>Failed to load Settings</h3>
           <p style="font-size: 12px; margin-top: 6px;">${escapeHtml(err.message)}</p>
-          <button class="btn btn-primary" style="margin-top: 14px;" onclick="SettingsPage.render(document.getElementById('main-workspace'))">Retry</button>
+          <button class="btn btn-primary" style="margin-top: 14px;" onclick="SettingsPage.render(App.workspaceContainer())">Retry</button>
         </div>
       `;
     }
@@ -260,7 +260,7 @@ class SettingsPage {
       }
       DrawerManager.close();
       Toast.show('Business goals updated.', 'success');
-      await SettingsPage.render(document.getElementById('main-workspace'));
+      await SettingsPage.render(App.workspaceContainer());
     } catch (error) {
       Toast.show(error.message || 'Unable to update goals.', 'error');
     }
