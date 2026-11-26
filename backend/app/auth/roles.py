@@ -24,8 +24,12 @@ GOALS_MANAGE = "goals.manage"
 SETTINGS_MANAGE = "settings.manage"
 SETTINGS_PIPELINE = "settings.pipeline"
 AI_USE = "ai.use"
+MEMBERS_MANAGE = "members.manage"
+AUDIT_READ = "audit.read"
+WORKSPACE_ARCHIVE = "workspace.archive"
+OWNERSHIP_TRANSFER = "ownership.transfer"
 
-_OWNER_ADMIN = frozenset(
+_OWNER_ADMIN_BASE = frozenset(
     {
         CRM_READ,
         CRM_CREATE,
@@ -38,12 +42,14 @@ _OWNER_ADMIN = frozenset(
         SETTINGS_MANAGE,
         SETTINGS_PIPELINE,
         AI_USE,
+        MEMBERS_MANAGE,
+        AUDIT_READ,
     }
 )
 
 ROLE_PERMISSIONS: dict[str, FrozenSet[str]] = {
-    ROLE_OWNER: _OWNER_ADMIN,
-    ROLE_ADMIN: _OWNER_ADMIN,
+    ROLE_OWNER: _OWNER_ADMIN_BASE | {WORKSPACE_ARCHIVE, OWNERSHIP_TRANSFER},
+    ROLE_ADMIN: _OWNER_ADMIN_BASE,
     ROLE_MANAGER: frozenset(
         {
             CRM_READ,

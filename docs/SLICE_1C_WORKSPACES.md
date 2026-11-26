@@ -2,6 +2,8 @@
 
 **Status:** implemented and tested for the CRM API surface. Workspace switching UI/API, invitations, Nova AI and external integrations remain out of scope.
 
+> **Update:** Slice 1D now adds server-side workspace selection, membership management, invitations and audit APIs. See `docs/SLICE_1D_TEAM.md`. The isolation invariants in this document remain in force.
+
 ## Authorization design
 
 Every CRM request now passes through:

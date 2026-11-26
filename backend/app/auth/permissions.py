@@ -12,14 +12,18 @@ def require_permission(permission: str) -> Callable:
     def dependency(
         ctx: RequestContext = Depends(get_current_workspace),
     ) -> RequestContext:
-        if permission not in ctx.permissions:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="You do not have permission to perform this action.",
-            )
+        ensure_permission(ctx, permission)
         return ctx
 
     return dependency
+
+
+def ensure_permission(ctx: RequestContext, permission: str) -> None:
+    if permission not in ctx.permissions:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to perform this action.",
+        )
 
 
 def ensure_can_update_record(ctx: RequestContext, record) -> None:

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from backend.app.auth.dependencies import get_current_session
+from backend.app.auth.dependencies import RequestContext, get_current_session, get_current_workspace
 from backend.app.auth.passwords import verify_dummy_password, verify_password
 from backend.app.auth.schemas import AuthResponse, LoginRequest, MessageResponse, UserOut
 from backend.app.auth.sessions import (
@@ -126,11 +126,15 @@ def logout(
 def rotate_session(
     request: Request,
     response: Response,
-    session: UserSession = Depends(get_current_session),
+    ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
-    user = session.user
+    user = ctx.user
+    session = ctx.session
     new_session, session_token, csrf_token = create_session(db, user, request)
+    if ctx.workspace is not None:
+        new_session.active_workspace_id = ctx.workspace.id
+        db.commit()
     revoke_session(db, session)
     set_auth_cookies(response, session_token, csrf_token, new_session.expires_at)
     response.headers["Cache-Control"] = "no-store"

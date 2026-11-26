@@ -26,7 +26,9 @@ from backend.app.routes import (
     settings as settings_router,
     ai,
     search,
-    import_export
+    import_export,
+    workspaces,
+    invitations,
 )
 
 # Initialize database schema
@@ -110,6 +112,8 @@ app.add_middleware(
 # Authentication is public; the existing CRM surface requires a session and an
 # active, verified workspace membership.
 app.include_router(auth_routes.router, prefix=settings.API_V1_STR)
+app.include_router(workspaces.router, prefix=settings.API_V1_STR)
+app.include_router(invitations.router, prefix=settings.API_V1_STR)
 
 for router_module in (
     dashboard,

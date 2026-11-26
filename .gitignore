@@ -28,6 +28,7 @@ backups/
 exports/
 *.log
 logs/
+dev_outbox/
 
 # Node tooling (only relevant if frontend tooling is added later)
 node_modules/

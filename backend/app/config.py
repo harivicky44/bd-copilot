@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     LOGIN_THROTTLE_ATTEMPTS: int = 20
     LOGIN_THROTTLE_WINDOW_SECONDS: int = 300
     PASSWORD_MIN_LENGTH: int = 12
+    INVITATION_EXPIRY_DAYS: int = 7
+    DEV_OUTBOX_DIR: str = "dev_outbox"
 
     model_config = SettingsConfigDict(
         env_file=".env",

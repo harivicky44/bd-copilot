@@ -22,6 +22,7 @@ os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB_PATH.as_posix()}"
 os.environ["ENVIRONMENT"] = "test"
 os.environ["SESSION_COOKIE_SECURE"] = "false"
 os.environ["SESSION_COOKIE_SAMESITE"] = "lax"
+os.environ["DEV_OUTBOX_DIR"] = str(TEST_DB_DIR / "dev_outbox")
 
 # The app refuses to start on an unmigrated schema. Run the real migrations
 # against the isolated test database before test modules import the app.

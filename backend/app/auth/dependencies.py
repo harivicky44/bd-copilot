@@ -89,6 +89,66 @@ def get_current_user(
     return session.user
 
 
+def get_optional_session(
+    request: Request,
+    db: Session = Depends(get_db),
+) -> UserSession | None:
+    """Return a validated session if a cookie is present; otherwise None."""
+    if not request.cookies.get(settings.SESSION_COOKIE_NAME):
+        return None
+    return get_current_session(request, db)
+
+
+def get_workspace_context(
+    workspace_id: int,
+    session: UserSession = Depends(get_current_session),
+    db: Session = Depends(get_db),
+) -> RequestContext:
+    """Resolve a path workspace after verifying the caller's active membership.
+
+    ``workspace_id`` is a resource selector here, not authorization proof. An
+    archived/inaccessible workspace intentionally returns 404 to avoid
+    disclosing its existence.
+    """
+    user = session.user
+    if user is None or not user.is_active:
+        raise _unauthenticated()
+
+    membership = (
+        db.query(WorkspaceMembership)
+        .join(Workspace, Workspace.id == WorkspaceMembership.workspace_id)
+        .filter(
+            WorkspaceMembership.workspace_id == workspace_id,
+            WorkspaceMembership.user_id == user.id,
+            WorkspaceMembership.status == "active",
+            Workspace.is_active.is_(True),
+            Workspace.deleted_at.is_(None),
+        )
+        .first()
+    )
+    if membership is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Workspace not found",
+        )
+
+    workspace = membership.workspace
+    if membership.role not in VALID_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The workspace membership role is not recognized.",
+        )
+
+    return RequestContext(
+        user=user,
+        workspace=workspace,
+        membership=membership,
+        session=session,
+        role=membership.role,
+        permissions=permissions_for_role(membership.role),
+    )
+
+
 def get_current_workspace(
     session: UserSession = Depends(get_current_session),
     db: Session = Depends(get_db),
@@ -132,10 +192,18 @@ def get_current_workspace(
             None,
         )
         if membership is None:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="The selected workspace is not available.",
-            )
+            # The selected workspace is no longer available. If exactly one
+            # authorized membership remains, preserve automatic selection;
+            # otherwise fail closed rather than guessing.
+            if len(memberships) == 1:
+                membership = memberships[0]
+                session.active_workspace_id = membership.workspace_id
+                db.commit()
+            else:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="The selected workspace is not available.",
+                )
     elif len(memberships) == 1:
         membership = memberships[0]
         session.active_workspace_id = membership.workspace_id
