@@ -76,6 +76,31 @@
   margin-bottom: 20px;
 }
 
+@media (max-width: 1680px) {
+  .reports-kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .reports-section-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .reports-section-grid > .card:last-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 1180px) {
+  .reports-kpi-grid,
+  .reports-section-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .reports-section-grid > .card:last-child {
+    grid-column: auto;
+  }
+}
+
 /* Funnel Visualization */
 .funnel-container {
   display: flex;

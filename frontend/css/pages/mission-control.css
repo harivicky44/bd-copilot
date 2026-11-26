@@ -32,6 +32,7 @@
   display: flex;
   align-items: center;
   gap: 32px;
+  min-width: 0;
 }
 
 .mission-kpi-item {
@@ -112,7 +113,7 @@
 /* Pipeline Snapshot 2x5 Grid */
 .pipeline-snapshot-grid {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 8px;
   margin-top: 10px;
 }
@@ -183,9 +184,15 @@
 .goal-top-line {
   display: flex;
   justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
   font-size: 12px;
   font-weight: 600;
   margin-bottom: 4px;
+}
+
+.goal-top-line > span:last-child {
+  white-space: nowrap;
 }
 
 .goal-val-tag {
@@ -207,6 +214,60 @@
   background: #10B981;
   border-color: #10B981;
   color: #FFFFFF;
+}
+
+@media (max-width: 1680px) {
+  .mission-banner-card {
+    flex-wrap: wrap;
+    gap: 14px;
+  }
+
+  .mission-kpis-wrap {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    flex: 1 1 100%;
+  }
+
+  .mission-kpi-item {
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .mission-kpi-icon {
+    width: 34px;
+    height: 34px;
+  }
+
+  .mission-action-cta {
+    margin-left: auto;
+  }
+
+  .pipeline-pill-label {
+    font-size: 9px;
+  }
+
+  .pipeline-snapshot-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .dashboard-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .dashboard-grid > .card:last-child {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 1180px) {
+  .dashboard-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .dashboard-grid > .card:last-child {
+    grid-column: auto;
+  }
 }
 
 /* Action Items List */

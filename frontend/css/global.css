@@ -37,7 +37,7 @@ button, input, select, textarea {
 /* Master App Layout Grid */
 #app-root {
   display: grid;
-  grid-template-columns: var(--sidebar-width) 1fr var(--copilot-width);
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--copilot-width);
   grid-template-rows: var(--header-height) 1fr;
   grid-template-areas:
     "sidebar header copilot"
@@ -61,6 +61,7 @@ button, input, select, textarea {
   padding: 24px 28px;
   height: calc(100vh - var(--header-height));
   position: relative;
+  min-width: 0;
 }
 
 /* Custom Scrollbars */

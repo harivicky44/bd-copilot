@@ -1,6 +1,7 @@
 // Page 5: Reports & Performance
 class ReportsPage {
-  static currentPeriod = 'May 1 – May 31, 2025';
+  static currentPeriod = 'This Month';
+  static lastData = null;
 
   static async render(container, params = {}) {
     NovaCopilotComponent.setContext('reports');
@@ -27,26 +28,31 @@ class ReportsPage {
   }
 
   static renderContent(container, data) {
+    this.lastData = data;
     const ov = data.month_overview;
     const eng = data.engagement;
+    const outreach = data.outreach_summary || {};
+    const trendChart = this.renderTrendChart(data.monthly_trend || []);
 
     container.innerHTML = `
       <!-- Header Row -->
       <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 20px;">
         <div class="page-header-block" style="margin: 0;">
           <h1 class="page-main-title">Reports & Performance</h1>
-          <p class="page-subtitle">Track, measure and improve your business development performance.</p>
+          <p class="page-subtitle">Track, measure and improve your business development performance from stored CRM records.</p>
         </div>
 
-        <div style="display: flex; gap: 10px;">
-          <button class="date-selector-btn" onclick="ReportsPage.changePeriodModal()">
+        <div style="display: flex; gap: 10px; align-items: center;">
+          <span class="date-selector-btn" style="cursor: default; color: var(--text-muted);">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
-            <span>${this.currentPeriod} ▾</span>
-          </button>
-          <a href="/api/import-export/export/reports" class="btn btn-secondary" style="font-size: 12px;" download>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-            <span>Export CSV</span>
-          </a>
+            <span>Current month</span>
+          </span>
+          ${AppState.can('crm.export')
+            ? `<a href="/api/import-export/export/reports" class="btn btn-secondary" style="font-size: 12px;" download>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                <span>Export CSV</span>
+              </a>`
+            : ''}
         </div>
       </div>
 
@@ -131,11 +137,11 @@ class ReportsPage {
             <span>Reply Rate</span>
           </div>
           <div class="report-kpi-body">
-            <div class="report-kpi-number">${ov.reply_rate_current}%</div>
-            <div class="report-kpi-target">vs last month 28%</div>
+            <div class="report-kpi-number">${Number(ov.reply_rate_current || 0)}%</div>
+            <div class="report-kpi-target">${escapeHtml(ov.reply_rate_change || 'No comparison available')}</div>
           </div>
           <div class="report-kpi-footer">
-            <span style="color: #10B981; font-weight: 700;">↑ 8%</span>
+            <span style="color: var(--text-muted); font-weight: 600;">Calculated from stored activities</span>
           </div>
         </div>
 
@@ -167,7 +173,7 @@ class ReportsPage {
             <div class="funnel-container">
               ${data.pipeline_funnel.map(f => `
                 <div class="funnel-stage-row">
-                  <span class="funnel-stage-name">${f.stage_name}</span>
+                  <span class="funnel-stage-name">${escapeHtml(f.stage_name)}</span>
                   <span class="funnel-stage-count">${f.count}</span>
                 </div>
               `).join('')}
@@ -232,9 +238,8 @@ class ReportsPage {
                 </div>
               </div>
             </div>
-            <div style="margin-top: 14px; display: flex; justify-content: space-between;">
-              <a href="javascript:void(0)" onclick="Toast.show('Drilling into LinkedIn metrics...', 'info')" style="font-size: 11px; font-weight: 700;">View LinkedIn Report →</a>
-              <a href="javascript:void(0)" onclick="Toast.show('Drilling into Email metrics...', 'info')" style="font-size: 11px; font-weight: 700;">View Email Report →</a>
+            <div style="margin-top: 14px;">
+              <span style="font-size: 11px; color: var(--text-subtle);">Detailed channel drilldown is not implemented; counts come from stored activity records.</span>
             </div>
           </div>
         </div>
@@ -258,7 +263,7 @@ class ReportsPage {
               <tbody>
                 ${data.top_regions.map(r => `
                   <tr>
-                    <td><strong>${r.region}</strong></td>
+                    <td><strong>${escapeHtml(r.region)}</strong></td>
                     <td>${r.meetings}</td>
                     <td>${r.clients}</td>
                     <td style="font-weight: 700; color: #10B981;">$${r.revenue.toLocaleString()}</td>
@@ -291,7 +296,7 @@ class ReportsPage {
               <tbody>
                 ${data.top_services.map(s => `
                   <tr>
-                    <td><strong>${s.service}</strong></td>
+                    <td><strong>${escapeHtml(s.service)}</strong></td>
                     <td>${s.opportunities}</td>
                     <td>${s.won}</td>
                     <td><span class="badge ${s.win_rate > 0 ? 'badge-active' : 'badge-no_benefit'}">${s.win_rate}%</span></td>
@@ -310,26 +315,9 @@ class ReportsPage {
           <div class="card-body">
             <div style="display: flex; gap: 12px; font-size: 11px; margin-bottom: 6px;">
               <span style="color: var(--primary); font-weight: 700;">◆ Revenue ($USD)</span>
-              <span style="color: #3B82F6; font-weight: 700;">◆ Meetings</span>
-              <span style="color: #10B981; font-weight: 700;">◆ New Clients</span>
             </div>
             <!-- Interactive SVG Trend Chart -->
-            <svg class="trend-chart-container" viewBox="0 0 320 100">
-              <polyline fill="none" stroke="rgba(99, 102, 241, 0.2)" stroke-width="2" points="10,70 60,60 120,65 180,45 240,55 300,30" />
-              <polyline fill="none" stroke="#6366F1" stroke-width="2.5" points="10,70 60,60 120,65 180,45 240,55 300,30" />
-              <circle cx="10" cy="70" r="3" fill="#6366F1" />
-              <circle cx="60" cy="60" r="3" fill="#6366F1" />
-              <circle cx="120" cy="65" r="3" fill="#6366F1" />
-              <circle cx="180" cy="45" r="3" fill="#6366F1" />
-              <circle cx="240" cy="55" r="3" fill="#6366F1" />
-              <circle cx="300" cy="30" r="4" fill="#6366F1" />
-              <text x="5" y="95" font-size="9" fill="#94A3B8">Dec</text>
-              <text x="55" y="95" font-size="9" fill="#94A3B8">Jan</text>
-              <text x="115" y="95" font-size="9" fill="#94A3B8">Feb</text>
-              <text x="175" y="95" font-size="9" fill="#94A3B8">Mar</text>
-              <text x="235" y="95" font-size="9" fill="#94A3B8">Apr</text>
-              <text x="290" y="95" font-size="9" fill="#94A3B8">May</text>
-            </svg>
+            ${trendChart}
           </div>
         </div>
 
@@ -343,26 +331,26 @@ class ReportsPage {
             <div style="display: flex; flex-direction: column; gap: 8px; font-size: 12px;">
               <div style="display: flex; justify-content: space-between;">
                 <span>Outreach Target</span>
-                <span style="font-weight: 700;">100</span>
+                <span style="font-weight: 700;">${Number(outreach.outreach_target || 0)}</span>
               </div>
               <div style="display: flex; justify-content: space-between;">
                 <span>Completed</span>
-                <span style="font-weight: 700; color: var(--primary);">68 (68%)</span>
+                <span style="font-weight: 700; color: var(--primary);">${Number(outreach.completed || 0)} (${Number(outreach.completed_percentage || 0)}%)</span>
               </div>
               <div class="progress-bar-container">
-                <div class="progress-bar-fill" style="width: 68%;"></div>
+                <div class="progress-bar-fill" style="width: ${Math.min(100, Number(outreach.completed_percentage || 0))}%;"></div>
               </div>
               <div style="display: flex; justify-content: space-between; margin-top: 4px;">
                 <span>Follow-ups Pending</span>
-                <span style="font-weight: 700;">24</span>
+                <span style="font-weight: 700;">${Number(outreach.follow_ups_pending || 0)}</span>
               </div>
               <div style="display: flex; justify-content: space-between;">
                 <span>Overdue Follow-ups</span>
-                <span style="font-weight: 700; color: #DC2626;">8</span>
+                <span style="font-weight: 700; color: #DC2626;">${Number(outreach.overdue_follow_ups || 0)}</span>
               </div>
               <div style="display: flex; justify-content: space-between;">
                 <span>New Connections</span>
-                <span style="font-weight: 700; color: #10B981;">41</span>
+                <span style="font-weight: 700; color: #10B981;">${Number(outreach.new_connections || 0)}</span>
               </div>
             </div>
           </div>
@@ -382,7 +370,7 @@ class ReportsPage {
             ${data.nova_analysis.map(a => `
               <div class="analysis-point-item">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>
-                <span>${a}</span>
+                <span>${escapeHtml(a)}</span>
               </div>
             `).join('')}
           </div>
@@ -394,7 +382,7 @@ class ReportsPage {
             ${data.recommendations.map(r => `
               <div class="rec-point-item">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 14 14"></polyline></svg>
-                <span>${r}</span>
+                <span>${escapeHtml(r)}</span>
               </div>
             `).join('')}
           </div>
@@ -406,7 +394,38 @@ class ReportsPage {
     `;
   }
 
+  static renderTrendChart(points) {
+    if (!points.length) {
+      return '<p style="font-size: 12px; color: var(--text-muted); padding: 20px 0; text-align: center;">No monthly trend data recorded.</p>';
+    }
+    const maxRevenue = Math.max(...points.map((point) => Number(point.revenue || 0)), 1);
+    const step = points.length > 1 ? 290 / (points.length - 1) : 0;
+    const coords = points.map((point, index) => {
+      const x = 10 + index * step;
+      const y = 80 - (Number(point.revenue || 0) / maxRevenue) * 55;
+      return { x, y, label: String(point.month || '') };
+    });
+    const polyline = coords.map((point) => `${point.x.toFixed(1)},${point.y.toFixed(1)}`).join(' ');
+    return `
+      <svg class="trend-chart-container" viewBox="0 0 320 100">
+        <polyline fill="none" stroke="#6366F1" stroke-width="2.5" points="${polyline}" />
+        ${coords.map((point) => `<circle cx="${point.x.toFixed(1)}" cy="${point.y.toFixed(1)}" r="3" fill="#6366F1" />`).join('')}
+        ${coords.map((point) => `<text x="${point.x.toFixed(1)}" y="95" font-size="8" text-anchor="middle" fill="#94A3B8">${escapeHtml(point.label.slice(0, 3))}</text>`).join('')}
+      </svg>
+    `;
+  }
+
   static openDetailedDrilldownDrawer() {
+    const data = ReportsPage.lastData;
+    if (!data) {
+      Toast.show('Report data is not loaded yet.', 'error');
+      return;
+    }
+    const ov = data.month_overview;
+    const services = data.top_services || [];
+    const recommendations = data.recommendations || [];
+    const analysis = data.nova_analysis || [];
+
     DrawerManager.open({
       title: 'Detailed Monthly BD Performance Drilldown',
       contentHtml: `
@@ -414,61 +433,47 @@ class ReportsPage {
           <div class="card" style="padding: 14px;">
             <h4 style="font-size: 13px; font-weight: 700; color: var(--primary); margin-bottom: 6px;">Executive Summary</h4>
             <p style="font-size: 12px; color: var(--text-muted); line-height: 1.5;">
-              Monthly Revenue closed at <strong>$14,200</strong> against the <strong>$20,000</strong> goal. 
-              The UK market delivered 44% of total pipeline value driven by high demand for commercial clean-up and compositing burst capacity.
+              Revenue recorded ${escapeHtml(formatMoney(ov.revenue_current))} against
+              ${escapeHtml(formatMoney(ov.revenue_target))} (${Number(ov.revenue_percentage || 0)}%).
+              Reply rate is ${Number(ov.reply_rate_current || 0)}%; BD health score is
+              ${Number(ov.bd_health_score || 0)}/100 (${escapeHtml(ov.bd_health_label || 'Not rated')}).
             </p>
           </div>
 
           <div class="card" style="padding: 14px;">
             <h4 style="font-size: 13px; font-weight: 700; color: var(--text-main); margin-bottom: 6px;">Service Conversion Breakdown</h4>
-            <div style="display: flex; flex-direction: column; gap: 8px; font-size: 12px;">
-              <div style="display: flex; justify-content: space-between;">
-                <span>Traditional VFX</span>
-                <strong>25.0% Win Rate (3 / 12)</strong>
-              </div>
-              <div style="display: flex; justify-content: space-between;">
-                <span>3D Asset Creation</span>
-                <strong>25.0% Win Rate (2 / 8)</strong>
-              </div>
-              <div style="display: flex; justify-content: space-between;">
-                <span>AI Commercial Production</span>
-                <strong>16.7% Win Rate (1 / 6)</strong>
-              </div>
-            </div>
+            ${services.length === 0
+              ? '<p class="team-muted-paragraph">No service performance data recorded.</p>'
+              : `<div style="display: flex; flex-direction: column; gap: 8px; font-size: 12px;">
+                  ${services.map((service) => `
+                    <div style="display: flex; justify-content: space-between; gap: 12px;">
+                      <span>${escapeHtml(service.service)}</span>
+                      <strong>${Number(service.win_rate || 0)}% win rate (${Number(service.won || 0)} / ${Number(service.opportunities || 0)})</strong>
+                    </div>
+                  `).join('')}
+                </div>`}
           </div>
 
           <div class="card" style="padding: 14px;">
-            <h4 style="font-size: 13px; font-weight: 700; color: var(--text-main); margin-bottom: 6px;">Strategic Action Plan</h4>
-            <ul style="padding-left: 16px; font-size: 12px; color: var(--text-muted); line-height: 1.6;">
-              <li>Secure 1 test project pilot with Canadian VFX prospects.</li>
-              <li>Pitch AI Commercial style exploration to London agencies.</li>
-              <li>Re-engage uncontacted Tier 1 US creative studios.</li>
-            </ul>
+            <h4 style="font-size: 13px; font-weight: 700; color: var(--text-main); margin-bottom: 6px;">Stored Analysis</h4>
+            ${analysis.length === 0
+              ? '<p class="team-muted-paragraph">No analysis points are stored for this period.</p>'
+              : `<ul style="padding-left: 16px; font-size: 12px; color: var(--text-muted); line-height: 1.6;">
+                  ${analysis.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}
+                </ul>`}
+          </div>
+
+          <div class="card" style="padding: 14px;">
+            <h4 style="font-size: 13px; font-weight: 700; color: var(--text-main); margin-bottom: 6px;">Recommendations</h4>
+            ${recommendations.length === 0
+              ? '<p class="team-muted-paragraph">No recommendations are available for this period.</p>'
+              : `<ul style="padding-left: 16px; font-size: 12px; color: var(--text-muted); line-height: 1.6;">
+                  ${recommendations.map((item) => `<li>${escapeHtml(item)}</li>`).join('')}
+                </ul>`}
           </div>
         </div>
-      `
+      `,
     });
-  }
-
-  static changePeriodModal() {
-    ModalManager.open({
-      title: 'Select Report Period',
-      contentHtml: `
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
-          <button class="btn btn-primary" onclick="ReportsPage.setReportPeriod('May 1 – May 31, 2025')">May 2025 (Current Demo)</button>
-          <button class="btn btn-secondary" onclick="ReportsPage.setReportPeriod('April 1 – April 30, 2025')">April 2025</button>
-          <button class="btn btn-secondary" onclick="ReportsPage.setReportPeriod('Q2 2025')">Q2 2025</button>
-          <button class="btn btn-secondary" onclick="ReportsPage.setReportPeriod('Year to Date 2025')">YTD 2025</button>
-        </div>
-      `
-    });
-  }
-
-  static setReportPeriod(period) {
-    this.currentPeriod = period;
-    ModalManager.close();
-    Toast.show(`Loaded report for ${period}`, 'success');
-    this.render(document.getElementById('main-workspace'));
   }
 }
 

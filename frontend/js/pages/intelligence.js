@@ -34,13 +34,13 @@ class IntelligencePage {
           </div>
           <div class="intel-banner-text">
             <h3>Nova Market Intelligence & Opportunity Radar</h3>
-            <p>${data.today_summary}</p>
+            <p>${escapeHtml(data.today_summary)}</p>
           </div>
         </div>
         <div>
-          <button class="btn btn-primary" onclick="IntelligencePage.runRadarScan()">
+          <button class="btn btn-primary" onclick="IntelligencePage.refresh()" title="Reload stored workspace signals">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>
-            <span>Scan New Signals</span>
+            <span>Refresh stored signals</span>
           </button>
         </div>
       </div>
@@ -68,7 +68,7 @@ class IntelligencePage {
           <div class="card-header">
             <h3 class="card-title">
               <span>Opportunity Radar</span>
-              <span class="badge badge-in-conversation">Live Ranked</span>
+              <span class="badge badge-in-conversation">Stored ranking</span>
             </h3>
             <span style="font-size: 11px; color: var(--text-muted);">Ranked by Service Fit & Hiring Signals</span>
           </div>
@@ -83,27 +83,29 @@ class IntelligencePage {
                 </tr>
               </thead>
               <tbody>
-                ${data.opportunity_radar.map((item, idx) => `
-                  <tr onclick="window.location.hash='#accounts?id=${item.company_id}'" style="cursor: pointer;">
-                    <td>
-                      <div style="display: flex; align-items: center; gap: 10px;">
-                        <span style="font-weight: 800; color: var(--primary); font-size: 13px;">#${idx + 1}</span>
-                        <div>
-                          <div style="font-weight: 700; color: var(--text-main);">${item.company_name}</div>
-                          <div style="font-size: 11px; color: var(--text-muted);">${item.country}</div>
+                ${data.opportunity_radar.length === 0
+                  ? '<tr><td colspan="4" style="text-align: center; color: var(--text-muted); font-size: 12px; padding: 24px;">No opportunity radar records in this workspace.</td></tr>'
+                  : data.opportunity_radar.map((item, idx) => `
+                    <tr onclick="window.location.hash='#accounts?id=${item.company_id}'" style="cursor: pointer;">
+                      <td>
+                        <div style="display: flex; align-items: center; gap: 10px;">
+                          <span style="font-weight: 800; color: var(--primary); font-size: 13px;">#${idx + 1}</span>
+                          <div>
+                            <div style="font-weight: 700; color: var(--text-main);">${escapeHtml(item.company_name)}</div>
+                            <div style="font-size: 11px; color: var(--text-muted);">${escapeHtml(item.country)}</div>
+                          </div>
                         </div>
-                      </div>
-                    </td>
-                    <td><span style="font-size: 12px; font-weight: 600;">${item.fit_service}</span></td>
-                    <td>
-                      <div style="font-size: 11px; color: var(--text-main);">${item.recent_signal}</div>
-                      <div style="font-size: 10px; color: var(--text-subtle);">${item.signal_days_ago} days ago</div>
-                    </td>
-                    <td>
-                      <span class="top-opp-fit-badge" style="font-size: 13px;">${item.score}%</span>
-                    </td>
-                  </tr>
-                `).join('')}
+                      </td>
+                      <td><span style="font-size: 12px; font-weight: 600;">${escapeHtml(item.fit_service)}</span></td>
+                      <td>
+                        <div style="font-size: 11px; color: var(--text-main);">${escapeHtml(item.recent_signal)}</div>
+                        <div style="font-size: 10px; color: var(--text-subtle);">${Number(item.signal_days_ago || 0)} days ago</div>
+                      </td>
+                      <td>
+                        <span class="top-opp-fit-badge" style="font-size: 13px;">${Number(item.score || 0)}%</span>
+                      </td>
+                    </tr>
+                  `).join('')}
               </tbody>
             </table>
           </div>
@@ -118,16 +120,18 @@ class IntelligencePage {
             </div>
             <div class="card-body">
               <div style="display: flex; flex-direction: column; gap: 12px;">
-                ${data.smart_recommendations.map(rec => `
-                  <div class="action-item-row" style="background: #FFFFFF; border: 1px solid var(--border-color); flex-direction: column; align-items: flex-start; gap: 6px;" onclick="window.location.hash='#accounts?id=${rec.target_company_id}'">
-                    <div style="display: flex; justify-content: space-between; width: 100%;">
-                      <span class="badge badge-high-priority" style="font-size: 10px;">${rec.type}</span>
-                      <span style="font-size: 10px; font-weight: 700; color: #10B981;">Confidence: ${rec.confidence}</span>
+                ${data.smart_recommendations.length === 0
+                  ? '<p style="font-size: 12px; color: var(--text-muted);">No stored recommendations for this workspace.</p>'
+                  : data.smart_recommendations.map(rec => `
+                    <div class="action-item-row" style="background: #FFFFFF; border: 1px solid var(--border-color); flex-direction: column; align-items: flex-start; gap: 6px;" onclick="window.location.hash='#accounts?id=${rec.target_company_id}'">
+                      <div style="display: flex; justify-content: space-between; width: 100%;">
+                        <span class="badge badge-high-priority" style="font-size: 10px;">${escapeHtml(rec.type)}</span>
+                        <span style="font-size: 10px; font-weight: 700; color: #10B981;">Confidence: ${escapeHtml(rec.confidence)}</span>
+                      </div>
+                      <div style="font-size: 12px; font-weight: 700; color: var(--text-main);">${escapeHtml(rec.title)}</div>
+                      <div style="font-size: 11px; color: var(--text-muted); line-height: 1.4;">${escapeHtml(rec.action)}</div>
                     </div>
-                    <div style="font-size: 12px; font-weight: 700; color: var(--text-main);">${rec.title}</div>
-                    <div style="font-size: 11px; color: var(--text-muted); line-height: 1.4;">${rec.action}</div>
-                  </div>
-                `).join('')}
+                  `).join('')}
               </div>
             </div>
           </div>
@@ -135,27 +139,31 @@ class IntelligencePage {
           <!-- Active Hiring Feed -->
           <div class="card">
             <div class="card-header">
-              <h3 class="card-title">Live Studio Hiring Signals</h3>
+              <h3 class="card-title">Stored Studio Hiring Signals</h3>
             </div>
             <div class="card-body">
-              <div class="signal-stream">
-                ${data.hiring_signals.map(h => `
-                  <div class="signal-card" onclick="window.location.hash='#accounts?id=${h.company_id}'" style="cursor: pointer;">
-                    <div class="signal-tag-icon">💼</div>
-                    <div class="signal-body">
-                      <div class="signal-title-row">
-                        <span class="signal-heading">${h.title}</span>
-                        <span class="signal-relevance-pill">${h.relevance_score}% Match</span>
+              ${data.hiring_signals.length === 0
+                ? '<p style="font-size: 12px; color: var(--text-muted);">No hiring signals are stored for this workspace. Signal scanning is not connected.</p>'
+                : `<div class="signal-stream">
+                    ${data.hiring_signals.map(h => `
+                      <div class="signal-card" onclick="window.location.hash='#accounts?id=${h.company_id}'" style="cursor: pointer;">
+                        <div class="signal-tag-icon">💼</div>
+                        <div class="signal-body">
+                          <div class="signal-title-row">
+                            <span class="signal-heading">${escapeHtml(h.title)}</span>
+                            <span class="signal-relevance-pill">${Number(h.relevance_score || 0)}% Match</span>
+                          </div>
+                          <p class="signal-desc-text">${escapeHtml(h.description)}</p>
+                          <div class="signal-action-footer">
+                            <span style="color: var(--text-subtle);">Target: <strong>${escapeHtml(h.company_name || 'Unknown')}</strong></span>
+                            ${safeUrl(h.source_url)
+                              ? `<a href="${escapeHtml(safeUrl(h.source_url))}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">Open source →</a>`
+                              : '<span style="color: var(--text-subtle);">No source URL</span>'}
+                          </div>
+                        </div>
                       </div>
-                      <p class="signal-desc-text">${h.description}</p>
-                      <div class="signal-action-footer">
-                        <span style="color: var(--text-subtle);">Target: <strong>${h.company_name}</strong></span>
-                        <a href="${h.source_url || '#'}" target="_blank" onclick="event.stopPropagation()">View Job Posting →</a>
-                      </div>
-                    </div>
-                  </div>
-                `).join('')}
-              </div>
+                    `).join('')}
+                  </div>`}
             </div>
           </div>
         </div>
@@ -180,29 +188,28 @@ class IntelligencePage {
       box.innerHTML = `
         <div style="padding: 14px; background: #FFFFFF; border: 1px solid var(--primary); border-radius: var(--radius-md); box-shadow: var(--shadow-sm);">
           <div style="font-size: 12px; font-weight: 700; color: var(--primary); margin-bottom: 6px;">
-            AI Interpretation: ${res.ai_interpretation}
+            Search interpretation: ${escapeHtml(res.ai_interpretation)}
           </div>
           <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px;">
             ${res.matched_companies.map(c => `
-              <button class="filter-pill-btn active" onclick="window.location.hash='#accounts?id=${c.id}'">Studio: ${c.company_name}</button>
+              <button class="filter-pill-btn active" onclick="window.location.hash='#accounts?id=${c.id}'">Studio: ${escapeHtml(c.company_name)}</button>
             `).join('')}
             ${res.matched_leads.map(l => `
-              <button class="filter-pill-btn" onclick="window.location.hash='#relationships?id=${l.id}'">Contact: ${l.full_name}</button>
+              <button class="filter-pill-btn" onclick="window.location.hash='#relationships?id=${l.id}'">Contact: ${escapeHtml(l.full_name)}</button>
             `).join('')}
           </div>
         </div>
       `;
     } catch (e) {
-      box.innerHTML = `<div style="color: #DC2626; font-size: 12px;">Error: ${e.message}</div>`;
+      box.innerHTML = '<div class="copilot-response-error"></div>';
+      const errorBox = box.querySelector('.copilot-response-error');
+      if (errorBox) errorBox.textContent = e.message || 'Search failed.';
     }
   }
 
-  static runRadarScan() {
-    Toast.show('Nova scanning for newly announced LinkedIn posts & hiring alerts...', 'info');
-    setTimeout(() => {
-      Toast.show('14 new signals parsed. Opportunity radar updated!', 'success');
-      IntelligencePage.render(document.getElementById('main-workspace'));
-    }, 1200);
+  static refresh() {
+    Toast.show('Reloading stored workspace signals.', 'info');
+    IntelligencePage.render(document.getElementById('main-workspace'));
   }
 }
 

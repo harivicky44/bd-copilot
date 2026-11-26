@@ -19,9 +19,12 @@
   <link rel="stylesheet" href="/static/css/pages/intelligence.css">
   <link rel="stylesheet" href="/static/css/pages/reports.css">
   <link rel="stylesheet" href="/static/css/pages/settings.css">
+  <link rel="stylesheet" href="/static/css/pages/auth.css">
+  <link rel="stylesheet" href="/static/css/pages/team.css">
 </head>
 <body>
-  <div id="app-root">
+  <div id="auth-root"></div>
+  <div id="app-root" class="app-hidden">
     
     <!-- LEFT DARK NAVY SIDEBAR -->
     <aside id="app-sidebar">
@@ -66,6 +69,11 @@
             <span>Reports</span>
           </a>
 
+          <a href="#team" class="nav-link" data-route="team" id="nav-team">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+            <span>Team</span>
+          </a>
+
           <a href="#settings" class="nav-link" data-route="settings" id="nav-settings">
             <svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
             <span>Settings</span>
@@ -78,14 +86,15 @@
         <!-- User Card -->
         <div class="sidebar-user-card" onclick="window.location.hash='#settings'">
           <div class="sidebar-user-info">
-            <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" class="sidebar-user-avatar" alt="Demo Owner" />
+            <div id="sidebar-user-avatar" class="sidebar-user-avatar sidebar-avatar-initials" aria-hidden="true">?</div>
             <div>
-              <div class="sidebar-user-name">Demo Owner</div>
-              <div class="sidebar-user-role">BD Director</div>
+              <div class="sidebar-user-name" id="sidebar-user-name">Loading...</div>
+              <div class="sidebar-user-role" id="sidebar-user-role">Workspace member</div>
             </div>
           </div>
           <span style="color: #64748B; font-size: 11px;">▾</span>
         </div>
+        <button id="sidebar-logout-btn" class="sidebar-logout-btn" type="button">Sign out</button>
 
         <!-- Nova AI Status Indicator -->
         <div class="sidebar-nova-pill" onclick="const r = document.getElementById('app-root'); r.classList.toggle('copilot-collapsed');">
@@ -95,9 +104,9 @@
             </div>
             <span class="nova-pill-text">Nova AI Copilot</span>
           </div>
-          <div class="nova-status-dot">
-            <span class="dot-pulse"></span>
-            <span>Online</span>
+          <div class="nova-status-dot" style="color: #F59E0B;">
+            <span class="dot-pulse" style="background: #F59E0B; box-shadow: none; animation: none;"></span>
+            <span>Templates</span>
           </div>
         </div>
       </div>
@@ -118,27 +127,28 @@
       <!-- Right Header Actions -->
       <div class="header-actions">
         <!-- Notification Bell -->
-        <button class="notification-btn" id="notification-bell-btn" title="View Notifications">
+        <button class="notification-btn" id="notification-bell-btn" title="Notifications are not available yet" type="button">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
-          <span class="notification-badge">6</span>
         </button>
 
+        <!-- Workspace Switcher -->
+        <div id="workspace-switcher" class="workspace-switcher"></div>
+
         <!-- Date Selector -->
-        <button class="date-selector-btn" id="header-date-selector">
+        <button class="date-selector-btn" id="header-date-selector" type="button" title="About the dashboard date range">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
-          <span id="date-selector-label">This Week</span>
-          <span style="font-size: 10px; color: var(--text-muted);">▾</span>
+          <span id="date-selector-label">Trailing 7 days</span>
         </button>
 
         <!-- User Profile Menu -->
-        <div class="header-user-profile" onclick="window.location.hash='#settings'">
-          <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" class="user-avatar-img" alt="Demo Owner" />
-          <div class="user-info-text">
-            <span class="user-name">Demo Owner</span>
-            <span class="user-role">BD Director</span>
-          </div>
+        <button class="header-user-profile" type="button" onclick="window.location.hash='#settings'" title="Open your profile settings">
+          <span id="header-user-avatar" class="user-avatar-img user-avatar-initials" aria-hidden="true">?</span>
+          <span class="user-info-text">
+            <span class="user-name" id="header-user-name">Loading...</span>
+            <span class="user-role" id="header-user-role">Workspace member</span>
+          </span>
           <span style="color: #64748B; font-size: 10px; margin-left: 2px;">▾</span>
-        </div>
+        </button>
       </div>
     </header>
 
@@ -180,7 +190,7 @@
       </div>
 
       <!-- Bottom Chat Input Area -->
-      <div class="copilot-input-area">
+      <div class="copilot-input-area" id="copilot-input-area">
         <div class="copilot-input-box">
           <input type="text" id="nova-chat-input" placeholder="Ask Nova anything..." />
           <div class="copilot-input-icons">
@@ -202,9 +212,12 @@
 
   <!-- JavaScript Modules -->
   <script src="/static/js/api.js"></script>
+  <script src="/static/js/state.js"></script>
   <script src="/static/js/components/toast.js"></script>
   <script src="/static/js/components/modal.js"></script>
   <script src="/static/js/components/drawer.js"></script>
+  <script src="/static/js/pages/auth.js"></script>
+  <script src="/static/js/pages/team.js"></script>
   <script src="/static/js/components/header.js"></script>
   <script src="/static/js/components/sidebar.js"></script>
   <script src="/static/js/components/nova-copilot.js"></script>

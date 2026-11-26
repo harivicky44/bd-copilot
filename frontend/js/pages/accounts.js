@@ -19,26 +19,69 @@ class AccountsPage {
 
     try {
       const companies = await ApiService.getCompanies();
+      if (!companies.length) {
+        this.renderEmpty(container);
+        return;
+      }
       let selected = companies.find(c => c.id === this.selectedCompanyId);
-      if (!selected && companies.length > 0) {
+      if (!selected) {
         selected = companies[0];
         this.selectedCompanyId = selected.id;
       }
 
       const detail = await ApiService.getCompanyDetail(this.selectedCompanyId);
+      NovaCopilotComponent.setContext('accounts', detail.id);
       this.renderSplitView(container, companies, detail);
     } catch (err) {
       container.innerHTML = `
         <div class="card" style="padding: 24px; text-align: center; color: #DC2626;">
           <h3>Failed to load Accounts</h3>
-          <p style="font-size: 12px; margin-top: 6px;">${err.message}</p>
+          <p style="font-size: 12px; margin-top: 6px;">${escapeHtml(err.message)}</p>
           <button class="btn btn-primary" style="margin-top: 14px;" onclick="AccountsPage.render(document.getElementById('main-workspace'))">Retry</button>
         </div>
       `;
     }
   }
 
+  static renderEmpty(container) {
+    container.innerHTML = `
+      <div class="page-header-block">
+        <h1 class="page-main-title">Accounts</h1>
+        <p class="page-subtitle">Manage target studios and their decision makers.</p>
+      </div>
+      <div class="card">
+        <div class="card-body team-empty-state">
+          <h3>No accounts in this workspace</h3>
+          <p>Create a target studio or import a permitted CSV to begin.</p>
+          ${AppState.canCreateCrm
+            ? '<button class="btn btn-primary" type="button" style="margin-top: 14px;" onclick="AccountsPage.openNewAccountModal()">Create account</button>'
+            : '<p style="margin-top: 12px; font-size: 11px;">Your role is read-only in this workspace.</p>'}
+        </div>
+      </div>
+    `;
+  }
+
+  static healthLabel(score) {
+    const value = Number(score || 0);
+    if (value >= 80) return { label: 'Excellent', color: '#10B981' };
+    if (value >= 60) return { label: 'Good', color: '#2563EB' };
+    if (value >= 40) return { label: 'At risk', color: '#D97706' };
+    return { label: 'Needs attention', color: '#DC2626' };
+  }
+
+  static avatarMarkup(name, url, className) {
+    const safe = safeUrl(url);
+    if (safe) return `<img src="${escapeHtml(safe)}" class="${className}" alt="" />`;
+    return `<span class="${className} avatar-initials" aria-hidden="true">${escapeHtml(initialsFor(name))}</span>`;
+  }
+
+  static normalizeStage(stage) {
+    return String(stage || '').toLowerCase().replace(/[\s-]+/g, '_');
+  }
+
   static renderSplitView(container, companies, company) {
+    const health = this.healthLabel(company.account_health_score);
+    this.currentCompany = company;
     container.innerHTML = `
       <div class="split-workspace-layout">
         <!-- Left Master Account List -->
@@ -46,7 +89,9 @@ class AccountsPage {
           <div class="master-list-header">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
               <h3 class="master-list-title" style="margin: 0;">All Accounts</h3>
-              <button class="btn btn-sm btn-primary" onclick="AccountsPage.openNewAccountModal()">+ New</button>
+              ${AppState.canCreateCrm
+                ? '<button class="btn btn-sm btn-primary" onclick="AccountsPage.openNewAccountModal()">+ New</button>'
+                : ''}
             </div>
             <input type="text" class="master-search-input" placeholder="Search accounts..." oninput="AccountsPage.filterAccountsList(this.value)" />
           </div>
@@ -55,13 +100,12 @@ class AccountsPage {
             ${companies.map(c => `
               <div class="master-item-row ${c.id === company.id ? 'selected' : ''}" onclick="AccountsPage.selectAccount(${c.id})">
                 <div class="company-logo-badge" style="width: 38px; height: 38px; font-size: 13px;">
-                  ${c.company_code ? c.company_code.substring(0, 3).toLowerCase() : c.company_name.substring(0, 2).toLowerCase()}
+                  ${escapeHtml((c.company_code || c.company_name || '?').substring(0, 3).toLowerCase())}
                 </div>
                 <div class="master-item-info">
-                  <div class="master-item-name">${c.company_name}</div>
-                  <div class="master-item-sub">${c.city}, ${c.country} • <span style="color: ${c.priority === 'High' ? '#DC2626' : '#D97706'}; font-weight: 700;">${c.priority}</span></div>
+                  <div class="master-item-name">${escapeHtml(c.company_name)}</div>
+                  <div class="master-item-sub">${escapeHtml(c.city)}, ${escapeHtml(c.country)} • <span style="color: ${c.priority === 'High' ? '#DC2626' : '#D97706'}; font-weight: 700;">${escapeHtml(c.priority)}</span></div>
                 </div>
-                <div style="color: #F59E0B; font-size: 14px;">★</div>
               </div>
             `).join('')}
           </div>
@@ -80,41 +124,46 @@ class AccountsPage {
             <div class="company-header-card" style="padding: 0; border: none; box-shadow: none;">
               <div class="company-profile-summary">
                 <div class="company-logo-badge">
-                  ${company.company_code ? company.company_code.substring(0, 3).toLowerCase() : 'etc'}
+                  ${escapeHtml((company.company_code || 'acct').substring(0, 3).toLowerCase())}
                 </div>
                 <div class="company-identity-info">
                   <div class="company-title-row">
-                    <span class="company-name-heading">${company.company_name}</span>
-                    <span class="badge badge-high-priority">${company.priority} Priority</span>
-                    <span style="color: #F59E0B; font-size: 16px;">★</span>
+                    <span class="company-name-heading">${escapeHtml(company.company_name)}</span>
+                    <span class="badge badge-high-priority">${escapeHtml(company.priority)} Priority</span>
                   </div>
 
                   <div style="display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--text-muted); margin: 2px 0;">
                     <span>Company Code:</span>
-                    <span class="company-code-badge" title="Click to edit company code" onclick="AccountsPage.editCompanyCodeModal(${company.id}, '${company.company_code || ''}')">
-                      ${company.company_code || 'SET CODE'} ✎
-                    </span>
+                    ${AppState.can('crm.update')
+                      ? `<span class="company-code-badge" title="Click to edit company code" onclick="AccountsPage.editCompanyCodeModal(${company.id})">
+                          ${escapeHtml(company.company_code || 'SET CODE')} ✎
+                        </span>`
+                      : `<span class="company-code-badge" title="Your role cannot edit company codes">${escapeHtml(company.company_code || 'NO CODE')}</span>`}
                     <span>•</span>
-                    <span>${company.industry}</span>
+                    <span>${escapeHtml(company.industry)}</span>
                   </div>
 
                   <div class="company-meta-links">
-                    <span>📍 ${company.city}, ${company.country}</span>
-                    <a href="${company.website || '#'}" target="_blank">🌐 ${company.website ? company.website.replace('https://', '') : 'Website'}</a>
-                    <a href="${company.linkedin_url || '#'}" target="_blank">💼 LinkedIn</a>
+                    <span>📍 ${escapeHtml(company.city)}, ${escapeHtml(company.country)}</span>
+                    ${safeUrl(company.website)
+                      ? `<a href="${escapeHtml(safeUrl(company.website))}" target="_blank" rel="noopener noreferrer">🌐 ${escapeHtml(company.website.replace('https://', '').replace('http://', ''))}</a>`
+                      : '<span>🌐 No website recorded</span>'}
+                    ${safeUrl(company.linkedin_url)
+                      ? `<a href="${escapeHtml(safeUrl(company.linkedin_url))}" target="_blank" rel="noopener noreferrer">💼 LinkedIn</a>`
+                      : '<span>💼 No LinkedIn URL</span>'}
                   </div>
                 </div>
               </div>
 
               <!-- Account Health Score Radial -->
               <div class="health-score-badge">
-                <div class="health-circle" style="--score-pct: ${company.account_health_score};">
-                  <span class="health-score-val">${company.account_health_score}%</span>
+                <div class="health-circle" style="--score-pct: ${Number(company.account_health_score || 0)}; background: conic-gradient(${health.color} calc(var(--score-pct) * 1%), #E2E8F0 0);">
+                  <span class="health-score-val">${Number(company.account_health_score || 0)}%</span>
                 </div>
                 <div>
-                  <div style="font-size: 12px; font-weight: 700; color: #10B981;">Excellent</div>
-                  <div style="color: #10B981; font-size: 12px;">★★★★★</div>
-                  <a href="javascript:void(0)" onclick="Toast.show('Account Health Score calculated from active relationship recency, open opportunities, and high fit matrix scores.', 'info')" style="font-size: 11px; font-weight: 600;">View details →</a>
+                  <div style="font-size: 12px; font-weight: 700; color: ${health.color};">${escapeHtml(health.label)}</div>
+                  <div style="color: ${health.color}; font-size: 12px;">Stored account health score</div>
+                  <a href="javascript:void(0)" onclick="Toast.show('Account health is calculated from active relationship recency, open opportunities, and fit matrix scores. The stored score is shown without external verification.', 'info')" style="font-size: 11px; font-weight: 600;">View details →</a>
                 </div>
               </div>
             </div>
@@ -143,8 +192,10 @@ class AccountsPage {
       return `
         <div class="card">
           <div class="card-header">
-            <h3 class="card-title">Decision Makers at ${company.company_name}</h3>
-            <button class="btn btn-sm btn-primary" onclick="RelationshipsPage.openNewLeadModal()">+ Add Contact</button>
+            <h3 class="card-title">Decision Makers at ${escapeHtml(company.company_name)}</h3>
+            ${AppState.canCreateCrm
+              ? `<button class="btn btn-sm btn-primary" onclick="RelationshipsPage.openNewLeadModal(${company.id})">+ Add Contact</button>`
+              : ''}
           </div>
           <div class="card-body" style="padding: 0;">
             <table class="data-table">
@@ -162,14 +213,16 @@ class AccountsPage {
                   <tr onclick="window.location.hash='#relationships?id=${dm.id}'" style="cursor: pointer;">
                     <td>
                       <div class="dm-profile-cell">
-                        <img src="${dm.avatar || 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='}" class="dm-avatar-sm" />
-                        <span class="dm-name-link">${dm.full_name}</span>
+                        ${this.avatarMarkup(dm.full_name, dm.avatar, 'dm-avatar-sm')}
+                        <span class="dm-name-link">${escapeHtml(dm.full_name)}</span>
                       </div>
                     </td>
-                    <td>${dm.designation}</td>
-                    <td>${dm.department}</td>
-                    <td><a href="${dm.linkedin_url || '#'}" target="_blank" onclick="event.stopPropagation()">View Profile</a></td>
-                    <td><span class="badge badge-${dm.relationship_stage.toLowerCase().replace(/[\s-]/g, '_')}">${dm.relationship_stage}</span></td>
+                    <td>${escapeHtml(dm.designation)}</td>
+                    <td>${escapeHtml(dm.department)}</td>
+                    <td>${safeUrl(dm.linkedin_url)
+                      ? `<a href="${escapeHtml(safeUrl(dm.linkedin_url))}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">View Profile</a>`
+                      : '<span style="color: var(--text-subtle); font-size: 11px;">Not recorded</span>'}</td>
+                    <td><span class="badge badge-${this.normalizeStage(dm.relationship_stage)}">${escapeHtml(dm.relationship_stage)}</span></td>
                   </tr>
                 `).join('')}
               </tbody>
@@ -184,23 +237,71 @@ class AccountsPage {
         <div class="card">
           <div class="card-header">
             <h3 class="card-title">Active Opportunities</h3>
-            <button class="btn btn-sm btn-primary" onclick="AccountsPage.openAddOpportunityModal(${company.id})">+ Add Opportunity</button>
+            ${AppState.canCreateCrm
+              ? `<button class="btn btn-sm btn-primary" onclick="AccountsPage.openAddOpportunityModal(${company.id})">+ Add Opportunity</button>`
+              : ''}
           </div>
           <div class="card-body">
-            <div style="display: flex; flex-direction: column; gap: 12px;">
-              ${company.opportunities.map(o => `
-                <div class="top-opp-card">
-                  <div class="top-opp-left">
-                    <div class="top-opp-rank">$</div>
-                    <div>
-                      <div class="top-opp-title">${o.title}</div>
-                      <div class="top-opp-brief">${o.opportunity_type} (${o.subtype || 'VFX'}) • Value: $${o.estimated_value.toLocaleString()} • Stage: <strong>${o.stage}</strong> (Prob: ${o.probability}%)</div>
+            ${company.opportunities.length === 0
+              ? '<p style="color: var(--text-muted); font-size: 13px;">No opportunities recorded for this account.</p>'
+              : `<div style="display: flex; flex-direction: column; gap: 12px;">
+                  ${company.opportunities.map(o => `
+                    <div class="top-opp-card">
+                      <div class="top-opp-left">
+                        <div class="top-opp-rank">$</div>
+                        <div>
+                          <div class="top-opp-title">${escapeHtml(o.title)}</div>
+                          <div class="top-opp-brief">${escapeHtml(o.opportunity_type)} (${escapeHtml(o.subtype || 'General')}) • Value: ${escapeHtml(formatMoney(o.estimated_value))} • Stage: <strong>${escapeHtml(o.stage)}</strong> (Prob: ${Number(o.probability || 0)}%)</div>
+                        </div>
+                      </div>
+                      <span class="badge badge-active">${escapeHtml(o.status)}</span>
                     </div>
-                  </div>
-                  <span class="badge badge-active">${o.status}</span>
-                </div>
-              `).join('')}
-            </div>
+                  `).join('')}
+                </div>`}
+          </div>
+        </div>
+      `;
+    }
+
+    if (this.currentTab === 'timeline') {
+      const activities = company.activities || [];
+      return `
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">Activity Timeline</h3>
+          </div>
+          <div class="card-body">
+            ${activities.length === 0
+              ? '<p style="color: var(--text-muted); font-size: 13px;">No activities recorded for this account.</p>'
+              : `<div class="activity-timeline">
+                  ${activities.map((activity) => `
+                    <div class="timeline-event-item">
+                      <div class="timeline-event-dot"><span style="font-size: 9px; color: var(--primary);">●</span></div>
+                      <div class="timeline-event-card">
+                        <div class="timeline-event-top">
+                          <span class="timeline-event-title">${escapeHtml(activity.subject || activity.activity_type)}</span>
+                          <span class="timeline-event-time">${escapeHtml(formatDateTime(activity.activity_date))}</span>
+                        </div>
+                        <p class="timeline-event-desc">${escapeHtml(activity.description)}</p>
+                      </div>
+                    </div>
+                  `).join('')}
+                </div>`}
+          </div>
+        </div>
+      `;
+    }
+
+    if (this.currentTab === 'notes') {
+      return `
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">Account Notes</h3>
+          </div>
+          <div class="card-body">
+            <p style="font-size: 13px; line-height: 1.6; color: var(--text-main); white-space: pre-wrap;">
+              ${escapeHtml(company.company_description || company.ai_summary || 'No account description or notes recorded.')}
+            </p>
           </div>
         </div>
       `;
@@ -208,15 +309,19 @@ class AccountsPage {
 
     // Default Overview Tab
     return `
-      <!-- AI Company Summary Card -->
+      <!-- Company Summary Card -->
       <div class="card" style="background: linear-gradient(135deg, rgba(99, 102, 241, 0.03) 0%, rgba(139, 92, 246, 0.03) 100%); margin-bottom: 16px;">
         <div class="card-body">
           <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
-            <strong style="font-size: 13px;">AI Company Summary</strong>
-            <span style="font-size: 11px; color: var(--text-subtle);">AI Confidence: <strong style="color: #10B981;">High</strong> • Updated 2h ago</span>
+            <strong style="font-size: 13px;">Company Summary</strong>
+            <span style="font-size: 11px; color: var(--text-subtle);">Stored account record</span>
           </div>
           <p style="font-size: 13px; color: var(--text-muted); line-height: 1.5;">
-            ${company.ai_summary || company.company_description}
+            ${company.ai_summary
+              ? escapeHtml(company.ai_summary)
+              : company.company_description
+                ? escapeHtml(company.company_description)
+                : 'No company summary has been recorded. Add notes or permitted research to this account.'}
           </p>
         </div>
       </div>
@@ -237,18 +342,20 @@ class AccountsPage {
                 </tr>
               </thead>
               <tbody>
-                ${company.fit_matrix.map(row => `
-                  <tr>
-                    <td>
-                      <div class="fit-service-name">${row.service}</div>
-                      <div style="font-size: 10px; color: var(--text-subtle);">${row.reason}</div>
-                    </td>
-                    <td style="text-align: right; white-space: nowrap;">
-                      <span class="fit-stars">★★★★★</span>
-                      <span class="fit-score-val" style="margin-left: 6px;">${row.score}%</span>
-                    </td>
-                  </tr>
-                `).join('')}
+                ${company.fit_matrix.length === 0
+                  ? '<tr><td colspan="2" style="text-align: center; color: var(--text-muted); font-size: 12px; padding: 20px;">No fit matrix scores recorded.</td></tr>'
+                  : company.fit_matrix.map(row => `
+                    <tr>
+                      <td>
+                        <div class="fit-service-name">${escapeHtml(row.service)}</div>
+                        <div style="font-size: 10px; color: var(--text-subtle);">${escapeHtml(row.reason || '')}</div>
+                      </td>
+                      <td style="text-align: right; white-space: nowrap;">
+                        <span class="fit-stars">★★★★★</span>
+                        <span class="fit-score-val" style="margin-left: 6px;">${Number(row.score || 0)}%</span>
+                      </td>
+                    </tr>
+                  `).join('')}
               </tbody>
             </table>
           </div>
@@ -262,18 +369,20 @@ class AccountsPage {
           </div>
           <div class="card-body">
             <div class="top-opps-list">
-              ${company.top_opportunity_areas.map(opp => `
-                <div class="top-opp-card">
-                  <div class="top-opp-left">
-                    <div class="top-opp-rank">${opp.rank}</div>
-                    <div>
-                      <div class="top-opp-title">${opp.title}</div>
-                      <div class="top-opp-brief">${opp.brief}</div>
+              ${company.top_opportunity_areas.length === 0
+                ? '<p style="color: var(--text-muted); font-size: 12px; padding: 10px 0;">No opportunity areas recorded.</p>'
+                : company.top_opportunity_areas.map(opp => `
+                  <div class="top-opp-card">
+                    <div class="top-opp-left">
+                      <div class="top-opp-rank">${escapeHtml(opp.rank)}</div>
+                      <div>
+                        <div class="top-opp-title">${escapeHtml(opp.title)}</div>
+                        <div class="top-opp-brief">${escapeHtml(opp.brief || '')}</div>
+                      </div>
                     </div>
+                    <span class="top-opp-fit-badge">${Number(opp.fit_score || 0)}%</span>
                   </div>
-                  <span class="top-opp-fit-badge">${opp.fit_score}%</span>
-                </div>
-              `).join('')}
+                `).join('')}
             </div>
           </div>
         </div>
@@ -301,14 +410,16 @@ class AccountsPage {
                 <tr onclick="window.location.hash='#relationships?id=${dm.id}'" style="cursor: pointer;">
                   <td>
                     <div class="dm-profile-cell">
-                      <img src="${dm.avatar || 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='}" class="dm-avatar-sm" />
-                      <span class="dm-name-link">${dm.full_name}</span>
+                      ${this.avatarMarkup(dm.full_name, dm.avatar, 'dm-avatar-sm')}
+                      <span class="dm-name-link">${escapeHtml(dm.full_name)}</span>
                     </div>
                   </td>
-                  <td>${dm.designation}</td>
-                  <td>${dm.department}</td>
-                  <td><a href="${dm.linkedin_url || '#'}" target="_blank" onclick="event.stopPropagation()">Profile</a></td>
-                  <td><span class="badge badge-${dm.relationship_stage.toLowerCase().replace(/[\s-]/g, '_')}">${dm.relationship_stage}</span></td>
+                  <td>${escapeHtml(dm.designation)}</td>
+                  <td>${escapeHtml(dm.department)}</td>
+                  <td>${safeUrl(dm.linkedin_url)
+                    ? `<a href="${escapeHtml(safeUrl(dm.linkedin_url))}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">Profile</a>`
+                    : '<span style="color: var(--text-subtle); font-size: 11px;">—</span>'}</td>
+                  <td><span class="badge badge-${this.normalizeStage(dm.relationship_stage)}">${escapeHtml(dm.relationship_stage)}</span></td>
                 </tr>
               `).join('')}
             </tbody>
@@ -325,27 +436,27 @@ class AccountsPage {
           <div class="account-info-grid">
             <div class="account-info-item">
               <span class="info-item-label">Founded</span>
-              <span class="info-item-val">${company.founded_year}</span>
+              <span class="info-item-val">${escapeHtml(company.founded_year || '—')}</span>
             </div>
             <div class="account-info-item">
               <span class="info-item-label">Company Size</span>
-              <span class="info-item-val">${company.company_size}</span>
+              <span class="info-item-val">${escapeHtml(company.company_size || '—')}</span>
             </div>
             <div class="account-info-item">
               <span class="info-item-label">Headquarters</span>
-              <span class="info-item-val">${company.city}, ${company.country}</span>
+              <span class="info-item-val">${escapeHtml(company.city)}, ${escapeHtml(company.country)}</span>
             </div>
             <div class="account-info-item">
               <span class="info-item-label">Primary Industry</span>
-              <span class="info-item-val">${company.industry}</span>
+              <span class="info-item-val">${escapeHtml(company.industry || '—')}</span>
             </div>
             <div class="account-info-item">
               <span class="info-item-label">Outsourcing Model</span>
-              <span class="info-item-val">${company.outsourcing_model}</span>
+              <span class="info-item-val">${escapeHtml(company.outsourcing_model || '—')}</span>
             </div>
             <div class="account-info-item">
               <span class="info-item-label">Preferred Regions</span>
-              <span class="info-item-val">${company.preferred_regions}</span>
+              <span class="info-item-val">${escapeHtml(company.preferred_regions || '—')}</span>
             </div>
           </div>
         </div>
@@ -358,22 +469,31 @@ class AccountsPage {
     this.render(document.getElementById('main-workspace'), { id: companyId });
   }
 
+  static filterAccountsList(query) {
+    const needle = String(query || '').trim().toLowerCase();
+    document.querySelectorAll('#accounts-list-scroll .master-item-row').forEach((row) => {
+      row.style.display = !needle || row.textContent.toLowerCase().includes(needle) ? '' : 'none';
+    });
+  }
+
   static setSubTab(tab) {
     this.currentTab = tab;
     this.render(document.getElementById('main-workspace'), { id: this.selectedCompanyId });
   }
 
-  static editCompanyCodeModal(companyId, currentCode) {
+  static editCompanyCodeModal(companyId) {
+    const company = this.currentCompany && this.currentCompany.id === companyId ? this.currentCompany : null;
+    const currentCode = company ? company.company_code || '' : '';
     ModalManager.open({
       title: 'Edit Company Code',
       contentHtml: `
         <form onsubmit="event.preventDefault(); AccountsPage.handleSaveCompanyCode(${companyId});">
           <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 12px;">
-            The Company Code is fully editable and used for internal tracking and short referencing (e.g. CSA, ETC001, FS01).
+            The Company Code is used for internal tracking and short referencing (e.g. CSA, ETC001, FS01).
           </p>
           <div class="form-group">
             <label class="form-label">Company Code</label>
-            <input type="text" id="edit-comp-code-input" class="form-input" value="${currentCode}" required />
+            <input type="text" id="edit-comp-code-input" class="form-input" value="${escapeHtml(currentCode)}" required />
           </div>
           <div style="text-align: right;">
             <button type="submit" class="btn btn-primary">Update Code</button>
@@ -384,6 +504,10 @@ class AccountsPage {
   }
 
   static async handleSaveCompanyCode(companyId) {
+    if (!AppState.can('crm.update')) {
+      Toast.show('Your role cannot edit company codes.', 'error');
+      return;
+    }
     const code = document.getElementById('edit-comp-code-input').value.trim();
     try {
       await ApiService.updateCompany(companyId, { company_code: code });
@@ -396,6 +520,10 @@ class AccountsPage {
   }
 
   static openAddOpportunityModal(companyId) {
+    if (!AppState.canCreateCrm) {
+      Toast.show('Your role cannot create opportunities.', 'error');
+      return;
+    }
     ModalManager.open({
       title: 'Add New Business Opportunity',
       contentHtml: `
@@ -450,6 +578,10 @@ class AccountsPage {
   }
 
   static async handleSaveOpportunity(companyId) {
+    if (!AppState.canCreateCrm) {
+      Toast.show('Your role cannot create opportunities.', 'error');
+      return;
+    }
     const title = document.getElementById('opp-title').value;
     const oppType = document.getElementById('opp-type').value;
     const subtype = document.getElementById('opp-subtype').value;
@@ -475,6 +607,10 @@ class AccountsPage {
   }
 
   static openNewAccountModal() {
+    if (!AppState.canCreateCrm) {
+      Toast.show('Your role cannot create accounts.', 'error');
+      return;
+    }
     ModalManager.open({
       title: 'Add Target Creative Studio / Account',
       contentHtml: `
@@ -512,6 +648,10 @@ class AccountsPage {
   }
 
   static async handleSaveNewAccount() {
+    if (!AppState.canCreateCrm) {
+      Toast.show('Your role cannot create accounts.', 'error');
+      return;
+    }
     const name = document.getElementById('new-comp-name').value;
     const code = document.getElementById('new-comp-code').value;
     const country = document.getElementById('new-comp-country').value;

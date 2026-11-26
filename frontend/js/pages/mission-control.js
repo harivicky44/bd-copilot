@@ -26,11 +26,15 @@ class MissionControlPage {
 
   static renderContent(container, data) {
     const today = new Date().toLocaleDateString('en-US', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    const greeting = data.morning_brief && data.morning_brief.greeting
+      ? data.morning_brief.greeting
+      : 'Good morning!';
+    const goals = data.business_goals || [];
 
     container.innerHTML = `
       <div class="page-header-block">
-        <h1 class="page-main-title">Good Morning, Demo! 👋</h1>
-        <p class="page-subtitle">${today}</p>
+        <h1 class="page-main-title">${escapeHtml(greeting)} 👋</h1>
+        <p class="page-subtitle">${escapeHtml(today)}</p>
       </div>
 
       <!-- Today's Mission Banner -->
@@ -102,7 +106,7 @@ class MissionControlPage {
               <span>PIPELINE SNAPSHOT</span>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--text-subtle)" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
             </h3>
-            <span style="font-size: 11px; color: var(--text-muted); font-weight: 600;">This Week ▾</span>
+            <span style="font-size: 11px; color: var(--text-muted); font-weight: 600;">Trailing 7 days</span>
           </div>
           <div class="card-body">
             <div class="pipeline-snapshot-grid">
@@ -129,69 +133,13 @@ class MissionControlPage {
               <span>BUSINESS GOALS</span>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--text-subtle)" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
             </h3>
-            <span style="font-size: 11px; color: var(--text-muted); font-weight: 600;">This Week ▾</span>
+            <span style="font-size: 11px; color: var(--text-muted); font-weight: 600;">Workspace goals</span>
           </div>
           <div class="card-body">
             <div class="goals-list">
-              <!-- Goal 1: Intro Calls -->
-              <div class="goal-item-row">
-                <div class="goal-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg></div>
-                <div class="goal-info">
-                  <div class="goal-top-line">
-                    <span>Intro Calls <span class="goal-val-tag">(One per week)</span></span>
-                    <span style="font-weight: 800;">4 / 4 <span style="color: #10B981; margin-left: 4px;">100%</span></span>
-                  </div>
-                  <div class="progress-bar-container">
-                    <div class="progress-bar-fill progress-bar-success" style="width: 100%;"></div>
-                  </div>
-                </div>
-                <div class="goal-check-circle completed">✓</div>
-              </div>
-
-              <!-- Goal 2: Test Projects -->
-              <div class="goal-item-row">
-                <div class="goal-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg></div>
-                <div class="goal-info">
-                  <div class="goal-top-line">
-                    <span>Test Projects <span class="goal-val-tag">(One per month)</span></span>
-                    <span style="font-weight: 800;">0 / 1 <span style="color: var(--text-muted); margin-left: 4px;">0%</span></span>
-                  </div>
-                  <div class="progress-bar-container">
-                    <div class="progress-bar-fill" style="width: 0%;"></div>
-                  </div>
-                </div>
-                <div class="goal-check-circle"></div>
-              </div>
-
-              <!-- Goal 3: Revenue Target -->
-              <div class="goal-item-row">
-                <div class="goal-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path></svg></div>
-                <div class="goal-info">
-                  <div class="goal-top-line">
-                    <span>Revenue Target <span class="goal-val-tag">($20k per month)</span></span>
-                    <span style="font-weight: 800;">$8,200 / $20,000 <span style="color: var(--primary); margin-left: 4px;">41%</span></span>
-                  </div>
-                  <div class="progress-bar-container">
-                    <div class="progress-bar-fill" style="width: 41%;"></div>
-                  </div>
-                </div>
-                <div class="goal-check-circle"></div>
-              </div>
-
-              <!-- Goal 4: Response Rate -->
-              <div class="goal-item-row">
-                <div class="goal-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg></div>
-                <div class="goal-info">
-                  <div class="goal-top-line">
-                    <span>Response Rate <span class="goal-val-tag">(Target 40%)</span></span>
-                    <span style="font-weight: 800;">38%</span>
-                  </div>
-                  <div class="progress-bar-container">
-                    <div class="progress-bar-fill progress-bar-cyan" style="width: 38%;"></div>
-                  </div>
-                </div>
-                <div class="goal-check-circle"></div>
-              </div>
+              ${goals.length === 0
+                ? `<p style="color: var(--text-muted); font-size: 12px; line-height: 1.5;">No goals are configured for this workspace.${AppState.can('goals.manage') ? ' Add targets in Settings.' : ''}</p>`
+                : goals.map((goal) => MissionControlPage.renderGoalRow(goal)).join('')}
             </div>
 
             <div style="margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-light);">
@@ -209,17 +157,17 @@ class MissionControlPage {
             <h3 class="card-title">
               <span>ACTION ITEMS</span>
             </h3>
-            <button class="btn btn-sm btn-ghost" onclick="MissionControlPage.openNewTaskModal()">+ Add</button>
+            ${AppState.canCreateCrm ? '<button class="btn btn-sm btn-ghost" onclick="MissionControlPage.openNewTaskModal()">+ Add</button>' : ''}
           </div>
           <div class="card-body">
             <div class="action-items-list">
               ${data.action_items.map(item => `
-                <div class="action-item-row" onclick="window.location.hash='${item.target_route}?stage=${item.filter_param || ''}'">
+                <div class="action-item-row" onclick="window.location.hash='${String(item.target_route || '#mission-control').startsWith('#') ? item.target_route : '#mission-control'}?stage=${encodeURIComponent(item.filter_param || '')}'">
                   <div class="action-item-left">
                     <span class="action-item-icon">
                       ${item.item_type.includes('follow') ? '⏰' : item.item_type.includes('repl') ? '💬' : item.item_type.includes('conn') ? '👥' : item.item_type.includes('meet') ? '📅' : '📄'}
                     </span>
-                    <span class="action-item-title">${item.title}</span>
+                    <span class="action-item-title">${escapeHtml(item.title)}</span>
                   </div>
                   <span class="action-item-count-badge ${item.priority === 'Urgent' ? 'urgent' : ''}">${item.count}</span>
                 </div>
@@ -238,22 +186,65 @@ class MissionControlPage {
     `;
   }
 
+  static renderGoalRow(goal) {
+    const pctRaw = Number(goal.progress_percentage || 0);
+    const pct = Math.max(0, Math.min(100, pctRaw));
+    const isMoney = goal.unit === 'USD';
+    const isPercent = goal.unit === 'percent';
+    const currentText = isMoney
+      ? formatMoney(goal.current_value)
+      : `${goal.current_value}${isPercent ? '%' : ''}`;
+    const targetText = isMoney
+      ? formatMoney(goal.target_value)
+      : `${goal.target_value}${isPercent ? '%' : ''}`;
+    const icon = String(goal.goal_key || '').includes('revenue')
+      ? '<line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>'
+      : String(goal.goal_key || '').includes('reply')
+        ? '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>'
+        : '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>';
+    const periodTag = goal.period ? `(${goal.period})` : '';
+    const complete = pct >= 100;
+
+    return `
+      <div class="goal-item-row">
+        <div class="goal-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${icon}</svg></div>
+        <div class="goal-info">
+          <div class="goal-top-line">
+            <span>${escapeHtml(goal.title)} <span class="goal-val-tag">${escapeHtml(periodTag)}</span></span>
+            <span style="font-weight: 800;">${escapeHtml(currentText)} / ${escapeHtml(targetText)}
+              <span style="color: ${complete ? '#10B981' : 'var(--primary)'}; margin-left: 4px;">${pct.toFixed(0)}%</span>
+            </span>
+          </div>
+          <div class="progress-bar-container">
+            <div class="progress-bar-fill ${complete ? 'progress-bar-success' : ''}" style="width: ${pct}%;"></div>
+          </div>
+        </div>
+        <div class="goal-check-circle ${complete ? 'completed' : ''}">${complete ? '✓' : ''}</div>
+      </div>
+    `;
+  }
+
   static async viewAllTasksModal() {
+    if (!AppState.canWriteCrm && !AppState.can('crm.read')) return;
     try {
       const tasks = await ApiService.getTasks();
       ModalManager.open({
         title: 'All Active Tasks & Action Items',
         contentHtml: `
           <div style="display: flex; flex-direction: column; gap: 10px; max-height: 400px; overflow-y: auto;">
-            ${tasks.map(t => `
+            ${tasks.length === 0 ? '<p style="font-size: 12px; color: var(--text-muted); padding: 12px; text-align: center;">No tasks recorded in this workspace.</p>' : tasks.map(t => `
               <div class="action-item-row" style="background: #FFFFFF; border: 1px solid var(--border-color);">
                 <div>
-                  <div style="font-weight: 700; font-size: 13px;">${t.title}</div>
-                  <div style="font-size: 11px; color: var(--text-muted);">${t.description || 'No notes'} • Due: Today</div>
+                  <div style="font-weight: 700; font-size: 13px;">${escapeHtml(t.title)}</div>
+                  <div style="font-size: 11px; color: var(--text-muted);">${escapeHtml(t.description || 'No notes')} • ${t.due_date ? `Due: ${escapeHtml(formatDate(t.due_date))}` : 'No due date'}</div>
                 </div>
                 <div style="display: flex; align-items: center; gap: 8px;">
-                  <span class="badge ${t.priority === 'Urgent' ? 'badge-high-priority' : 'badge-medium-priority'}">${t.priority}</span>
-                  <button class="btn btn-sm btn-secondary" onclick="ApiService.updateTask(${t.id}, {status: 'Completed'}).then(() => { Toast.show('Task marked completed', 'success'); ModalManager.close(); })">Done</button>
+                  <span class="badge ${t.priority === 'Urgent' ? 'badge-high-priority' : 'badge-medium-priority'}">${escapeHtml(t.priority)}</span>
+                  ${t.status === 'Completed'
+                    ? '<span class="badge badge-active">Completed</span>'
+                    : AppState.canWriteCrm
+                      ? `<button class="btn btn-sm btn-secondary" type="button" onclick="MissionControlPage.completeTask(${t.id}, this)">Done</button>`
+                      : '<span class="team-muted-action">Read-only</span>'}
                 </div>
               </div>
             `).join('')}
@@ -265,6 +256,25 @@ class MissionControlPage {
     }
   }
 
+  static async completeTask(taskId, button) {
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Saving...';
+    }
+    try {
+      await ApiService.updateTask(taskId, { status: 'Completed' });
+      Toast.show('Task marked completed.', 'success');
+      ModalManager.close();
+      MissionControlPage.render(document.getElementById('main-workspace'));
+    } catch (error) {
+      Toast.show(error.message || 'Unable to update the task.', 'error');
+      if (button) {
+        button.disabled = false;
+        button.textContent = 'Done';
+      }
+    }
+  }
+
   static openNewTaskModal() {
     ModalManager.open({
       title: 'Create New Task / Action Item',
@@ -272,7 +282,7 @@ class MissionControlPage {
         <form id="new-task-form" onsubmit="event.preventDefault(); MissionControlPage.handleSaveTask();">
           <div class="form-group">
             <label class="form-label">Task Title</label>
-            <input type="text" id="task-title" class="form-input" placeholder="e.g. Follow up on Demo Studio Bravo comp rate card" required />
+            <input type="text" id="task-title" class="form-input" placeholder="e.g. Follow up on the latest account proposal" required />
           </div>
           <div class="form-group">
             <label class="form-label">Priority</label>
@@ -296,6 +306,10 @@ class MissionControlPage {
   }
 
   static async handleSaveTask() {
+    if (!AppState.canCreateCrm) {
+      Toast.show('Your role cannot create tasks in this workspace.', 'error');
+      return;
+    }
     const title = document.getElementById('task-title').value;
     const priority = document.getElementById('task-priority').value;
     const description = document.getElementById('task-desc').value;
@@ -306,7 +320,6 @@ class MissionControlPage {
         priority,
         description,
         status: 'Pending',
-        lead_id: 1,
       });
       ModalManager.close();
       Toast.show('Task created successfully!', 'success');

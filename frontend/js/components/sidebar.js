@@ -1,9 +1,15 @@
-// Left Sidebar Component
+// Left sidebar navigation and authenticated account footer.
 class SidebarComponent {
   static init() {
     window.addEventListener('hashchange', () => {
       SidebarComponent.updateActiveNav();
     });
+
+    const logoutButton = document.getElementById('sidebar-logout-btn');
+    if (logoutButton) {
+      logoutButton.addEventListener('click', () => App.logout());
+    }
+
     SidebarComponent.updateActiveNav();
   }
 
@@ -12,7 +18,7 @@ class SidebarComponent {
     const pageRoute = rawHash.split('?')[0].replace('#', '') || 'mission-control';
 
     const links = document.querySelectorAll('.sidebar-nav .nav-link');
-    links.forEach(link => {
+    links.forEach((link) => {
       const linkTarget = link.getAttribute('data-route');
       if (linkTarget === pageRoute) {
         link.classList.add('active');

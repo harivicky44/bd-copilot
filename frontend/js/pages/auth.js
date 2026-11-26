@@ -1,0 +1,453 @@
+// Authentication, workspace onboarding and invitation acceptance screens.
+class AuthPage {
+  static currentView = null;
+
+  static getTokenFromHash() {
+    const raw = window.location.hash || '';
+    const query = raw.includes('?') ? raw.split('?').slice(1).join('?') : '';
+    return new URLSearchParams(query).get('token') || '';
+  }
+
+  static showView(view, html) {
+    const authRoot = document.getElementById('auth-root');
+    const appRoot = document.getElementById('app-root');
+    if (appRoot) appRoot.classList.add('app-hidden');
+    if (!authRoot) return;
+    authRoot.classList.remove('auth-hidden');
+    authRoot.dataset.view = view;
+    authRoot.innerHTML = html;
+    AuthPage.currentView = view;
+  }
+
+  static hide() {
+    const authRoot = document.getElementById('auth-root');
+    const appRoot = document.getElementById('app-root');
+    if (authRoot) {
+      authRoot.classList.add('auth-hidden');
+      authRoot.innerHTML = '';
+      authRoot.dataset.view = '';
+    }
+    if (appRoot) appRoot.classList.remove('app-hidden');
+    AuthPage.currentView = null;
+  }
+
+  static brandMark() {
+    return `
+      <div class="auth-brand">
+        <div class="brand-icon-mark">
+          <svg viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"></path></svg>
+        </div>
+        <div class="brand-title-wrap">
+          <span class="brand-title-main">StressFree</span>
+          <span class="brand-title-sub">BD Copilot</span>
+        </div>
+      </div>
+    `;
+  }
+
+  static renderLoading(message = 'Starting your workspace...') {
+    AuthPage.showView('loading', `
+      <div class="auth-shell">
+        <div class="auth-card auth-loading-card">
+          ${AuthPage.brandMark()}
+          <div class="auth-spinner"></div>
+          <p class="auth-muted">${escapeHtml(message)}</p>
+        </div>
+      </div>
+    `);
+  }
+
+  static renderLogin(message = '') {
+    AuthPage.showView('login', `
+      <div class="auth-shell">
+        <div class="auth-card">
+          ${AuthPage.brandMark()}
+          <div class="auth-heading">
+            <h1>Welcome back</h1>
+            <p>Sign in to your business development workspace.</p>
+          </div>
+          ${message ? `<div class="auth-alert auth-alert-info">${escapeHtml(message)}</div>` : ''}
+          <div id="auth-error" class="auth-alert auth-alert-error auth-hidden"></div>
+          <form id="login-form" class="auth-form">
+            <div class="form-group">
+              <label class="form-label" for="login-email">Email address</label>
+              <input id="login-email" class="form-input" type="email" autocomplete="username" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="login-password">Password</label>
+              <input id="login-password" class="form-input" type="password" autocomplete="current-password" required />
+            </div>
+            <button id="login-submit" class="btn btn-primary auth-submit" type="submit">Sign in</button>
+          </form>
+          <p class="auth-footnote">Access is invitation-based for new team members.</p>
+        </div>
+      </div>
+    `);
+    document.getElementById('login-form').addEventListener('submit', AuthPage.handleLogin);
+    document.getElementById('login-email').focus();
+  }
+
+  static async handleLogin(event) {
+    event.preventDefault();
+    const email = document.getElementById('login-email').value.trim();
+    const password = document.getElementById('login-password').value;
+    const button = document.getElementById('login-submit');
+    AuthPage.setError('');
+    button.disabled = true;
+    button.textContent = 'Signing in...';
+    try {
+      const result = await ApiService.login(email, password);
+      ApiService.setCsrfToken(result.csrf_token);
+      AppState.user = result.user;
+      await App.startAfterLogin();
+    } catch (error) {
+      AuthPage.setError(error.message || 'Sign-in failed.');
+      button.disabled = false;
+      button.textContent = 'Sign in';
+    }
+  }
+
+  static setError(message) {
+    const box = document.getElementById('auth-error');
+    if (!box) return;
+    if (!message) {
+      box.textContent = '';
+      box.classList.add('auth-hidden');
+      return;
+    }
+    box.textContent = message;
+    box.classList.remove('auth-hidden');
+  }
+
+  static renderWorkspaceChooser(workspaces = [], message = '') {
+    const items = workspaces.map((workspace) => `
+      <button class="workspace-choice ${workspace.is_current ? 'selected' : ''}" onclick="AuthPage.selectWorkspace(${workspace.id})">
+        <div class="workspace-choice-main">
+          <div class="workspace-choice-icon">${escapeHtml((workspace.name || 'W').slice(0, 1).toUpperCase())}</div>
+          <div class="workspace-choice-text">
+            <strong>${escapeHtml(workspace.name)}</strong>
+            <span>${escapeHtml(workspace.role)}${workspace.is_demo ? ' • Sample data' : ''}</span>
+          </div>
+        </div>
+        <span class="badge ${workspace.is_current ? 'badge-connected' : 'badge-in-conversation'}">${workspace.is_current ? 'Current' : 'Open'}</span>
+      </button>
+    `).join('');
+
+    AuthPage.showView('workspaces', `
+      <div class="auth-shell auth-shell-wide">
+        <div class="auth-card">
+          ${AuthPage.brandMark()}
+          <div class="auth-heading">
+            <h1>Choose a workspace</h1>
+            <p>Signed in as ${escapeHtml(AppState.user?.email || '')}. Select the team context to open.</p>
+          </div>
+          ${message ? `<div class="auth-alert auth-alert-info">${escapeHtml(message)}</div>` : ''}
+          <div id="workspace-error" class="auth-alert auth-alert-error auth-hidden"></div>
+          ${items ? `<div class="workspace-choice-list">${items}</div>` : '<p class="auth-muted">No active workspace memberships were found.</p>'}
+          <div class="auth-divider"><span>Create a new workspace</span></div>
+          <form id="create-workspace-form" class="auth-inline-form">
+            <input id="new-workspace-name" class="form-input" type="text" placeholder="Workspace name" required />
+            <button id="create-workspace-submit" class="btn btn-primary" type="submit">Create</button>
+          </form>
+          <button class="auth-link-btn" type="button" onclick="App.logout()">Sign out</button>
+        </div>
+      </div>
+    `);
+    document.getElementById('create-workspace-form').addEventListener('submit', AuthPage.handleCreateWorkspace);
+  }
+
+  static async selectWorkspace(workspaceId) {
+    AuthPage.renderLoading('Switching workspace...');
+    try {
+      const current = await ApiService.selectWorkspace(workspaceId);
+      AppState.applyCurrent(current);
+      AppState.workspaces = await ApiService.getWorkspaces();
+      await App.enterApp();
+    } catch (error) {
+      AuthPage.renderWorkspaceChooser(AppState.workspaces, error.message || 'Unable to open that workspace.');
+    }
+  }
+
+  static async handleCreateWorkspace(event) {
+    event.preventDefault();
+    const input = document.getElementById('new-workspace-name');
+    const button = document.getElementById('create-workspace-submit');
+    const name = input.value.trim();
+    if (!name) return;
+    button.disabled = true;
+    button.textContent = 'Creating...';
+    try {
+      const workspace = await ApiService.createWorkspace(name);
+      const current = await ApiService.getCurrentWorkspace();
+      AppState.applyCurrent(current);
+      AppState.workspaces = await ApiService.getWorkspaces();
+      await App.enterApp();
+    } catch (error) {
+      const box = document.getElementById('workspace-error');
+      if (box) {
+        box.textContent = error.message || 'Unable to create the workspace.';
+        box.classList.remove('auth-hidden');
+      }
+      button.disabled = false;
+      button.textContent = 'Create';
+    }
+  }
+
+  static async renderInvitation() {
+    const token = AuthPage.getTokenFromHash();
+    if (!token) {
+      AuthPage.renderInvitationError('This invitation link is incomplete.');
+      return;
+    }
+
+    AuthPage.renderLoading('Checking your invitation...');
+    let user = null;
+    try {
+      user = await ApiService.getMe({ suppressAuthEvent: true });
+    } catch (error) {
+      user = null;
+    }
+
+    if (user) {
+      AppState.user = user;
+      AuthPage.renderInvitationPanel(user, token);
+    } else {
+      AuthPage.renderInvitationAuthTabs(token, 'new');
+    }
+  }
+
+  static invitationBase(token, body) {
+    return `
+      <div class="auth-shell">
+        <div class="auth-card">
+          ${AuthPage.brandMark()}
+          <div class="auth-heading">
+            <h1>Join a workspace</h1>
+            <p>Your invitation is verified by the server when you accept it.</p>
+          </div>
+          <div class="auth-note">The workspace, role and invited email are confirmed in the success state after acceptance.</div>
+          <div id="invite-error" class="auth-alert auth-alert-error auth-hidden"></div>
+          ${body}
+          <input id="invite-token" type="hidden" value="${escapeHtml(token)}" />
+        </div>
+      </div>
+    `;
+  }
+
+  static renderInvitationAuthTabs(token, mode = 'new') {
+    const newPanel = `
+      <form id="invite-new-form" class="auth-form ${mode === 'new' ? '' : 'auth-hidden'}">
+        <div class="form-group">
+          <label class="form-label" for="invite-name">Full name</label>
+          <input id="invite-name" class="form-input" type="text" autocomplete="name" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="invite-password">Password</label>
+          <input id="invite-password" class="form-input" type="password" autocomplete="new-password" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="invite-confirm">Confirm password</label>
+          <input id="invite-confirm" class="form-input" type="password" autocomplete="new-password" required />
+        </div>
+        <button id="invite-new-submit" class="btn btn-primary auth-submit" type="submit">Create account and accept</button>
+      </form>
+    `;
+    const signInPanel = `
+      <form id="invite-signin-form" class="auth-form ${mode === 'signin' ? '' : 'auth-hidden'}">
+        <div class="form-group">
+          <label class="form-label" for="invite-email">Email address</label>
+          <input id="invite-email" class="form-input" type="email" autocomplete="username" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="invite-signin-password">Password</label>
+          <input id="invite-signin-password" class="form-input" type="password" autocomplete="current-password" required />
+        </div>
+        <button id="invite-signin-submit" class="btn btn-primary auth-submit" type="submit">Sign in and accept</button>
+      </form>
+    `;
+
+    AuthPage.showView('invitation', AuthPage.invitationBase(token, `
+      <div class="auth-tabs">
+        <button type="button" class="auth-tab ${mode === 'new' ? 'active' : ''}" data-invite-mode="new">New account</button>
+        <button type="button" class="auth-tab ${mode === 'signin' ? 'active' : ''}" data-invite-mode="signin">Sign in</button>
+      </div>
+      ${newPanel}
+      ${signInPanel}
+    `));
+
+    document.querySelectorAll('[data-invite-mode]').forEach((button) => {
+      button.addEventListener('click', () => AuthPage.renderInvitationAuthTabs(token, button.dataset.inviteMode));
+    });
+    document.getElementById('invite-new-form').addEventListener('submit', (event) => AuthPage.handleInviteNew(event, token));
+    document.getElementById('invite-signin-form').addEventListener('submit', (event) => AuthPage.handleInviteSignIn(event, token));
+  }
+
+  static renderInvitationPanel(user, token) {
+    AuthPage.showView('invitation', AuthPage.invitationBase(token, `
+      <div class="auth-signed-in">
+        <div class="auth-signed-in-label">Signed in as</div>
+        <strong>${escapeHtml(user.name)}</strong>
+        <span>${escapeHtml(user.email)}</span>
+      </div>
+      <form id="invite-authenticated-form" class="auth-form">
+        <button id="invite-authenticated-submit" class="btn btn-primary auth-submit" type="submit">Accept invitation</button>
+      </form>
+      <button class="auth-link-btn" type="button" onclick="AuthPage.signOutForInvitation()">Use another account</button>
+    `));
+    document.getElementById('invite-authenticated-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      await AuthPage.acceptInvitation(token, {}, true);
+    });
+  }
+
+  static async signOutForInvitation() {
+    try {
+      await ApiService.logout();
+    } catch (error) {
+      // The invitation page must remain usable even if the session already expired.
+    }
+    ApiService.clearCsrfToken();
+    AppState.resetAll();
+    await AuthPage.renderInvitation();
+  }
+
+  static setInviteError(message) {
+    const box = document.getElementById('invite-error');
+    if (!box) return;
+    if (!message) {
+      box.textContent = '';
+      box.classList.add('auth-hidden');
+      return;
+    }
+    box.textContent = message;
+    box.classList.remove('auth-hidden');
+  }
+
+  static async handleInviteNew(event, token) {
+    event.preventDefault();
+    const name = document.getElementById('invite-name').value.trim();
+    const password = document.getElementById('invite-password').value;
+    const confirm = document.getElementById('invite-confirm').value;
+    const button = document.getElementById('invite-new-submit');
+    AuthPage.setInviteError('');
+    if (password !== confirm) {
+      AuthPage.setInviteError('The passwords do not match.');
+      return;
+    }
+    button.disabled = true;
+    button.textContent = 'Creating account...';
+    await AuthPage.acceptInvitation(token, { name, password }, false, button, 'Create account and accept');
+  }
+
+  static async handleInviteSignIn(event, token) {
+    event.preventDefault();
+    const email = document.getElementById('invite-email').value.trim();
+    const password = document.getElementById('invite-signin-password').value;
+    const button = document.getElementById('invite-signin-submit');
+    AuthPage.setInviteError('');
+    button.disabled = true;
+    button.textContent = 'Signing in...';
+    try {
+      const login = await ApiService.login(email, password);
+      ApiService.setCsrfToken(login.csrf_token);
+      AppState.user = login.user;
+      await AuthPage.acceptInvitation(token, {}, true, button, 'Sign in and accept');
+    } catch (error) {
+      AuthPage.setInviteError(error.message || 'Sign-in failed.');
+      button.disabled = false;
+      button.textContent = 'Sign in and accept';
+    }
+  }
+
+  static async acceptInvitation(token, payload, existingUser, button = null, label = 'Accept invitation') {
+    try {
+      const result = await ApiService.acceptInvitation({ token, ...payload });
+      AuthPage.renderInvitationSuccess(result, !existingUser);
+    } catch (error) {
+      if (error.status === 401 && !existingUser) {
+        AuthPage.renderInvitationAuthTabs(token, 'signin');
+        AuthPage.setInviteError('An account already exists for this invitation. Use “Sign in” to accept it.');
+        return;
+      }
+      const messages = {
+        401: 'Sign in to accept this invitation.',
+        403: 'This invitation belongs to a different email address.',
+        404: 'This invitation link is invalid.',
+        409: 'This invitation was already used or the account already belongs to the workspace.',
+        410: 'This invitation is expired, revoked or no longer valid.',
+      };
+      AuthPage.setInviteError(messages[error.status] || error.message || 'Unable to accept the invitation.');
+      if (button) {
+        button.disabled = false;
+        button.textContent = label;
+      }
+    }
+  }
+
+  static renderInvitationSuccess(result, newAccount) {
+    AuthPage.showView('invitation-success', `
+      <div class="auth-shell">
+        <div class="auth-card">
+          ${AuthPage.brandMark()}
+          <div class="auth-success-icon">✓</div>
+          <div class="auth-heading">
+            <h1>Invitation accepted</h1>
+            <p>You joined <strong>${escapeHtml(result.workspace_name)}</strong> as <strong>${escapeHtml(result.role)}</strong>.</p>
+          </div>
+          <div class="auth-detail-list">
+            <div><span>Email</span><strong>${escapeHtml(result.email)}</strong></div>
+            <div><span>Workspace</span><strong>${escapeHtml(result.workspace_name)}</strong></div>
+            <div><span>Role</span><strong>${escapeHtml(result.role)}</strong></div>
+            <div><span>Email verification</span><strong>${result.email_verified ? 'Verified' : 'Not verified'}</strong></div>
+          </div>
+          ${newAccount
+            ? `<button class="btn btn-primary auth-submit" type="button" onclick="window.location.hash='#login'; AuthPage.renderLogin('Account created. Sign in with the password you just set.')">Sign in</button>`
+            : `<button class="btn btn-primary auth-submit" type="button" onclick="AuthPage.continueToWorkspace(${result.workspace_id})">Open workspace</button>`}
+        </div>
+      </div>
+    `);
+  }
+
+  static async continueToWorkspace(workspaceId) {
+    try {
+      const current = await ApiService.selectWorkspace(workspaceId);
+      AppState.applyCurrent(current);
+      AppState.workspaces = await ApiService.getWorkspaces();
+      await App.enterApp();
+    } catch (error) {
+      AuthPage.renderWorkspaceChooser(AppState.workspaces, error.message || 'Unable to open the workspace.');
+    }
+  }
+
+  static renderInvitationError(message) {
+    AuthPage.showView('invitation-error', `
+      <div class="auth-shell">
+        <div class="auth-card">
+          ${AuthPage.brandMark()}
+          <div class="auth-heading">
+            <h1>Invitation unavailable</h1>
+            <p>${escapeHtml(message)}</p>
+          </div>
+          <button class="btn btn-primary auth-submit" type="button" onclick="window.location.hash='#login'; AuthPage.renderLogin()">Go to sign in</button>
+        </div>
+      </div>
+    `);
+  }
+
+  static renderFatalError(message) {
+    AuthPage.showView('error', `
+      <div class="auth-shell">
+        <div class="auth-card">
+          ${AuthPage.brandMark()}
+          <div class="auth-heading">
+            <h1>Unable to start</h1>
+            <p>${escapeHtml(message)}</p>
+          </div>
+          <button class="btn btn-primary auth-submit" type="button" onclick="window.location.reload()">Retry</button>
+        </div>
+      </div>
+    `);
+  }
+}
+
+window.AuthPage = AuthPage;

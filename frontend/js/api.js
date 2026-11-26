@@ -1,36 +1,207 @@
-// StressFree BD Copilot - REST API Client
+// StressFree BD Copilot - authenticated REST API client
 const API_BASE = '/api';
+const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+class ApiError extends Error {
+  constructor(message, status = 0, data = null) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.data = data;
+  }
+}
 
 class ApiService {
+  static csrfToken = null;
+
+  static getCookie(name) {
+    if (!document.cookie) return null;
+    const prefix = `${name}=`;
+    const row = document.cookie.split('; ').find((entry) => entry.startsWith(prefix));
+    return row ? decodeURIComponent(row.slice(prefix.length)) : null;
+  }
+
+  static getCsrfToken() {
+    return this.csrfToken || this.getCookie('bd_csrf');
+  }
+
+  static setCsrfToken(token) {
+    this.csrfToken = token || null;
+  }
+
+  static clearCsrfToken() {
+    this.csrfToken = null;
+  }
+
+  static _errorMessage(data, fallback) {
+    if (!data) return fallback;
+    const detail = data.detail ?? data.message;
+    if (Array.isArray(detail)) {
+      return detail.map((item) => item.msg || item.message || JSON.stringify(item)).join('; ');
+    }
+    if (typeof detail === 'string' && detail) return detail;
+    return fallback;
+  }
+
   static async request(endpoint, options = {}) {
     const url = `${API_BASE}${endpoint}`;
-    const headers = {
-      'Content-Type': 'application/json',
-      ...options.headers,
-    };
+    const { suppressAuthEvent = false, headers: optionHeaders, ...fetchOptions } = options;
+    const method = (fetchOptions.method || 'GET').toUpperCase();
+    const isFormData = fetchOptions.body instanceof FormData;
+    const headers = { ...(optionHeaders || {}) };
 
-    const config = {
-      ...options,
-      headers,
-    };
+    if (fetchOptions.body && !isFormData) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (UNSAFE_METHODS.has(method)) {
+      const csrf = ApiService.getCsrfToken();
+      if (csrf) headers['X-CSRF-Token'] = csrf;
+    }
 
+    let response;
     try {
-      const response = await fetch(url, config);
-      if (!response.ok) {
-        let errDetail = 'An error occurred';
-        try {
-          const errData = await response.json();
-          errDetail = errData.detail || errData.message || JSON.stringify(errData);
-        } catch (e) {
-          errDetail = response.statusText;
-        }
-        throw new Error(errDetail);
+      response = await fetch(url, {
+        ...fetchOptions,
+        method,
+        headers,
+        credentials: 'include',
+      });
+    } catch (networkError) {
+      throw new ApiError('Unable to reach the server. Check that the application is running.', 0);
+    }
+
+    let data = null;
+    const contentType = response.headers.get('content-type') || '';
+    if (response.status !== 204) {
+      try {
+        data = contentType.includes('application/json') ? await response.json() : await response.text();
+      } catch (parseError) {
+        data = null;
       }
-      return await response.json();
-    } catch (error) {
-      console.error(`[API Error] ${endpoint}:`, error);
+    }
+
+    if (!response.ok) {
+      const message = ApiService._errorMessage(
+        typeof data === 'object' ? data : null,
+        response.statusText || 'Request failed',
+      );
+      const error = new ApiError(message, response.status, data);
+      if (response.status === 401 && !suppressAuthEvent) {
+        window.dispatchEvent(new CustomEvent('auth:required', { detail: { message } }));
+      }
       throw error;
     }
+    return data;
+  }
+
+  // Authentication and sessions
+  static login(email, password) {
+    return this.request('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+      suppressAuthEvent: true,
+    });
+  }
+
+  static getMe(options = {}) {
+    return this.request('/auth/me', { suppressAuthEvent: true, ...options });
+  }
+
+  static logout() {
+    return this.request('/auth/logout', { method: 'POST' });
+  }
+
+  static rotateSession() {
+    return this.request('/auth/session/rotate', { method: 'POST' }).then((result) => {
+      this.setCsrfToken(result.csrf_token);
+      return result;
+    });
+  }
+
+  // Workspaces and team
+  static getWorkspaces() {
+    return this.request('/workspaces');
+  }
+
+  static createWorkspace(name) {
+    return this.request('/workspaces', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    });
+  }
+
+  static getCurrentWorkspace() {
+    return this.request('/workspaces/current');
+  }
+
+  static selectWorkspace(workspaceId) {
+    return this.request(`/workspaces/${workspaceId}/select`, { method: 'POST' });
+  }
+
+  static archiveWorkspace(workspaceId) {
+    return this.request(`/workspaces/${workspaceId}/archive`, { method: 'POST' });
+  }
+
+  static getMembers(workspaceId) {
+    return this.request(`/workspaces/${workspaceId}/members`);
+  }
+
+  static getMember(workspaceId, userId) {
+    return this.request(`/workspaces/${workspaceId}/members/${userId}`);
+  }
+
+  static updateMember(workspaceId, userId, data) {
+    return this.request(`/workspaces/${workspaceId}/members/${userId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data),
+    });
+  }
+
+  static removeMember(workspaceId, userId) {
+    return this.request(`/workspaces/${workspaceId}/members/${userId}`, { method: 'DELETE' });
+  }
+
+  static transferOwnership(workspaceId, userId) {
+    return this.request(`/workspaces/${workspaceId}/transfer-ownership`, {
+      method: 'POST',
+      body: JSON.stringify({ user_id: userId }),
+    });
+  }
+
+  static getAudit(workspaceId, limit = 100) {
+    return this.request(`/workspaces/${workspaceId}/audit?limit=${encodeURIComponent(limit)}`);
+  }
+
+  // Invitations
+  static getInvitations(workspaceId) {
+    return this.request(`/workspaces/${workspaceId}/invitations`);
+  }
+
+  static createInvitation(workspaceId, email, role) {
+    return this.request(`/workspaces/${workspaceId}/invitations`, {
+      method: 'POST',
+      body: JSON.stringify({ email, role }),
+    });
+  }
+
+  static revokeInvitation(workspaceId, invitationId) {
+    return this.request(`/workspaces/${workspaceId}/invitations/${invitationId}/revoke`, {
+      method: 'POST',
+    });
+  }
+
+  static resendInvitation(workspaceId, invitationId) {
+    return this.request(`/workspaces/${workspaceId}/invitations/${invitationId}/resend`, {
+      method: 'POST',
+    });
+  }
+
+  static acceptInvitation(payload) {
+    return this.request('/invitations/accept', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      suppressAuthEvent: true,
+    });
   }
 
   // Dashboard
@@ -49,23 +220,15 @@ class ApiService {
   }
 
   static createLead(data) {
-    return this.request('/leads', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
+    return this.request('/leads', { method: 'POST', body: JSON.stringify(data) });
   }
 
   static updateLead(leadId, data) {
-    return this.request(`/leads/${leadId}`, {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    });
+    return this.request(`/leads/${leadId}`, { method: 'PUT', body: JSON.stringify(data) });
   }
 
   static deleteLead(leadId) {
-    return this.request(`/leads/${leadId}`, {
-      method: 'DELETE',
-    });
+    return this.request(`/leads/${leadId}`, { method: 'DELETE' });
   }
 
   // Companies & Accounts
@@ -79,17 +242,15 @@ class ApiService {
   }
 
   static createCompany(data) {
-    return this.request('/companies', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
+    return this.request('/companies', { method: 'POST', body: JSON.stringify(data) });
   }
 
   static updateCompany(companyId, data) {
-    return this.request(`/companies/${companyId}`, {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    });
+    return this.request(`/companies/${companyId}`, { method: 'PUT', body: JSON.stringify(data) });
+  }
+
+  static deleteCompany(companyId) {
+    return this.request(`/companies/${companyId}`, { method: 'DELETE' });
   }
 
   // Activities
@@ -99,10 +260,7 @@ class ApiService {
   }
 
   static logActivity(data) {
-    return this.request('/activities', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
+    return this.request('/activities', { method: 'POST', body: JSON.stringify(data) });
   }
 
   // Opportunities
@@ -112,17 +270,15 @@ class ApiService {
   }
 
   static createOpportunity(data) {
-    return this.request('/opportunities', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
+    return this.request('/opportunities', { method: 'POST', body: JSON.stringify(data) });
   }
 
   static updateOpportunity(oppId, data) {
-    return this.request(`/opportunities/${oppId}`, {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    });
+    return this.request(`/opportunities/${oppId}`, { method: 'PUT', body: JSON.stringify(data) });
+  }
+
+  static deleteOpportunity(oppId) {
+    return this.request(`/opportunities/${oppId}`, { method: 'DELETE' });
   }
 
   // Tasks
@@ -132,17 +288,15 @@ class ApiService {
   }
 
   static createTask(data) {
-    return this.request('/tasks', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    });
+    return this.request('/tasks', { method: 'POST', body: JSON.stringify(data) });
   }
 
   static updateTask(taskId, data) {
-    return this.request(`/tasks/${taskId}`, {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    });
+    return this.request(`/tasks/${taskId}`, { method: 'PUT', body: JSON.stringify(data) });
+  }
+
+  static deleteTask(taskId) {
+    return this.request(`/tasks/${taskId}`, { method: 'DELETE' });
   }
 
   // Goals
@@ -151,10 +305,7 @@ class ApiService {
   }
 
   static updateGoal(goalId, data) {
-    return this.request(`/goals/${goalId}`, {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    });
+    return this.request(`/goals/${goalId}`, { method: 'PUT', body: JSON.stringify(data) });
   }
 
   // Nova Intelligence
@@ -167,7 +318,7 @@ class ApiService {
   }
 
   // Reports
-  static getReports(period = 'May 1 – May 31, 2025') {
+  static getReports(period = 'This Month') {
     return this.request(`/reports?period=${encodeURIComponent(period)}`);
   }
 
@@ -177,39 +328,24 @@ class ApiService {
   }
 
   static updateSetting(key, data) {
-    return this.request(`/settings/${key}`, {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    });
+    return this.request(`/settings/${key}`, { method: 'PUT', body: JSON.stringify(data) });
   }
 
   static updateProfile(data) {
-    return this.request('/settings/profile', {
-      method: 'PUT',
-      body: JSON.stringify(data),
-    });
+    return this.request('/settings/profile', { method: 'PUT', body: JSON.stringify(data) });
   }
 
   // AI & Nova Copilot
   static novaChat(payload) {
-    return this.request('/ai/chat', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    return this.request('/ai/chat', { method: 'POST', body: JSON.stringify(payload) });
   }
 
   static novaOutreach(payload) {
-    return this.request('/ai/outreach', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    return this.request('/ai/outreach', { method: 'POST', body: JSON.stringify(payload) });
   }
 
   static novaCompany(payload) {
-    return this.request('/ai/company', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+    return this.request('/ai/company', { method: 'POST', body: JSON.stringify(payload) });
   }
 
   // Global Search
@@ -218,15 +354,15 @@ class ApiService {
   }
 
   // Import / Export
-  static async importFile(type, file) {
+  static importFile(type, file) {
     const formData = new FormData();
     formData.append('file', file);
-    const response = await fetch(`${API_BASE}/import-export/import/${type}`, {
+    return this.request(`/import-export/import/${type}`, {
       method: 'POST',
       body: formData,
     });
-    return await response.json();
   }
 }
 
+window.ApiError = ApiError;
 window.ApiService = ApiService;

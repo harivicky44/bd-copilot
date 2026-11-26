@@ -209,6 +209,46 @@
   word-break: break-word;
 }
 
+.copilot-response-loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px;
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.copilot-response-error {
+  padding: 12px 14px;
+  background: var(--danger-light);
+  border: 1px solid #FECACA;
+  border-radius: var(--radius-md);
+  color: #B91C1C;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.copilot-disclaimer {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-light);
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--text-subtle);
+}
+
+.copilot-suggestions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.copilot-input-disabled {
+  opacity: 0.65;
+}
+
 /* Quick Signal / Activity Feed Items in Copilot */
 .copilot-feed-item {
   display: flex;

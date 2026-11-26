@@ -1,31 +1,127 @@
-// StressFree BD Copilot - Master App Controller
+// StressFree BD Copilot - master app controller
 class App {
-  static init() {
-    console.log('[StressFree BD Copilot v1.0] Initializing...');
+  static componentsInitialized = false;
+  static routingBound = false;
+  static switchingWorkspace = false;
 
-    // Initialize Global Components
-    HeaderComponent.init();
-    SidebarComponent.init();
-    NovaCopilotComponent.init();
+  static init() {
     Toast.init();
 
-    // Setup Hash Routing
-    window.addEventListener('hashchange', () => this.handleRoute());
-    this.handleRoute();
+    if (!this.routingBound) {
+      window.addEventListener('hashchange', () => {
+        if (window.location.hash.startsWith('#invite')) {
+          AuthPage.renderInvitation();
+          return;
+        }
+        if (!AppState.ready) return;
+        AuthPage.hide();
+        this.handleRoute();
+      });
+      window.addEventListener('auth:required', () => this.handleAuthRequired());
+      this.routingBound = true;
+    }
 
-    // Listen for custom global events
-    window.addEventListener('periodChange', (e) => {
-      this.handleRoute();
-    });
+    this.bootstrap();
+  }
+
+  static async bootstrap() {
+    const rawHash = window.location.hash || '';
+    if (rawHash.startsWith('#invite')) {
+      await AuthPage.renderInvitation();
+      return;
+    }
+
+    AuthPage.renderLoading('Starting your workspace...');
+    try {
+      try {
+        AppState.user = await ApiService.getMe();
+      } catch (error) {
+        if (error.status === 401) {
+          AuthPage.renderLogin();
+          return;
+        }
+        throw error;
+      }
+      await this.loadWorkspaceAndEnter();
+    } catch (error) {
+      AuthPage.renderFatalError(error.message || 'Unable to load the application.');
+    }
+  }
+
+  static async startAfterLogin() {
+    AuthPage.renderLoading('Loading your workspaces...');
+    try {
+      await this.loadWorkspaceAndEnter();
+    } catch (error) {
+      AuthPage.renderFatalError(error.message || 'Unable to load your workspaces.');
+    }
+  }
+
+  static async loadWorkspaceAndEnter() {
+    AppState.workspaces = await ApiService.getWorkspaces();
+    if (!AppState.workspaces.length) {
+      AuthPage.renderWorkspaceChooser([], 'Create your first workspace to begin.');
+      return;
+    }
+
+    try {
+      const current = await ApiService.getCurrentWorkspace();
+      AppState.applyCurrent(current);
+    } catch (error) {
+      if (error.status === 409 || error.status === 403) {
+        AuthPage.renderWorkspaceChooser(
+          AppState.workspaces,
+          error.status === 409
+            ? 'Choose which workspace to open.'
+            : 'Your current workspace is no longer available. Choose another workspace.',
+        );
+        return;
+      }
+      throw error;
+    }
+
+    try {
+      AppState.members = await ApiService.getMembers(AppState.workspaceId);
+    } catch (error) {
+      AppState.members = [];
+    }
+    await this.enterApp();
+  }
+
+  static async enterApp() {
+    AppState.ready = true;
+    AuthPage.hide();
+
+    if (!this.componentsInitialized) {
+      HeaderComponent.init();
+      SidebarComponent.init();
+      NovaCopilotComponent.init();
+      this.componentsInitialized = true;
+    }
+
+    HeaderComponent.updateUserAndWorkspace();
+    SidebarComponent.updateActiveNav();
+
+    const path = (window.location.hash || '').replace('#', '').split('?')[0];
+    if (!path || path === 'login' || path === 'invite') {
+      window.history.replaceState(null, '', '#mission-control');
+    }
+    this.handleRoute();
   }
 
   static handleRoute() {
+    if (!AppState.ready || !AppState.currentWorkspace || this.switchingWorkspace) return;
+
     const rawHash = window.location.hash || '#mission-control';
     const [path, queryString] = rawHash.replace('#', '').split('?');
     const params = Object.fromEntries(new URLSearchParams(queryString || ''));
-
     const workspace = document.getElementById('main-workspace');
     if (!workspace) return;
+
+    if (path === 'invite' || path === 'login') {
+      window.history.replaceState(null, '', '#mission-control');
+      return this.handleRoute();
+    }
 
     switch (path) {
       case 'relationships':
@@ -43,6 +139,9 @@ class App {
       case 'reports':
         ReportsPage.render(workspace, params);
         break;
+      case 'team':
+        TeamPage.render(workspace, params);
+        break;
       case 'settings':
         SettingsPage.render(workspace, params);
         break;
@@ -51,6 +150,109 @@ class App {
         MissionControlPage.render(workspace, params);
         break;
     }
+    SidebarComponent.updateActiveNav();
+  }
+
+  static invalidateWorkspaceCaches() {
+    if (window.RelationshipsPage) {
+      RelationshipsPage.selectedLeadId = null;
+      RelationshipsPage.activeFilterStage = 'all';
+      RelationshipsPage.currentTab = 'overview';
+    }
+    if (window.AccountsPage) {
+      AccountsPage.selectedCompanyId = null;
+      AccountsPage.currentTab = 'overview';
+    }
+    if (window.ReportsPage) ReportsPage.currentPeriod = 'This Month';
+    if (window.NovaCopilotComponent) {
+      NovaCopilotComponent.currentEntityId = null;
+    }
+    if (window.TeamPage) TeamPage.clearCache();
+  }
+
+  static showWorkspaceTransition(message = 'Switching workspace...') {
+    const workspace = document.getElementById('main-workspace');
+    if (workspace) {
+      workspace.innerHTML = `
+        <div class="workspace-transition">
+          <div class="auth-spinner"></div>
+          <p>${escapeHtml(message)}</p>
+        </div>
+      `;
+    }
+  }
+
+  static async switchWorkspace(workspaceId) {
+    if (!workspaceId || workspaceId === AppState.workspaceId || this.switchingWorkspace) return;
+    this.switchingWorkspace = true;
+    this.showWorkspaceTransition();
+    try {
+      const current = await ApiService.selectWorkspace(workspaceId);
+      AppState.applyCurrent(current);
+      AppState.workspaces = await ApiService.getWorkspaces();
+      this.invalidateWorkspaceCaches();
+      try {
+        AppState.members = await ApiService.getMembers(AppState.workspaceId);
+      } catch (error) {
+        AppState.members = [];
+      }
+      HeaderComponent.updateUserAndWorkspace();
+      window.history.replaceState(null, '', '#mission-control');
+      this.switchingWorkspace = false;
+      this.handleRoute();
+      Toast.show(`Switched to ${AppState.currentWorkspace.name}`, 'success');
+    } catch (error) {
+      Toast.show(error.message || 'Unable to switch workspace.', 'error');
+      try {
+        AppState.workspaces = await ApiService.getWorkspaces();
+        const current = await ApiService.getCurrentWorkspace();
+        AppState.applyCurrent(current);
+        HeaderComponent.updateUserAndWorkspace();
+      } catch (stateError) {
+        if (stateError.status === 403 || stateError.status === 409) {
+          this.switchingWorkspace = false;
+          AuthPage.renderWorkspaceChooser(AppState.workspaces, 'Choose a workspace to continue.');
+          return;
+        }
+      }
+      this.switchingWorkspace = false;
+      this.handleRoute();
+    }
+  }
+
+  static async handleWorkspaceArchived() {
+    AppState.resetWorkspaceState();
+    try {
+      AppState.workspaces = await ApiService.getWorkspaces();
+    } catch (error) {
+      AuthPage.renderLogin('Your session has expired. Sign in again.');
+      return;
+    }
+    AuthPage.renderWorkspaceChooser(AppState.workspaces, 'The workspace was archived. Choose another workspace or create a new one.');
+  }
+
+  static handleAuthRequired() {
+    if (AuthPage.currentView === 'login') return;
+    this.invalidateWorkspaceCaches();
+    AppState.resetAll();
+    AppState.ready = false;
+    AuthPage.renderLogin('Your session expired. Sign in again to continue.');
+  }
+
+  static async logout() {
+    try {
+      await ApiService.logout();
+    } catch (error) {
+      if (error.status !== 401) {
+        Toast.show(error.message || 'Unable to sign out. Please try again.', 'error');
+        return;
+      }
+    }
+    ApiService.clearCsrfToken();
+    this.invalidateWorkspaceCaches();
+    AppState.resetAll();
+    AppState.ready = false;
+    AuthPage.renderLogin('You have been signed out.');
   }
 }
 
