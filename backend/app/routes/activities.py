@@ -16,6 +16,7 @@ from backend.app.services.provenance_service import (
     set_provenance,
 )
 from backend.app.services.workspace_scope import (
+    exclude_archived_parents,
     scoped_query,
     validate_activity_relations,
 )
@@ -33,7 +34,7 @@ def get_activities(
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
-    query = scoped_query(db, Activity, ctx)
+    query = exclude_archived_parents(scoped_query(db, Activity, ctx), Activity)
     if lead_id:
         query = query.filter(Activity.lead_id == lead_id)
     if company_id:

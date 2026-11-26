@@ -3,12 +3,23 @@ class RelationshipsPage {
   static selectedLeadId = 1;
   static currentTab = 'overview';
   static activeFilterStage = 'all';
+  static filters = {
+    search: '',
+    stage: 'all',
+    owner_id: '',
+    sort_by: 'updated_at',
+    sort_dir: 'desc',
+  };
+  static searchTimer = null;
+  static pendingLeadPayload = null;
+  static pendingLeadUpdate = null;
 
   static async render(container, params = {}) {
     if (params.id) {
       this.selectedLeadId = parseInt(params.id, 10);
     }
     if (params.stage) {
+      this.filters.stage = params.stage;
       this.activeFilterStage = params.stage;
     }
 
@@ -21,7 +32,14 @@ class RelationshipsPage {
 
     try {
       const allLeads = await ApiService.getLeads();
-      const leads = this.filterByStage(allLeads);
+      const query = {
+        sort_by: this.filters.sort_by,
+        sort_dir: this.filters.sort_dir,
+      };
+      if (this.filters.stage !== 'all') query.stage = this.filters.stage;
+      if (this.filters.search) query.search = this.filters.search;
+      if (this.filters.owner_id) query.owner_id = this.filters.owner_id;
+      const leads = await ApiService.getLeads(query);
       const companies = await ApiService.getCompanies();
 
       if (!allLeads.length) {
@@ -36,12 +54,13 @@ class RelationshipsPage {
 
       let selectedLead = leads.find((lead) => lead.id === this.selectedLeadId);
       if (!selectedLead) {
-        selectedLead = leads[0] || allLeads[0];
+        selectedLead = leads[0];
         this.selectedLeadId = selectedLead.id;
       }
 
       const detail = await ApiService.getLeadDetail(this.selectedLeadId);
       NovaCopilotComponent.setContext('relationships', detail.id);
+      this.companies = companies;
       this.renderSplitView(container, leads, allLeads, detail, companies);
     } catch (err) {
       container.innerHTML = `
@@ -65,6 +84,29 @@ class RelationshipsPage {
 
   static stageCount(leads, stage) {
     return leads.filter((lead) => this.normalizeStage(lead.relationship_stage) === stage).length;
+  }
+
+  static ownerOptions(selectedId) {
+    return [
+      '<option value="">All owners</option>',
+      ...AppState.activeMembers.map((member) => `
+        <option value="${member.user_id}" ${Number(selectedId) === member.user_id ? 'selected' : ''}>${escapeHtml(member.name)}</option>
+      `),
+    ].join('');
+  }
+
+  static ownerSelectOptions(selectedId) {
+    const canAssign = AppState.can('crm.assign');
+    const currentUserId = AppState.user ? AppState.user.id : null;
+    const members = AppState.activeMembers.filter(
+      (member) => canAssign || member.user_id === currentUserId
+    );
+    if (!members.length && currentUserId) {
+      return `<option value="${currentUserId}" selected>${escapeHtml(AppState.user.name || 'Current user')}</option>`;
+    }
+    return members.map((member) => `
+      <option value="${member.user_id}" ${Number(selectedId) === member.user_id ? 'selected' : ''}>${escapeHtml(member.name)}</option>
+    `).join('');
   }
 
   static renderEmpty(container, title, message) {
@@ -93,12 +135,24 @@ class RelationshipsPage {
       </div>
       <div class="card">
         <div class="card-body team-empty-state">
-          <h3>No leads in this stage</h3>
-          <p>The current pipeline filter has no matching records. Choose another stage or show all leads.</p>
-          <button class="btn btn-primary" type="button" style="margin-top: 14px;" onclick="RelationshipsPage.setStageFilter('all')">Show all leads</button>
+          <h3>No leads match the current filters</h3>
+          <p>Try a different stage, owner or search term. All filters run against the active workspace only.</p>
+          <button class="btn btn-primary" type="button" style="margin-top: 14px;" onclick="RelationshipsPage.clearFilters()">Clear filters</button>
         </div>
       </div>
     `;
+  }
+
+  static clearFilters() {
+    this.filters = {
+      search: '',
+      stage: 'all',
+      owner_id: '',
+      sort_by: 'updated_at',
+      sort_dir: 'desc',
+    };
+    this.activeFilterStage = 'all';
+    this.render(App.workspaceContainer());
   }
 
   static renderSplitView(container, leads, allLeads, lead, companies) {
@@ -114,7 +168,19 @@ class RelationshipsPage {
                 ? '<button class="btn btn-sm btn-primary" onclick="RelationshipsPage.openNewLeadModal()">+ New</button>'
                 : ''}
             </div>
-            <input type="text" class="master-search-input" id="lead-master-search" placeholder="Search leads..." oninput="RelationshipsPage.filterLeadsList(this.value)" />
+            <input type="text" class="master-search-input" id="lead-master-search" placeholder="Search leads..." value="${escapeHtml(this.filters.search)}" oninput="RelationshipsPage.onSearchInput(this.value)" />
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px;">
+              <select class="form-select" style="font-size: 11px;" onchange="RelationshipsPage.onOwnerFilterChange(this.value)">
+                ${this.ownerOptions(this.filters.owner_id)}
+              </select>
+              <select class="form-select" style="font-size: 11px;" onchange="RelationshipsPage.onSortChange(this.value)">
+                <option value="updated_at:desc" ${this.filters.sort_by === 'updated_at' && this.filters.sort_dir === 'desc' ? 'selected' : ''}>Recently updated</option>
+                <option value="created_at:desc" ${this.filters.sort_by === 'created_at' && this.filters.sort_dir === 'desc' ? 'selected' : ''}>Newest</option>
+                <option value="full_name:asc" ${this.filters.sort_by === 'full_name' && this.filters.sort_dir === 'asc' ? 'selected' : ''}>Name A–Z</option>
+                <option value="next_follow_up_at:asc" ${this.filters.sort_by === 'next_follow_up_at' && this.filters.sort_dir === 'asc' ? 'selected' : ''}>Next follow-up</option>
+                <option value="priority:asc" ${this.filters.sort_by === 'priority' && this.filters.sort_dir === 'asc' ? 'selected' : ''}>Priority</option>
+              </select>
+            </div>
           </div>
 
           <div class="master-filter-pills">
@@ -148,10 +214,18 @@ class RelationshipsPage {
         <div class="detail-workspace-panel">
           <!-- Back Link & Header Card -->
           <div class="lead-header-card">
-            <div style="margin-bottom: 12px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px;">
               <a href="#mission-control" style="font-size: 11px; font-weight: 700; color: var(--text-muted); display: flex; align-items: center; gap: 4px;">
                 <span>← Back to Leads</span>
               </a>
+              <div style="display: flex; gap: 8px;">
+                ${AppState.canEditRecord(lead)
+                  ? `<button class="btn btn-sm btn-secondary" onclick="RelationshipsPage.openEditLeadModal(${lead.id})">Edit</button>`
+                  : ''}
+                ${AppState.can('crm.delete')
+                  ? `<button class="btn btn-sm btn-secondary" style="color: #DC2626;" onclick="RelationshipsPage.openDeleteLeadModal(${lead.id})">Delete</button>`
+                  : ''}
+              </div>
             </div>
 
             <div class="lead-header-top">
@@ -203,15 +277,20 @@ class RelationshipsPage {
               <div class="lead-status-control-box">
                 <div style="display: flex; align-items: center; justify-content: flex-end; gap: 8px;">
                   <span style="font-size: 11px; color: var(--text-muted); font-weight: 600;">Current Stage</span>
-                  ${AppState.canWriteCrm ? '' : '<span class="badge badge-no_benefit" style="font-size: 9px;">Read-only</span>'}
+                  ${AppState.canEditRecord(lead) ? '' : '<span class="badge badge-no_benefit" style="font-size: 9px;">Read-only</span>'}
                   <select class="form-select" style="width: 150px; font-size: 12px; font-weight: 700;"
-                          ${AppState.canWriteCrm ? `onchange="RelationshipsPage.updateLeadStage(${lead.id}, this.value)"` : 'disabled title="Your role is read-only."'}>
+                          ${AppState.canEditRecord(lead) ? `onchange="RelationshipsPage.updateLeadStage(${lead.id}, this.value)"` : 'disabled title="Your role cannot edit this record."'}>
                     ${['Connected', 'In Conversation', 'Follow-up', 'Prospects', 'Future Prospects', 'Connection Pending', 'DND', 'No Benefit'].map((stage) => `
                       <option value="${stage}" ${lead.relationship_stage === stage ? 'selected' : ''}>${stage}</option>
                     `).join('')}
                   </select>
                 </div>
-                <div class="lead-meta-pill">Owner: <strong style="color: var(--text-main);">${escapeHtml(AppState.memberName(lead.owner_id))}</strong></div>
+                <div class="lead-meta-pill">Owner: <strong style="color: var(--text-main);">${escapeHtml(lead.owner_name || AppState.memberName(lead.owner_id))}</strong>
+                  ${AppState.can('crm.assign')
+                    ? `<button class="btn btn-sm btn-ghost" style="margin-left: 6px; padding: 1px 6px; font-size: 10px;" onclick="RelationshipsPage.openAssignLeadModal(${lead.id})">Change</button>`
+                    : ''}
+                </div>
+                <div class="lead-meta-pill">Created by: <strong style="color: var(--text-main);">${escapeHtml(lead.created_by_name || (lead.created_by_user_id ? AppState.memberName(lead.created_by_user_id) : 'Not recorded'))}</strong></div>
                 <div class="lead-meta-pill">Lead ID: <strong>LEAD-${String(lead.id).padStart(5, '0')}</strong></div>
               </div>
             </div>
@@ -222,6 +301,7 @@ class RelationshipsPage {
               <button class="tab-btn ${this.currentTab === 'timeline' ? 'active' : ''}" onclick="RelationshipsPage.setSubTab('timeline')">Timeline</button>
               <button class="tab-btn ${this.currentTab === 'tasks' ? 'active' : ''}" onclick="RelationshipsPage.setSubTab('tasks')">Tasks <span class="tab-count">${lead.tasks.length}</span></button>
               <button class="tab-btn ${this.currentTab === 'notes' ? 'active' : ''}" onclick="RelationshipsPage.setSubTab('notes')">Notes</button>
+              <button class="tab-btn ${this.currentTab === 'history' ? 'active' : ''}" onclick="RelationshipsPage.setSubTab('history')">History</button>
               <button class="tab-btn ${this.currentTab === 'files' ? 'active' : ''}" onclick="RelationshipsPage.setSubTab('files')">Files</button>
               <button class="tab-btn ${this.currentTab === 'opportunities' ? 'active' : ''}" onclick="RelationshipsPage.setSubTab('opportunities')">Opportunities <span class="tab-count">${lead.opportunities.length}</span></button>
             </div>
@@ -258,12 +338,52 @@ class RelationshipsPage {
             <div class="timeline-event-card">
               <div class="timeline-event-top">
                 <span class="timeline-event-title">${escapeHtml(activity.subject || activity.activity_type)}</span>
-                <span class="timeline-event-time">${escapeHtml(formatDateTime(activity.activity_date))}</span>
+                <span class="timeline-event-time">${escapeHtml(formatDateTime(activity.activity_date))} • ${escapeHtml(AppState.memberName(activity.created_by_user_id))}</span>
               </div>
               <p class="timeline-event-desc">${escapeHtml(activity.description)}</p>
             </div>
           </div>
         `).join('')}
+      </div>
+    `;
+  }
+
+  static auditHistory(events) {
+    if (!events.length) {
+      return '<p style="color: var(--text-muted); font-size: 13px;">No audit history recorded for this relationship yet.</p>';
+    }
+    return `
+      <div class="activity-timeline">
+        ${events.map((event) => {
+          const changes = event.metadata && event.metadata.changes ? event.metadata.changes : {};
+          const label = String(event.action || '').replace(/[._]/g, ' ');
+          const details = [];
+          if (changes.owner_id) {
+            details.push(`Owner: ${AppState.memberName(changes.owner_id.from)} → ${AppState.memberName(changes.owner_id.to)}`);
+          }
+          if (changes.relationship_stage) {
+            details.push(`Stage: ${changes.relationship_stage.from || 'Not recorded'} → ${changes.relationship_stage.to || 'Not recorded'}`);
+          }
+          if (changes.relationship_status) {
+            details.push(`Status: ${changes.relationship_status.from || 'Not recorded'} → ${changes.relationship_status.to || 'Not recorded'}`);
+          }
+          if (!details.length) {
+            const changedFields = Object.keys(changes);
+            details.push(changedFields.length ? `Changed: ${changedFields.join(', ')}` : 'Recorded lifecycle event.');
+          }
+          return `
+            <div class="timeline-event-item">
+              <div class="timeline-event-dot"><span style="font-size: 9px; color: var(--primary);">●</span></div>
+              <div class="timeline-event-card">
+                <div class="timeline-event-top">
+                  <span class="timeline-event-title">${escapeHtml(label)}</span>
+                  <span class="timeline-event-time">${escapeHtml(formatDateTime(event.created_at))} • ${escapeHtml(AppState.memberName(event.actor_user_id))}</span>
+                </div>
+                <p class="timeline-event-desc">${escapeHtml(details.join(' • '))}</p>
+              </div>
+            </div>
+          `;
+        }).join('')}
       </div>
     `;
   }
@@ -300,16 +420,52 @@ class RelationshipsPage {
     }
 
     if (this.currentTab === 'notes') {
+      const notes = (lead.recent_activities || []).filter((activity) => activity.activity_type === 'Note');
       return `
         <div class="card">
           <div class="card-header">
             <h3 class="card-title">Relationship Notes</h3>
-            ${AppState.canWriteCrm
-              ? `<button class="btn btn-sm btn-primary" onclick="RelationshipsPage.openNotesModal(${lead.id})">Edit Notes</button>`
-              : ''}
+            <div style="display: flex; gap: 8px;">
+              ${AppState.canEditRecord(lead)
+                ? `<button class="btn btn-sm btn-secondary" onclick="RelationshipsPage.openNotesModal(${lead.id})">Edit Notes</button>`
+                : ''}
+              ${AppState.canCreateCrm
+                ? `<button class="btn btn-sm btn-primary" onclick="RelationshipsPage.openAddLeadNoteModal(${lead.id})">+ Add Note</button>`
+                : ''}
+            </div>
           </div>
           <div class="card-body">
-            <p style="font-size: 13px; line-height: 1.6; color: var(--text-main); white-space: pre-wrap;">${escapeHtml(lead.notes || 'No notes recorded for this contact.')}</p>
+            <p style="font-size: 13px; line-height: 1.6; color: var(--text-main); white-space: pre-wrap;">${escapeHtml(lead.notes || 'No relationship summary recorded.')}</p>
+          </div>
+        </div>
+        <div class="card" style="margin-top: 16px;">
+          <div class="card-header"><h3 class="card-title">Persistent Note History</h3></div>
+          <div class="card-body">
+            ${notes.length === 0
+              ? '<p style="color: var(--text-muted); font-size: 13px;">No persistent notes recorded yet.</p>'
+              : notes.map((note) => `
+                <div class="timeline-event-card" style="margin-bottom: 10px;">
+                  <div class="timeline-event-top">
+                    <span class="timeline-event-title">Note</span>
+                    <span class="timeline-event-time">${escapeHtml(formatDateTime(note.activity_date))} • ${escapeHtml(AppState.memberName(note.created_by_user_id))}</span>
+                  </div>
+                  <p class="timeline-event-desc" style="white-space: pre-wrap;">${escapeHtml(note.description)}</p>
+                </div>
+              `).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    if (this.currentTab === 'history') {
+      return `
+        <div class="card">
+          <div class="card-header"><h3 class="card-title">Relationship History</h3></div>
+          <div class="card-body">
+            <div class="lead-meta-pill" style="margin-bottom: 6px;">Created by: <strong>${escapeHtml(lead.created_by_name || (lead.created_by_user_id ? AppState.memberName(lead.created_by_user_id) : 'Not recorded'))}</strong></div>
+            <div class="lead-meta-pill" style="margin-bottom: 6px;">Current owner: <strong>${escapeHtml(lead.owner_name || AppState.memberName(lead.owner_id))}</strong></div>
+            <div class="lead-meta-pill" style="margin-bottom: 14px;">Record source: <strong>${escapeHtml(provenanceLabel(lead.provenance ? lead.provenance[''] : null))}</strong></div>
+            ${this.auditHistory(lead.audit_events || [])}
           </div>
         </div>
       `;
@@ -416,16 +572,30 @@ class RelationshipsPage {
     this.render(App.workspaceContainer(), { id: leadId });
   }
 
-  static filterLeadsList(query) {
-    const needle = String(query || '').trim().toLowerCase();
-    document.querySelectorAll('#leads-list-scroll .master-item-row').forEach((row) => {
-      row.style.display = !needle || row.textContent.toLowerCase().includes(needle) ? '' : 'none';
-    });
+  static onSearchInput(value) {
+    this.filters.search = String(value || '').trim();
+    window.clearTimeout(this.searchTimer);
+    this.searchTimer = window.setTimeout(() => {
+      this.render(App.workspaceContainer(), { id: this.selectedLeadId });
+    }, 300);
+  }
+
+  static onOwnerFilterChange(value) {
+    this.filters.owner_id = value;
+    this.render(App.workspaceContainer(), { id: this.selectedLeadId });
+  }
+
+  static onSortChange(value) {
+    const [sortBy, sortDir] = String(value || 'updated_at:desc').split(':');
+    this.filters.sort_by = sortBy;
+    this.filters.sort_dir = sortDir;
+    this.render(App.workspaceContainer(), { id: this.selectedLeadId });
   }
 
   static setStageFilter(stage) {
     this.activeFilterStage = stage;
-    this.render(App.workspaceContainer());
+    this.filters.stage = stage;
+    this.render(App.workspaceContainer(), { id: this.selectedLeadId });
   }
 
   static setSubTab(tab) {
@@ -563,6 +733,12 @@ class RelationshipsPage {
             <label class="form-label">Email</label>
             <input type="email" id="lead-email" class="form-input" />
           </div>
+          ${AppState.can('crm.assign')
+            ? `<div class="form-group">
+                <label class="form-label">Responsible Owner</label>
+                <select id="lead-owner-id" class="form-select">${this.ownerSelectOptions(null)}</select>
+              </div>`
+            : ''}
           <div style="text-align: right;">
             <button type="submit" class="btn btn-primary">Create Lead</button>
           </div>
@@ -571,33 +747,383 @@ class RelationshipsPage {
     });
   }
 
-  static async handleSaveNewLead() {
+  static async handleSaveNewLead(allowDuplicate = false) {
     if (!AppState.canCreateCrm) {
       Toast.show('Your role cannot create leads in this workspace.', 'error');
       return;
     }
-    const fn = document.getElementById('lead-fn').value.trim();
-    const ln = document.getElementById('lead-ln').value.trim();
-    const compId = parseInt(document.getElementById('lead-comp-id').value, 10);
-    const desig = document.getElementById('lead-desig').value.trim();
-    const linkedin = document.getElementById('lead-linkedin').value.trim();
-    const email = document.getElementById('lead-email').value.trim();
 
-    try {
-      const newLead = await ApiService.createLead({
+    let payload = this.pendingLeadPayload;
+    if (!payload) {
+      const fn = document.getElementById('lead-fn').value.trim();
+      const ln = document.getElementById('lead-ln').value.trim();
+      const compId = parseInt(document.getElementById('lead-comp-id').value, 10);
+      const desig = document.getElementById('lead-desig').value.trim();
+      const linkedin = document.getElementById('lead-linkedin').value.trim();
+      const email = document.getElementById('lead-email').value.trim();
+      const ownerField = document.getElementById('lead-owner-id');
+      payload = {
         first_name: fn,
         last_name: ln,
         company_id: compId,
         designation: desig,
         linkedin_url: linkedin || null,
         email: email || null,
+      };
+      if (ownerField && ownerField.value) payload.owner_id = parseInt(ownerField.value, 10);
+    }
+
+    if (!allowDuplicate) {
+      try {
+        const check = await ApiService.checkLeadDuplicates({
+          full_name: `${payload.first_name} ${payload.last_name}`,
+          email: payload.email || '',
+          linkedin_url: payload.linkedin_url || '',
+          company_id: payload.company_id,
+        });
+        if (check.exact_matches.length || check.possible_matches.length) {
+          this.pendingLeadPayload = payload;
+          this.showDuplicateWarning(
+            'Lead',
+            check,
+            'RelationshipsPage.handleSaveNewLead(true)'
+          );
+          return;
+        }
+      } catch (error) {
+        Toast.show(error.message || 'Unable to check for duplicate leads.', 'error');
+        return;
+      }
+    }
+
+    try {
+      const newLead = await ApiService.createLead({
+        ...payload,
+        allow_duplicate: allowDuplicate,
       });
+      this.pendingLeadPayload = null;
       ModalManager.close();
-      Toast.show(`Lead ${fn} ${ln} created.`, 'success');
+      Toast.show(`Lead ${payload.first_name} ${payload.last_name} created.`, 'success');
       this.selectedLeadId = newLead.id;
       this.render(App.workspaceContainer(), { id: newLead.id });
     } catch (e) {
       Toast.show(e.message, 'error');
+    }
+  }
+
+  static showDuplicateWarning(recordLabel, check, proceedHandler) {
+    const matches = [...(check.exact_matches || []), ...(check.possible_matches || [])];
+    ModalManager.open({
+      title: `${recordLabel} duplicate warning`,
+      contentHtml: `
+        <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 12px;">
+          The workspace already contains similar records. No automatic merge will occur.
+        </p>
+        <div style="display: flex; flex-direction: column; gap: 8px; max-height: 280px; overflow-y: auto;">
+          ${matches.map((match) => `
+            <div class="action-item-row" style="background: #FFFFFF; border: 1px solid var(--border-color);">
+              <div>
+                <div style="font-weight: 700; font-size: 13px;">${escapeHtml(match.name)}</div>
+                <div style="font-size: 11px; color: var(--text-muted);">
+                  ${escapeHtml(match.confidence === 'exact' ? 'Exact match' : 'Possible match')} •
+                  ${escapeHtml(match.reason)}
+                </div>
+                <div style="font-size: 10px; color: var(--text-subtle);">Fields: ${escapeHtml((match.matched_fields || []).join(', '))}</div>
+              </div>
+              <span class="badge ${match.confidence === 'exact' ? 'badge-high-priority' : 'badge-medium-priority'}">${escapeHtml(match.confidence)}</span>
+            </div>
+          `).join('')}
+        </div>
+        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px;">
+          <button type="button" class="btn btn-secondary" onclick="ModalManager.close()">Cancel</button>
+          <button type="button" class="btn btn-primary" onclick="${proceedHandler}">Continue anyway</button>
+        </div>
+      `,
+    });
+  }
+
+  static openEditLeadModal(leadId) {
+    const lead = this.currentLead && this.currentLead.id === leadId ? this.currentLead : null;
+    if (!lead || !AppState.canEditRecord(lead)) {
+      Toast.show('You cannot edit this lead.', 'error');
+      return;
+    }
+    const stages = ['Connected', 'In Conversation', 'Follow-up', 'Prospects', 'Future Prospects', 'Connection Pending', 'DND', 'No Benefit'];
+    const priorities = ['High', 'High Priority', 'Medium', 'Low'];
+    ModalManager.open({
+      title: `Edit ${lead.full_name}`,
+      contentHtml: `
+        <form onsubmit="event.preventDefault(); RelationshipsPage.handleSaveLeadEdit();">
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">First Name</label>
+              <input type="text" id="edit-lead-fn" class="form-input" value="${escapeHtml(lead.first_name)}" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Last Name</label>
+              <input type="text" id="edit-lead-ln" class="form-input" value="${escapeHtml(lead.last_name)}" required />
+            </div>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">Job Title / Designation</label>
+              <input type="text" id="edit-lead-desig" class="form-input" value="${escapeHtml(lead.designation)}" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Department</label>
+              <input type="text" id="edit-lead-department" class="form-input" value="${escapeHtml(lead.department || '')}" />
+            </div>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">Email</label>
+              <input type="email" id="edit-lead-email" class="form-input" value="${escapeHtml(lead.email || '')}" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Phone</label>
+              <input type="text" id="edit-lead-phone" class="form-input" value="${escapeHtml(lead.phone || '')}" />
+            </div>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">Location</label>
+              <input type="text" id="edit-lead-location" class="form-input" value="${escapeHtml(lead.location || '')}" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">LinkedIn Profile URL</label>
+              <input type="url" id="edit-lead-linkedin" class="form-input" value="${escapeHtml(lead.linkedin_url || '')}" />
+            </div>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">Stage</label>
+              <select id="edit-lead-stage" class="form-select">
+                <option value="">Not recorded</option>
+                ${stages.map((stage) => `<option value="${stage}" ${lead.relationship_stage === stage ? 'selected' : ''}>${stage}</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Priority</label>
+              <select id="edit-lead-priority" class="form-select">
+                <option value="">Not recorded</option>
+                ${priorities.map((priority) => `<option value="${priority}" ${lead.priority === priority ? 'selected' : ''}>${priority}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">Account</label>
+              <select id="edit-lead-company" class="form-select" required>
+                ${(this.companies || []).map((company) => `<option value="${company.id}" ${company.id === lead.company_id ? 'selected' : ''}>${escapeHtml(company.company_name)}</option>`).join('')}
+              </select>
+            </div>
+            ${AppState.can('crm.assign')
+              ? `<div class="form-group">
+                  <label class="form-label">Responsible Owner</label>
+                  <select id="edit-lead-owner" class="form-select">${this.ownerSelectOptions(lead.owner_id)}</select>
+                </div>`
+              : ''}
+          </div>
+          <div class="form-group">
+            <label class="form-label">Next Follow-up</label>
+            <input type="datetime-local" id="edit-lead-follow-up" class="form-input" value="${formatDateTimeInput(lead.next_follow_up_at)}" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">Relationship Summary / Notes</label>
+            <textarea id="edit-lead-notes" class="form-textarea" rows="4">${escapeHtml(lead.notes || '')}</textarea>
+          </div>
+          <div style="text-align: right;">
+            <button type="submit" class="btn btn-primary">Save Changes</button>
+          </div>
+        </form>
+      `,
+    });
+  }
+
+  static async handleSaveLeadEdit(allowDuplicate = false) {
+    const leadId = this.currentLead ? this.currentLead.id : null;
+    if (!leadId || !AppState.canEditRecord(this.currentLead)) {
+      Toast.show('You cannot edit this lead.', 'error');
+      return;
+    }
+
+    let payload = this.pendingLeadUpdate;
+    if (!payload) {
+      const value = (id) => {
+        const element = document.getElementById(id);
+        return element ? element.value.trim() : '';
+      };
+      payload = {
+        first_name: value('edit-lead-fn'),
+        last_name: value('edit-lead-ln'),
+        designation: value('edit-lead-desig'),
+        department: value('edit-lead-department') || null,
+        email: value('edit-lead-email') || null,
+        phone: value('edit-lead-phone') || null,
+        location: value('edit-lead-location') || null,
+        linkedin_url: value('edit-lead-linkedin') || null,
+        relationship_stage: value('edit-lead-stage') || null,
+        priority: value('edit-lead-priority') || null,
+        company_id: parseInt(value('edit-lead-company'), 10),
+        next_follow_up_at: value('edit-lead-follow-up') || null,
+        notes: value('edit-lead-notes') || null,
+      };
+      const ownerField = document.getElementById('edit-lead-owner');
+      if (ownerField && ownerField.value) payload.owner_id = parseInt(ownerField.value, 10);
+    }
+
+    if (!allowDuplicate) {
+      try {
+        const check = await ApiService.checkLeadDuplicates({
+          full_name: `${payload.first_name} ${payload.last_name}`,
+          email: payload.email || '',
+          linkedin_url: payload.linkedin_url || '',
+          company_id: payload.company_id,
+          exclude_id: leadId,
+        });
+        if (check.exact_matches.length) {
+          this.pendingLeadUpdate = payload;
+          this.showDuplicateWarning(
+            'Lead',
+            check,
+            'RelationshipsPage.handleSaveLeadEdit(true)'
+          );
+          return;
+        }
+      } catch (error) {
+        Toast.show(error.message || 'Unable to check for duplicate leads.', 'error');
+        return;
+      }
+    }
+
+    try {
+      await ApiService.updateLead(leadId, { ...payload, allow_duplicate: allowDuplicate });
+      this.pendingLeadUpdate = null;
+      ModalManager.close();
+      Toast.show('Lead updated.', 'success');
+      this.render(App.workspaceContainer(), { id: leadId });
+    } catch (error) {
+      Toast.show(error.message || 'Unable to update the lead.', 'error');
+    }
+  }
+
+  static openAssignLeadModal(leadId) {
+    if (!AppState.can('crm.assign')) {
+      Toast.show('Your role cannot reassign leads.', 'error');
+      return;
+    }
+    const lead = this.currentLead && this.currentLead.id === leadId ? this.currentLead : null;
+    ModalManager.open({
+      title: 'Reassign Lead',
+      contentHtml: `
+        <form onsubmit="event.preventDefault(); RelationshipsPage.handleAssignLead(${leadId});">
+          <div class="form-group">
+            <label class="form-label">Responsible Owner</label>
+            <select id="assign-lead-owner" class="form-select">${this.ownerSelectOptions(lead ? lead.owner_id : null)}</select>
+          </div>
+          <div style="text-align: right;">
+            <button type="submit" class="btn btn-primary">Save Owner</button>
+          </div>
+        </form>
+      `,
+    });
+  }
+
+  static async handleAssignLead(leadId) {
+    if (!AppState.can('crm.assign')) {
+      Toast.show('Your role cannot reassign leads.', 'error');
+      return;
+    }
+    const ownerId = parseInt(document.getElementById('assign-lead-owner').value, 10);
+    try {
+      await ApiService.updateLead(leadId, { owner_id: ownerId });
+      ModalManager.close();
+      Toast.show('Lead owner updated.', 'success');
+      this.render(App.workspaceContainer(), { id: leadId });
+    } catch (error) {
+      Toast.show(error.message || 'Unable to reassign the lead.', 'error');
+    }
+  }
+
+  static async openDeleteLeadModal(leadId) {
+    if (!AppState.can('crm.delete')) {
+      Toast.show('Your role cannot delete leads.', 'error');
+      return;
+    }
+    try {
+      const impact = await ApiService.getLeadDeletionImpact(leadId);
+      const counts = Object.entries(impact.counts || {})
+        .map(([key, count]) => `<li>${escapeHtml(key)}: <strong>${count}</strong></li>`)
+        .join('');
+      ModalManager.open({
+        title: 'Delete Lead — Impact Review',
+        contentHtml: `
+          <p style="font-size: 13px; color: var(--text-muted);">
+            This lead will be archived (soft-deleted), not permanently destroyed.
+            Activities, tasks, opportunities, notes and audit history remain stored.
+          </p>
+          <ul style="font-size: 13px; line-height: 1.7; margin: 12px 0;">${counts || '<li>No linked records.</li>'}</ul>
+          <p style="font-size: 12px; color: #B45309; background: #FFFBEB; padding: 10px; border-radius: 8px;">
+            ${impact.requires_confirmation ? 'Confirmation is required because related history exists.' : 'This record has no linked history.'}
+          </p>
+          <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px;">
+            <button type="button" class="btn btn-secondary" onclick="ModalManager.close()">Cancel</button>
+            <button type="button" class="btn btn-primary" style="background: #DC2626;" onclick="RelationshipsPage.confirmDeleteLead(${leadId})">Archive Lead</button>
+          </div>
+        `,
+      });
+    } catch (error) {
+      Toast.show(error.message || 'Unable to load deletion impact.', 'error');
+    }
+  }
+
+  static async confirmDeleteLead(leadId) {
+    try {
+      await ApiService.deleteLead(leadId, true);
+      ModalManager.close();
+      Toast.show('Lead archived. Related history was preserved.', 'success');
+      this.selectedLeadId = null;
+      this.render(App.workspaceContainer());
+    } catch (error) {
+      Toast.show(error.message || 'Unable to delete the lead.', 'error');
+    }
+  }
+
+  static openAddLeadNoteModal(leadId) {
+    if (!AppState.canCreateCrm) {
+      Toast.show('Your role cannot add notes.', 'error');
+      return;
+    }
+    ModalManager.open({
+      title: 'Add Persistent Note',
+      contentHtml: `
+        <form onsubmit="event.preventDefault(); RelationshipsPage.handleAddLeadNote(${leadId});">
+          <div class="form-group">
+            <label class="form-label">Note</label>
+            <textarea id="new-lead-note" class="form-textarea" rows="5" required></textarea>
+          </div>
+          <div style="text-align: right;">
+            <button type="submit" class="btn btn-primary">Save Note</button>
+          </div>
+        </form>
+      `,
+    });
+  }
+
+  static async handleAddLeadNote(leadId) {
+    const text = document.getElementById('new-lead-note').value.trim();
+    if (!text) {
+      Toast.show('Note text is required.', 'error');
+      return;
+    }
+    try {
+      await ApiService.addLeadNote(leadId, text);
+      ModalManager.close();
+      Toast.show('Note saved.', 'success');
+      this.currentTab = 'notes';
+      this.render(App.workspaceContainer(), { id: leadId });
+    } catch (error) {
+      Toast.show(error.message || 'Unable to save the note.', 'error');
     }
   }
 

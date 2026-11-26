@@ -25,6 +25,7 @@ from backend.app.crm_constants import (
     is_http_url,
 )
 from backend.app.schemas.common import APIModel as BaseModel
+from backend.app.schemas.team import AuditEventOut
 
 # --- USER SCHEMAS ---
 class UserBase(BaseModel):
@@ -125,6 +126,7 @@ class ActivityOut(BaseModel):
     metadata_json: Optional[str] = None
     activity_date: Optional[datetime] = None
     created_by: Optional[str] = None
+    created_by_user_id: Optional[int] = None
     id: int
     lead_id: Optional[int] = None
     company_id: int
@@ -435,6 +437,7 @@ class LeadBase(BaseModel):
 class LeadCreate(LeadBase):
     company_id: int
     owner_id: Optional[int] = None
+    allow_duplicate: bool = False
 
 class LeadUpdate(BaseModel):
     first_name: Optional[str] = None
@@ -453,6 +456,7 @@ class LeadUpdate(BaseModel):
     next_follow_up_at: Optional[datetime] = None
     company_id: Optional[int] = None
     owner_id: Optional[int] = None
+    allow_duplicate: bool = False
 
     @field_validator("first_name", "last_name", "designation")
     @classmethod
@@ -502,6 +506,9 @@ class LeadOut(LeadBase):
     company_name: Optional[str] = None
     company_code: Optional[str] = None
     owner_id: Optional[int] = None
+    owner_name: Optional[str] = None
+    created_by_user_id: Optional[int] = None
+    created_by_name: Optional[str] = None
     last_activity_at: Optional[datetime] = None
     ai_relationship_summary: Optional[str] = None
     created_at: datetime
@@ -519,6 +526,7 @@ class LeadDetailOut(LeadOut):
     recent_activities: List[ActivityOut] = []
     tasks: List[TaskOut] = []
     opportunities: List[OpportunityOut] = []
+    audit_events: List[AuditEventOut] = []
 
 # --- COMPANY SCHEMAS ---
 class CompanyBase(BaseModel):
@@ -607,6 +615,7 @@ class CompanyBase(BaseModel):
 
 class CompanyCreate(CompanyBase):
     owner_id: Optional[int] = None
+    allow_duplicate: bool = False
 
 class CompanyUpdate(BaseModel):
     company_code: Optional[str] = None
@@ -630,6 +639,7 @@ class CompanyUpdate(BaseModel):
     outsourcing_model: Optional[str] = None
     preferred_regions: Optional[str] = None
     owner_id: Optional[int] = None
+    allow_duplicate: bool = False
 
     @field_validator("company_name")
     @classmethod
@@ -698,6 +708,9 @@ class CompanyUpdate(BaseModel):
 class CompanyOut(CompanyBase):
     id: int
     owner_id: Optional[int] = None
+    owner_name: Optional[str] = None
+    created_by_user_id: Optional[int] = None
+    created_by_name: Optional[str] = None
     account_health_score_source: Optional[str] = None
     provenance: Dict[str, str] = Field(default_factory=dict)
     created_at: datetime
@@ -713,6 +726,7 @@ class CompanyDetailOut(CompanyOut):
     opportunities: List[OpportunityOut] = []
     recent_signals: List[Dict[str, Any]] = []
     activities: List[ActivityOut] = []
+    audit_events: List[AuditEventOut] = []
     assessment_status: str = "insufficient_data"
     assessment_note: Optional[str] = None
     fit_matrix: List[Dict[str, Any]] = Field(default_factory=list)
@@ -1064,3 +1078,43 @@ class ImportSummaryResponse(BaseModel):
     imported_count: int
     skipped_duplicates_count: int
     errors: List[str] = []
+    warnings: List[str] = []
+
+
+# --- LIFECYCLE / DUPLICATE SCHEMAS ---
+class NoteCreate(BaseModel):
+    text: str = Field(min_length=1, max_length=5000)
+
+    @field_validator("text")
+    @classmethod
+    def validate_text(cls, value: str) -> str:
+        cleaned = clean_optional_text(value)
+        if not cleaned:
+            raise ValueError("Note text is required.")
+        return cleaned
+
+
+class DeletionImpact(BaseModel):
+    record_type: str
+    record_id: int
+    record_name: str
+    counts: Dict[str, int] = Field(default_factory=dict)
+    total_references: int = 0
+    requires_confirmation: bool = False
+    soft_delete: bool = True
+
+
+class DuplicateMatch(BaseModel):
+    id: int
+    record_type: str
+    name: str
+    confidence: str
+    reason: str
+    matched_fields: List[str] = []
+    matched_values: Dict[str, Any] = Field(default_factory=dict)
+
+
+class DuplicateCheckResponse(BaseModel):
+    exact_matches: List[DuplicateMatch] = []
+    possible_matches: List[DuplicateMatch] = []
+    checked_fields: List[str] = []

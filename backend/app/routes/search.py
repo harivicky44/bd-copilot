@@ -36,12 +36,18 @@ def global_search(
         .all()
     )
     for company in companies:
+        location = ", ".join(part for part in (company.city, company.country) if part)
+        health = (
+            f"Health: {company.account_health_score}%"
+            if company.account_health_score is not None
+            else "Health: not assessed"
+        )
         results.append(
             GlobalSearchResult(
                 type="company",
                 id=company.id,
                 title=company.company_name,
-                subtitle=f"Code: {company.company_code or 'N/A'} • {company.city}, {company.country} • Health: {company.account_health_score}%",
+                subtitle=f"Code: {company.company_code or 'N/A'} • {location or 'Location not recorded'} • {health}",
                 badge="Company",
                 route=f"#accounts?id={company.id}",
             )
@@ -64,15 +70,17 @@ def global_search(
     for lead in leads:
         company_name = (
             lead.company.company_name
-            if lead.company and lead.company.workspace_id == ctx.workspace.id
-            else "Independent"
+            if lead.company
+            and lead.company.workspace_id == ctx.workspace.id
+            and lead.company.deleted_at is None
+            else "Company not available"
         )
         results.append(
             GlobalSearchResult(
                 type="lead",
                 id=lead.id,
                 title=lead.full_name,
-                subtitle=f"{lead.designation} @ {company_name} • Stage: {lead.relationship_stage}",
+                subtitle=f"{lead.designation} @ {company_name} • Stage: {lead.relationship_stage or 'Not recorded'}",
                 badge="Lead",
                 route=f"#relationships?id={lead.id}",
             )
@@ -80,12 +88,15 @@ def global_search(
 
     opps = (
         scoped_query(db, Opportunity, ctx)
+        .join(Company, Opportunity.company_id == Company.id)
         .filter(
+            Company.workspace_id == ctx.workspace.id,
+            Company.deleted_at.is_(None),
             or_(
                 Opportunity.title.ilike(term),
                 Opportunity.opportunity_type.ilike(term),
                 Opportunity.subtype.ilike(term),
-            )
+            ),
         )
         .limit(4)
         .all()
@@ -96,12 +107,18 @@ def global_search(
             if opp.company and opp.company.workspace_id == ctx.workspace.id
             else ""
         )
+        subtitle_parts = [
+            f"${opp.estimated_value:,.0f}" if opp.estimated_value is not None else "Value not set",
+            opp.opportunity_type or "Service not recorded",
+            company_name or "Company not available",
+            opp.stage or "Stage not recorded",
+        ]
         results.append(
             GlobalSearchResult(
                 type="opportunity",
                 id=opp.id,
                 title=opp.title,
-                subtitle=f"${opp.estimated_value:,.0f} • {opp.opportunity_type} @ {company_name} • {opp.stage}",
+                subtitle=" • ".join(subtitle_parts),
                 badge="Opportunity",
                 route=f"#accounts?id={opp.company_id}&tab=opportunities",
             )

@@ -40,6 +40,11 @@ class ApiService {
       return detail.map((item) => item.msg || item.message || JSON.stringify(item)).join('; ');
     }
     if (typeof detail === 'string' && detail) return detail;
+    if (detail && typeof detail === 'object') {
+      if (typeof detail.message === 'string' && detail.message) return detail.message;
+      if (typeof detail.detail === 'string' && detail.detail) return detail.detail;
+    }
+    if (typeof data.message === 'string' && data.message) return data.message;
     return fallback;
   }
 
@@ -227,8 +232,24 @@ class ApiService {
     return this.request(`/leads/${leadId}`, { method: 'PUT', body: JSON.stringify(data) });
   }
 
-  static deleteLead(leadId) {
-    return this.request(`/leads/${leadId}`, { method: 'DELETE' });
+  static deleteLead(leadId, confirm = false) {
+    return this.request(`/leads/${leadId}${confirm ? '?confirm=true' : ''}`, { method: 'DELETE' });
+  }
+
+  static getLeadDeletionImpact(leadId) {
+    return this.request(`/leads/${leadId}/deletion-impact`);
+  }
+
+  static checkLeadDuplicates(params = {}) {
+    const query = new URLSearchParams(params).toString();
+    return this.request(`/leads/duplicates${query ? `?${query}` : ''}`);
+  }
+
+  static addLeadNote(leadId, text) {
+    return this.request(`/leads/${leadId}/notes`, {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    });
   }
 
   // Companies & Accounts
@@ -249,8 +270,24 @@ class ApiService {
     return this.request(`/companies/${companyId}`, { method: 'PUT', body: JSON.stringify(data) });
   }
 
-  static deleteCompany(companyId) {
-    return this.request(`/companies/${companyId}`, { method: 'DELETE' });
+  static deleteCompany(companyId, confirm = false) {
+    return this.request(`/companies/${companyId}${confirm ? '?confirm=true' : ''}`, { method: 'DELETE' });
+  }
+
+  static getCompanyDeletionImpact(companyId) {
+    return this.request(`/companies/${companyId}/deletion-impact`);
+  }
+
+  static checkCompanyDuplicates(params = {}) {
+    const query = new URLSearchParams(params).toString();
+    return this.request(`/companies/duplicates${query ? `?${query}` : ''}`);
+  }
+
+  static addCompanyNote(companyId, text) {
+    return this.request(`/companies/${companyId}/notes`, {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    });
   }
 
   // Activities

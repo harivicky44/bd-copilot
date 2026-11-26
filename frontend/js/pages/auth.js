@@ -162,6 +162,11 @@ class AuthPage {
       const current = await ApiService.selectWorkspace(workspaceId);
       AppState.applyCurrent(current);
       AppState.workspaces = await ApiService.getWorkspaces();
+      try {
+        AppState.members = await ApiService.getMembers(AppState.workspaceId);
+      } catch (error) {
+        AppState.members = [];
+      }
       await App.enterApp();
     } catch (error) {
       AuthPage.renderWorkspaceChooser(AppState.workspaces, error.message || 'Unable to open that workspace.');
@@ -181,6 +186,11 @@ class AuthPage {
       const current = await ApiService.getCurrentWorkspace();
       AppState.applyCurrent(current);
       AppState.workspaces = await ApiService.getWorkspaces();
+      try {
+        AppState.members = await ApiService.getMembers(AppState.workspaceId);
+      } catch (error) {
+        AppState.members = [];
+      }
       await App.enterApp();
     } catch (error) {
       const box = document.getElementById('workspace-error');

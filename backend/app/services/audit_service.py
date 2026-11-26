@@ -185,3 +185,45 @@ def list_audit_events(
         .limit(max(1, min(limit, 500)))
         .all()
     )
+
+
+def list_entity_audit_events(
+    db: Session,
+    workspace_id: int,
+    entity_type: str,
+    entity_id: int,
+    *,
+    limit: int = 100,
+) -> list[AuditEvent]:
+    return (
+        db.query(AuditEvent)
+        .filter(
+            AuditEvent.workspace_id == workspace_id,
+            AuditEvent.entity_type == entity_type,
+            AuditEvent.entity_id == entity_id,
+        )
+        .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
+        .limit(max(1, min(limit, 500)))
+        .all()
+    )
+
+
+def audit_event_dict(event: AuditEvent) -> dict[str, Any]:
+    metadata = {}
+    if event.metadata_json:
+        try:
+            parsed = json.loads(event.metadata_json)
+            if isinstance(parsed, dict):
+                metadata = parsed
+        except (TypeError, ValueError):
+            metadata = {}
+    return {
+        "id": event.id,
+        "workspace_id": event.workspace_id,
+        "action": event.action,
+        "entity_type": event.entity_type,
+        "entity_id": event.entity_id,
+        "actor_user_id": event.actor_user_id,
+        "metadata": metadata,
+        "created_at": event.created_at,
+    }

@@ -2,6 +2,17 @@
 class AccountsPage {
   static selectedCompanyId = 1;
   static currentTab = 'overview';
+  static filters = {
+    search: '',
+    owner_id: '',
+    priority: '',
+    relationship_status: '',
+    sort_by: 'updated_at',
+    sort_dir: 'desc',
+  };
+  static searchTimer = null;
+  static pendingCompanyPayload = null;
+  static pendingCompanyUpdate = null;
 
   static async render(container, params = {}) {
     if (params.id) {
@@ -18,9 +29,23 @@ class AccountsPage {
     `;
 
     try {
-      const companies = await ApiService.getCompanies();
-      if (!companies.length) {
+      const allCompanies = await ApiService.getCompanies();
+      const query = {
+        sort_by: this.filters.sort_by,
+        sort_dir: this.filters.sort_dir,
+      };
+      if (this.filters.search) query.search = this.filters.search;
+      if (this.filters.owner_id) query.owner_id = this.filters.owner_id;
+      if (this.filters.priority) query.priority = this.filters.priority;
+      if (this.filters.relationship_status) query.relationship_status = this.filters.relationship_status;
+      const companies = await ApiService.getCompanies(query);
+
+      if (!allCompanies.length) {
         this.renderEmpty(container);
+        return;
+      }
+      if (!companies.length) {
+        this.renderFilterEmpty(container, allCompanies.length);
         return;
       }
       let selected = companies.find(c => c.id === this.selectedCompanyId);
@@ -41,6 +66,57 @@ class AccountsPage {
         </div>
       `;
     }
+  }
+
+  static renderFilterEmpty(container, total) {
+    container.innerHTML = `
+      <div class="page-header-block">
+        <h1 class="page-main-title">Accounts</h1>
+        <p class="page-subtitle">${total} account${total === 1 ? '' : 's'} in this workspace.</p>
+      </div>
+      <div class="card">
+        <div class="card-body team-empty-state">
+          <h3>No accounts match the current filters</h3>
+          <p>Try another search, owner, priority or relationship status.</p>
+          <button class="btn btn-primary" type="button" style="margin-top: 14px;" onclick="AccountsPage.clearFilters()">Clear filters</button>
+        </div>
+      </div>
+    `;
+  }
+
+  static clearFilters() {
+    this.filters = {
+      search: '',
+      owner_id: '',
+      priority: '',
+      relationship_status: '',
+      sort_by: 'updated_at',
+      sort_dir: 'desc',
+    };
+    this.render(App.workspaceContainer(), { id: this.selectedCompanyId });
+  }
+
+  static ownerOptions(selectedId) {
+    return [
+      '<option value="">All owners</option>',
+      ...AppState.activeMembers.map((member) => `
+        <option value="${member.user_id}" ${Number(selectedId) === member.user_id ? 'selected' : ''}>${escapeHtml(member.name)}</option>
+      `),
+    ].join('');
+  }
+
+  static ownerSelectOptions(selectedId) {
+    const canAssign = AppState.can('crm.assign');
+    const currentUserId = AppState.user ? AppState.user.id : null;
+    const members = AppState.activeMembers.filter(
+      (member) => canAssign || member.user_id === currentUserId
+    );
+    if (!members.length && currentUserId) {
+      return `<option value="${currentUserId}" selected>${escapeHtml(AppState.user.name || 'Current user')}</option>`;
+    }
+    return members.map((member) => `
+      <option value="${member.user_id}" ${Number(selectedId) === member.user_id ? 'selected' : ''}>${escapeHtml(member.name)}</option>
+    `).join('');
   }
 
   static renderEmpty(container) {
@@ -79,8 +155,51 @@ class AccountsPage {
     return `<span class="${className} avatar-initials" aria-hidden="true">${escapeHtml(initialsFor(name))}</span>`;
   }
 
+  static sourceBadge(company, field) {
+    const source = company.provenance ? company.provenance[field] : null;
+    if (!source) return '';
+    return `<span style="display: block; font-size: 9px; color: var(--text-subtle); margin-top: 2px;">${escapeHtml(provenanceLabel(source))}</span>`;
+  }
+
   static normalizeStage(stage) {
     return String(stage || '').toLowerCase().replace(/[\s-]+/g, '_');
+  }
+
+  static auditHistory(events) {
+    if (!events.length) {
+      return '<p style="color: var(--text-muted); font-size: 13px;">No audit history recorded for this account yet.</p>';
+    }
+    return `
+      <div class="activity-timeline">
+        ${events.map((event) => {
+          const changes = event.metadata && event.metadata.changes ? event.metadata.changes : {};
+          const label = String(event.action || '').replace(/[._]/g, ' ');
+          const details = [];
+          if (changes.owner_id) {
+            details.push(`Owner: ${AppState.memberName(changes.owner_id.from)} → ${AppState.memberName(changes.owner_id.to)}`);
+          }
+          if (changes.relationship_status) {
+            details.push(`Status: ${changes.relationship_status.from || 'Not recorded'} → ${changes.relationship_status.to || 'Not recorded'}`);
+          }
+          if (!details.length) {
+            const changedFields = Object.keys(changes);
+            details.push(changedFields.length ? `Changed: ${changedFields.join(', ')}` : 'Recorded lifecycle event.');
+          }
+          return `
+            <div class="timeline-event-item">
+              <div class="timeline-event-dot"><span style="font-size: 9px; color: var(--primary);">●</span></div>
+              <div class="timeline-event-card">
+                <div class="timeline-event-top">
+                  <span class="timeline-event-title">${escapeHtml(label)}</span>
+                  <span class="timeline-event-time">${escapeHtml(formatDateTime(event.created_at))} • ${escapeHtml(AppState.memberName(event.actor_user_id))}</span>
+                </div>
+                <p class="timeline-event-desc">${escapeHtml(details.join(' • '))}</p>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
   }
 
   static renderSplitView(container, companies, company) {
@@ -101,7 +220,30 @@ class AccountsPage {
                 ? '<button class="btn btn-sm btn-primary" onclick="AccountsPage.openNewAccountModal()">+ New</button>'
                 : ''}
             </div>
-            <input type="text" class="master-search-input" placeholder="Search accounts..." oninput="AccountsPage.filterAccountsList(this.value)" />
+            <input type="text" class="master-search-input" placeholder="Search accounts..." value="${escapeHtml(this.filters.search)}" oninput="AccountsPage.onSearchInput(this.value)" />
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px;">
+              <select class="form-select" style="font-size: 11px;" onchange="AccountsPage.onOwnerFilterChange(this.value)">
+                ${this.ownerOptions(this.filters.owner_id)}
+              </select>
+              <select class="form-select" style="font-size: 11px;" onchange="AccountsPage.onStatusFilterChange(this.value)">
+                <option value="">All statuses</option>
+                ${['Active', 'Prospect', 'Nurturing', 'Inactive', 'Follow-up', 'In Conversation'].map((status) => `
+                  <option value="${status}" ${this.filters.relationship_status === status ? 'selected' : ''}>${status}</option>
+                `).join('')}
+              </select>
+              <select class="form-select" style="font-size: 11px;" onchange="AccountsPage.onPriorityFilterChange(this.value)">
+                <option value="">All priorities</option>
+                ${['High', 'Medium', 'Low'].map((priority) => `
+                  <option value="${priority}" ${this.filters.priority === priority ? 'selected' : ''}>${priority}</option>
+                `).join('')}
+              </select>
+              <select class="form-select" style="font-size: 11px;" onchange="AccountsPage.onSortChange(this.value)">
+                <option value="updated_at:desc" ${this.filters.sort_by === 'updated_at' && this.filters.sort_dir === 'desc' ? 'selected' : ''}>Recently updated</option>
+                <option value="company_name:asc" ${this.filters.sort_by === 'company_name' && this.filters.sort_dir === 'asc' ? 'selected' : ''}>Name A–Z</option>
+                <option value="created_at:desc" ${this.filters.sort_by === 'created_at' && this.filters.sort_dir === 'desc' ? 'selected' : ''}>Newest</option>
+                <option value="priority:asc" ${this.filters.sort_by === 'priority' && this.filters.sort_dir === 'asc' ? 'selected' : ''}>Priority</option>
+              </select>
+            </div>
           </div>
 
           <div class="master-items-scroll" id="accounts-list-scroll">
@@ -123,10 +265,18 @@ class AccountsPage {
         <div class="detail-workspace-panel">
           <!-- Company Header Card -->
           <div class="lead-header-card">
-            <div style="margin-bottom: 12px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px;">
               <a href="#mission-control" style="font-size: 11px; font-weight: 700; color: var(--text-muted); display: flex; align-items: center; gap: 4px;">
                 <span>← Back to Accounts</span>
               </a>
+              <div style="display: flex; gap: 8px;">
+                ${AppState.canEditRecord(company)
+                  ? `<button class="btn btn-sm btn-secondary" onclick="AccountsPage.openEditCompanyModal(${company.id})">Edit</button>`
+                  : ''}
+                ${AppState.can('crm.delete')
+                  ? `<button class="btn btn-sm btn-secondary" style="color: #DC2626;" onclick="AccountsPage.openDeleteCompanyModal(${company.id})">Delete</button>`
+                  : ''}
+              </div>
             </div>
 
             <div class="company-header-card" style="padding: 0; border: none; box-shadow: none;">
@@ -142,7 +292,7 @@ class AccountsPage {
 
                   <div style="display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--text-muted); margin: 2px 0;">
                     <span>Company Code:</span>
-                    ${AppState.can('crm.update')
+                    ${AppState.canEditRecord(company)
                       ? `<span class="company-code-badge" title="Click to edit company code" onclick="AccountsPage.editCompanyCodeModal(${company.id})">
                           ${escapeHtml(company.company_code || 'SET CODE')} ✎
                         </span>`
@@ -159,6 +309,10 @@ class AccountsPage {
                     ${safeUrl(company.linkedin_url)
                       ? `<a href="${escapeHtml(safeUrl(company.linkedin_url))}" target="_blank" rel="noopener noreferrer">💼 LinkedIn</a>`
                       : '<span>💼 No LinkedIn URL</span>'}
+                    <span>👤 Owner: <strong style="color: var(--text-main);">${escapeHtml(company.owner_name || AppState.memberName(company.owner_id))}</strong></span>
+                    ${AppState.can('crm.assign')
+                      ? `<button class="btn btn-sm btn-ghost" style="padding: 1px 6px; font-size: 10px;" onclick="AccountsPage.openAssignCompanyModal(${company.id})">Change</button>`
+                      : ''}
                   </div>
                 </div>
               </div>
@@ -183,6 +337,7 @@ class AccountsPage {
               <button class="tab-btn ${this.currentTab === 'opportunities' ? 'active' : ''}" onclick="AccountsPage.setSubTab('opportunities')">Opportunities <span class="tab-count">${company.opportunities.length}</span></button>
               <button class="tab-btn ${this.currentTab === 'timeline' ? 'active' : ''}" onclick="AccountsPage.setSubTab('timeline')">Activity Timeline</button>
               <button class="tab-btn ${this.currentTab === 'notes' ? 'active' : ''}" onclick="AccountsPage.setSubTab('notes')">Notes</button>
+              <button class="tab-btn ${this.currentTab === 'history' ? 'active' : ''}" onclick="AccountsPage.setSubTab('history')">History</button>
             </div>
           </div>
 
@@ -288,7 +443,7 @@ class AccountsPage {
                       <div class="timeline-event-card">
                         <div class="timeline-event-top">
                           <span class="timeline-event-title">${escapeHtml(activity.subject || activity.activity_type)}</span>
-                          <span class="timeline-event-time">${escapeHtml(formatDateTime(activity.activity_date))}</span>
+                          <span class="timeline-event-time">${escapeHtml(formatDateTime(activity.activity_date))} • ${escapeHtml(AppState.memberName(activity.created_by_user_id))}</span>
                         </div>
                         <p class="timeline-event-desc">${escapeHtml(activity.description)}</p>
                       </div>
@@ -301,15 +456,54 @@ class AccountsPage {
     }
 
     if (this.currentTab === 'notes') {
+      const notes = (company.activities || []).filter((activity) => activity.activity_type === 'Note');
       return `
         <div class="card">
           <div class="card-header">
             <h3 class="card-title">Account Notes</h3>
+            <div style="display: flex; gap: 8px;">
+              ${AppState.canEditRecord(company)
+                ? `<button class="btn btn-sm btn-secondary" onclick="AccountsPage.openEditCompanyModal(${company.id})">Edit Description</button>`
+                : ''}
+              ${AppState.canCreateCrm
+                ? `<button class="btn btn-sm btn-primary" onclick="AccountsPage.openAddCompanyNoteModal(${company.id})">+ Add Note</button>`
+                : ''}
+            </div>
           </div>
           <div class="card-body">
             <p style="font-size: 13px; line-height: 1.6; color: var(--text-main); white-space: pre-wrap;">
-              ${escapeHtml(company.company_description || company.ai_summary || 'No account description or notes recorded.')}
+              ${escapeHtml(company.company_description || company.ai_summary || 'No account description recorded.')}
             </p>
+          </div>
+        </div>
+        <div class="card" style="margin-top: 16px;">
+          <div class="card-header"><h3 class="card-title">Persistent Note History</h3></div>
+          <div class="card-body">
+            ${notes.length === 0
+              ? '<p style="color: var(--text-muted); font-size: 13px;">No persistent notes recorded yet.</p>'
+              : notes.map((note) => `
+                <div class="timeline-event-card" style="margin-bottom: 10px;">
+                  <div class="timeline-event-top">
+                    <span class="timeline-event-title">Note</span>
+                    <span class="timeline-event-time">${escapeHtml(formatDateTime(note.activity_date))} • ${escapeHtml(AppState.memberName(note.created_by_user_id))}</span>
+                  </div>
+                  <p class="timeline-event-desc" style="white-space: pre-wrap;">${escapeHtml(note.description)}</p>
+                </div>
+              `).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    if (this.currentTab === 'history') {
+      return `
+        <div class="card">
+          <div class="card-header"><h3 class="card-title">Account History</h3></div>
+          <div class="card-body">
+            <div class="lead-meta-pill" style="margin-bottom: 6px;">Created by: <strong>${escapeHtml(company.created_by_name || (company.created_by_user_id ? AppState.memberName(company.created_by_user_id) : 'Not recorded'))}</strong></div>
+            <div class="lead-meta-pill" style="margin-bottom: 6px;">Current owner: <strong>${escapeHtml(company.owner_name || AppState.memberName(company.owner_id))}</strong></div>
+            <div class="lead-meta-pill" style="margin-bottom: 14px;">Record source: <strong>${escapeHtml(provenanceLabel(company.provenance ? company.provenance[''] : null))}</strong></div>
+            ${this.auditHistory(company.audit_events || [])}
           </div>
         </div>
       `;
@@ -446,26 +640,36 @@ class AccountsPage {
             <div class="account-info-item">
               <span class="info-item-label">Founded</span>
               <span class="info-item-val">${escapeHtml(company.founded_year || '—')}</span>
+              ${this.sourceBadge(company, 'founded_year')}
             </div>
             <div class="account-info-item">
               <span class="info-item-label">Company Size</span>
               <span class="info-item-val">${escapeHtml(company.company_size || '—')}</span>
+              ${this.sourceBadge(company, 'company_size')}
             </div>
             <div class="account-info-item">
               <span class="info-item-label">Headquarters</span>
               <span class="info-item-val">${escapeHtml(company.headquarters || [company.city, company.country].filter(Boolean).join(', ') || '—')}</span>
+              ${this.sourceBadge(company, 'country')}
             </div>
             <div class="account-info-item">
               <span class="info-item-label">Primary Industry</span>
               <span class="info-item-val">${escapeHtml(company.industry || '—')}</span>
+              ${this.sourceBadge(company, 'industry')}
             </div>
             <div class="account-info-item">
               <span class="info-item-label">Outsourcing Model</span>
               <span class="info-item-val">${escapeHtml(company.outsourcing_model || '—')}</span>
+              ${this.sourceBadge(company, 'outsourcing_model')}
             </div>
             <div class="account-info-item">
               <span class="info-item-label">Preferred Regions</span>
               <span class="info-item-val">${escapeHtml(company.preferred_regions || '—')}</span>
+              ${this.sourceBadge(company, 'preferred_regions')}
+            </div>
+            <div class="account-info-item">
+              <span class="info-item-label">Record Source</span>
+              <span class="info-item-val">${escapeHtml(provenanceLabel(company.provenance ? company.provenance[''] : null))}</span>
             </div>
           </div>
         </div>
@@ -478,11 +682,34 @@ class AccountsPage {
     this.render(App.workspaceContainer(), { id: companyId });
   }
 
-  static filterAccountsList(query) {
-    const needle = String(query || '').trim().toLowerCase();
-    document.querySelectorAll('#accounts-list-scroll .master-item-row').forEach((row) => {
-      row.style.display = !needle || row.textContent.toLowerCase().includes(needle) ? '' : 'none';
-    });
+  static onSearchInput(value) {
+    this.filters.search = String(value || '').trim();
+    window.clearTimeout(this.searchTimer);
+    this.searchTimer = window.setTimeout(() => {
+      this.render(App.workspaceContainer(), { id: this.selectedCompanyId });
+    }, 300);
+  }
+
+  static onOwnerFilterChange(value) {
+    this.filters.owner_id = value;
+    this.render(App.workspaceContainer(), { id: this.selectedCompanyId });
+  }
+
+  static onStatusFilterChange(value) {
+    this.filters.relationship_status = value;
+    this.render(App.workspaceContainer(), { id: this.selectedCompanyId });
+  }
+
+  static onPriorityFilterChange(value) {
+    this.filters.priority = value;
+    this.render(App.workspaceContainer(), { id: this.selectedCompanyId });
+  }
+
+  static onSortChange(value) {
+    const [sortBy, sortDir] = String(value || 'updated_at:desc').split(':');
+    this.filters.sort_by = sortBy;
+    this.filters.sort_dir = sortDir;
+    this.render(App.workspaceContainer(), { id: this.selectedCompanyId });
   }
 
   static setSubTab(tab) {
@@ -513,8 +740,8 @@ class AccountsPage {
   }
 
   static async handleSaveCompanyCode(companyId) {
-    if (!AppState.can('crm.update')) {
-      Toast.show('Your role cannot edit company codes.', 'error');
+    if (!AppState.canEditRecord(this.currentCompany)) {
+      Toast.show('Your role cannot edit this company.', 'error');
       return;
     }
     const code = document.getElementById('edit-comp-code-input').value.trim();
@@ -525,6 +752,322 @@ class AccountsPage {
       this.render(App.workspaceContainer(), { id: companyId });
     } catch (e) {
       Toast.show(e.message, 'error');
+    }
+  }
+
+  static openEditCompanyModal(companyId) {
+    const company = this.currentCompany && this.currentCompany.id === companyId ? this.currentCompany : null;
+    if (!company || !AppState.canEditRecord(company)) {
+      Toast.show('You cannot edit this company.', 'error');
+      return;
+    }
+    ModalManager.open({
+      title: `Edit ${company.company_name}`,
+      contentHtml: `
+        <form onsubmit="event.preventDefault(); AccountsPage.handleSaveCompanyEdit();">
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">Company Name</label>
+              <input type="text" id="edit-comp-name" class="form-input" value="${escapeHtml(company.company_name)}" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Company Code</label>
+              <input type="text" id="edit-comp-code" class="form-input" value="${escapeHtml(company.company_code || '')}" />
+            </div>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">Website</label>
+              <input type="url" id="edit-comp-website" class="form-input" value="${escapeHtml(company.website || '')}" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">LinkedIn URL</label>
+              <input type="url" id="edit-comp-linkedin" class="form-input" value="${escapeHtml(company.linkedin_url || '')}" />
+            </div>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">City</label>
+              <input type="text" id="edit-comp-city" class="form-input" value="${escapeHtml(company.city || '')}" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Country</label>
+              <input type="text" id="edit-comp-country" class="form-input" value="${escapeHtml(company.country || '')}" />
+            </div>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">Industry</label>
+              <input type="text" id="edit-comp-industry" class="form-input" value="${escapeHtml(company.industry || '')}" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Company Size</label>
+              <input type="text" id="edit-comp-size" class="form-input" value="${escapeHtml(company.company_size || '')}" />
+            </div>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">Estimated Revenue</label>
+              <input type="text" id="edit-comp-revenue" class="form-input" value="${escapeHtml(company.estimated_revenue || '')}" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Ownership</label>
+              <input type="text" id="edit-comp-ownership" class="form-input" value="${escapeHtml(company.ownership || '')}" />
+            </div>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">Target Tier</label>
+              <select id="edit-comp-tier" class="form-select">
+                <option value="">Not recorded</option>
+                ${['Tier 1', 'Tier 2', 'Tier 3'].map((tier) => `<option value="${tier}" ${company.target_tier === tier ? 'selected' : ''}>${tier}</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Priority</label>
+              <select id="edit-comp-priority" class="form-select">
+                <option value="">Not recorded</option>
+                ${['High', 'Medium', 'Low'].map((priority) => `<option value="${priority}" ${company.priority === priority ? 'selected' : ''}>${priority}</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Relationship Status</label>
+              <select id="edit-comp-status" class="form-select">
+                <option value="">Not recorded</option>
+                ${['Active', 'Prospect', 'Nurturing', 'Inactive', 'Follow-up', 'In Conversation'].map((status) => `<option value="${status}" ${company.relationship_status === status ? 'selected' : ''}>${status}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">Founded Year</label>
+              <input type="text" id="edit-comp-founded" class="form-input" value="${escapeHtml(company.founded_year || '')}" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Outsourcing Model</label>
+              <input type="text" id="edit-comp-outsourcing" class="form-input" value="${escapeHtml(company.outsourcing_model || '')}" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Stored Health Score</label>
+              <input type="number" id="edit-comp-health" class="form-input" min="0" max="100" value="${company.account_health_score === null || company.account_health_score === undefined ? '' : company.account_health_score}" />
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Preferred Regions</label>
+            <input type="text" id="edit-comp-regions" class="form-input" value="${escapeHtml(company.preferred_regions || '')}" />
+          </div>
+          ${AppState.can('crm.assign')
+            ? `<div class="form-group">
+                <label class="form-label">Responsible Owner</label>
+                <select id="edit-comp-owner" class="form-select">${this.ownerSelectOptions(company.owner_id)}</select>
+              </div>`
+            : ''}
+          <div class="form-group">
+            <label class="form-label">Company Description / Notes</label>
+            <textarea id="edit-comp-description" class="form-textarea" rows="4">${escapeHtml(company.company_description || '')}</textarea>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Stored AI / Research Summary</label>
+            <textarea id="edit-comp-ai-summary" class="form-textarea" rows="3">${escapeHtml(company.ai_summary || '')}</textarea>
+          </div>
+          <div style="text-align: right;">
+            <button type="submit" class="btn btn-primary">Save Changes</button>
+          </div>
+        </form>
+      `,
+    });
+  }
+
+  static async handleSaveCompanyEdit(allowDuplicate = false) {
+    const company = this.currentCompany;
+    if (!company || !AppState.canEditRecord(company)) {
+      Toast.show('You cannot edit this company.', 'error');
+      return;
+    }
+    let payload = this.pendingCompanyUpdate;
+    if (!payload) {
+      const value = (id) => {
+        const element = document.getElementById(id);
+        return element ? element.value.trim() : '';
+      };
+      const healthRaw = value('edit-comp-health');
+      payload = {
+        company_name: value('edit-comp-name'),
+        company_code: value('edit-comp-code') || null,
+        website: value('edit-comp-website') || null,
+        linkedin_url: value('edit-comp-linkedin') || null,
+        city: value('edit-comp-city') || null,
+        country: value('edit-comp-country') || null,
+        industry: value('edit-comp-industry') || null,
+        company_size: value('edit-comp-size') || null,
+        estimated_revenue: value('edit-comp-revenue') || null,
+        ownership: value('edit-comp-ownership') || null,
+        target_tier: value('edit-comp-tier') || null,
+        priority: value('edit-comp-priority') || null,
+        relationship_status: value('edit-comp-status') || null,
+        founded_year: value('edit-comp-founded') || null,
+        outsourcing_model: value('edit-comp-outsourcing') || null,
+        account_health_score: healthRaw === '' ? null : parseInt(healthRaw, 10),
+        preferred_regions: value('edit-comp-regions') || null,
+        company_description: value('edit-comp-description') || null,
+        ai_summary: value('edit-comp-ai-summary') || null,
+      };
+      const ownerField = document.getElementById('edit-comp-owner');
+      if (ownerField && ownerField.value) payload.owner_id = parseInt(ownerField.value, 10);
+    }
+
+    if (!allowDuplicate) {
+      try {
+        const check = await ApiService.checkCompanyDuplicates({
+          company_name: payload.company_name,
+          website: payload.website || '',
+          company_code: payload.company_code || '',
+          linkedin_url: payload.linkedin_url || '',
+          exclude_id: company.id,
+        });
+        if (check.exact_matches.length) {
+          this.pendingCompanyUpdate = payload;
+          RelationshipsPage.showDuplicateWarning(
+            'Company',
+            check,
+            'AccountsPage.handleSaveCompanyEdit(true)'
+          );
+          return;
+        }
+      } catch (error) {
+        Toast.show(error.message || 'Unable to check for duplicate companies.', 'error');
+        return;
+      }
+    }
+
+    try {
+      await ApiService.updateCompany(company.id, { ...payload, allow_duplicate: allowDuplicate });
+      this.pendingCompanyUpdate = null;
+      ModalManager.close();
+      Toast.show('Company updated.', 'success');
+      this.render(App.workspaceContainer(), { id: company.id });
+    } catch (error) {
+      Toast.show(error.message || 'Unable to update the company.', 'error');
+    }
+  }
+
+  static openAssignCompanyModal(companyId) {
+    if (!AppState.can('crm.assign')) {
+      Toast.show('Your role cannot reassign companies.', 'error');
+      return;
+    }
+    const company = this.currentCompany && this.currentCompany.id === companyId ? this.currentCompany : null;
+    ModalManager.open({
+      title: 'Reassign Company Owner',
+      contentHtml: `
+        <form onsubmit="event.preventDefault(); AccountsPage.handleAssignCompany(${companyId});">
+          <div class="form-group">
+            <label class="form-label">Responsible Owner</label>
+            <select id="assign-comp-owner" class="form-select">${this.ownerSelectOptions(company ? company.owner_id : null)}</select>
+          </div>
+          <div style="text-align: right;">
+            <button type="submit" class="btn btn-primary">Save Owner</button>
+          </div>
+        </form>
+      `,
+    });
+  }
+
+  static async handleAssignCompany(companyId) {
+    if (!AppState.can('crm.assign')) {
+      Toast.show('Your role cannot reassign companies.', 'error');
+      return;
+    }
+    const ownerId = parseInt(document.getElementById('assign-comp-owner').value, 10);
+    try {
+      await ApiService.updateCompany(companyId, { owner_id: ownerId });
+      ModalManager.close();
+      Toast.show('Company owner updated.', 'success');
+      this.render(App.workspaceContainer(), { id: companyId });
+    } catch (error) {
+      Toast.show(error.message || 'Unable to reassign the company.', 'error');
+    }
+  }
+
+  static async openDeleteCompanyModal(companyId) {
+    if (!AppState.can('crm.delete')) {
+      Toast.show('Your role cannot delete companies.', 'error');
+      return;
+    }
+    try {
+      const impact = await ApiService.getCompanyDeletionImpact(companyId);
+      const counts = Object.entries(impact.counts || {})
+        .map(([key, count]) => `<li>${escapeHtml(key)}: <strong>${count}</strong></li>`)
+        .join('');
+      ModalManager.open({
+        title: 'Delete Company — Impact Review',
+        contentHtml: `
+          <p style="font-size: 13px; color: var(--text-muted);">
+            This company will be archived (soft-deleted), not permanently destroyed.
+            Linked activities, tasks, opportunities, signals and audit history remain stored.
+          </p>
+          <ul style="font-size: 13px; line-height: 1.7; margin: 12px 0;">${counts || '<li>No linked records.</li>'}</ul>
+          <p style="font-size: 12px; color: #B45309; background: #FFFBEB; padding: 10px; border-radius: 8px;">
+            ${impact.requires_confirmation ? 'Confirmation is required because related records exist. Linked active leads will also be archived; historical records are preserved.' : 'This record has no linked records.'}
+          </p>
+          <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px;">
+            <button type="button" class="btn btn-secondary" onclick="ModalManager.close()">Cancel</button>
+            <button type="button" class="btn btn-primary" style="background: #DC2626;" onclick="AccountsPage.confirmDeleteCompany(${companyId})">Archive Company</button>
+          </div>
+        `,
+      });
+    } catch (error) {
+      Toast.show(error.message || 'Unable to load deletion impact.', 'error');
+    }
+  }
+
+  static async confirmDeleteCompany(companyId) {
+    try {
+      await ApiService.deleteCompany(companyId, true);
+      ModalManager.close();
+      Toast.show('Company archived. Historical records were preserved.', 'success');
+      this.selectedCompanyId = null;
+      this.render(App.workspaceContainer());
+    } catch (error) {
+      Toast.show(error.message || 'Unable to delete the company.', 'error');
+    }
+  }
+
+  static openAddCompanyNoteModal(companyId) {
+    if (!AppState.canCreateCrm) {
+      Toast.show('Your role cannot add notes.', 'error');
+      return;
+    }
+    ModalManager.open({
+      title: 'Add Persistent Account Note',
+      contentHtml: `
+        <form onsubmit="event.preventDefault(); AccountsPage.handleAddCompanyNote(${companyId});">
+          <div class="form-group">
+            <label class="form-label">Note</label>
+            <textarea id="new-company-note" class="form-textarea" rows="5" required></textarea>
+          </div>
+          <div style="text-align: right;">
+            <button type="submit" class="btn btn-primary">Save Note</button>
+          </div>
+        </form>
+      `,
+    });
+  }
+
+  static async handleAddCompanyNote(companyId) {
+    const text = document.getElementById('new-company-note').value.trim();
+    if (!text) {
+      Toast.show('Note text is required.', 'error');
+      return;
+    }
+    try {
+      await ApiService.addCompanyNote(companyId, text);
+      ModalManager.close();
+      Toast.show('Note saved.', 'success');
+      this.currentTab = 'notes';
+      this.render(App.workspaceContainer(), { id: companyId });
+    } catch (error) {
+      Toast.show(error.message || 'Unable to save the note.', 'error');
     }
   }
 
@@ -566,11 +1109,12 @@ class AccountsPage {
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
             <div class="form-group">
               <label class="form-label">Estimated Value ($ USD)</label>
-              <input type="number" id="opp-val" class="form-input" value="25000" required />
+              <input type="number" id="opp-val" class="form-input" min="0" placeholder="Leave blank if unknown" />
             </div>
             <div class="form-group">
               <label class="form-label">Stage</label>
               <select id="opp-stage" class="form-select">
+                <option value="">Not recorded</option>
                 <option value="Qualification">Qualification</option>
                 <option value="In Discussion">In Discussion</option>
                 <option value="Proposal Sent">Proposal Sent</option>
@@ -594,8 +1138,9 @@ class AccountsPage {
     const title = document.getElementById('opp-title').value;
     const oppType = document.getElementById('opp-type').value;
     const subtype = document.getElementById('opp-subtype').value;
-    const val = parseFloat(document.getElementById('opp-val').value) || 0;
-    const stage = document.getElementById('opp-stage').value;
+    const valueRaw = document.getElementById('opp-val').value.trim();
+    const val = valueRaw === '' ? null : parseFloat(valueRaw);
+    const stage = document.getElementById('opp-stage').value || null;
 
     try {
       await ApiService.createOpportunity({
@@ -649,6 +1194,12 @@ class AccountsPage {
             <label class="form-label">Website</label>
             <input type="url" id="new-comp-website" class="form-input" placeholder="https://..." />
           </div>
+          ${AppState.can('crm.assign')
+            ? `<div class="form-group">
+                <label class="form-label">Responsible Owner</label>
+                <select id="new-comp-owner" class="form-select">${this.ownerSelectOptions(null)}</select>
+              </div>`
+            : ''}
           <div style="text-align: right;">
             <button type="submit" class="btn btn-primary">Create Account</button>
           </div>
@@ -657,25 +1208,54 @@ class AccountsPage {
     });
   }
 
-  static async handleSaveNewAccount() {
+  static async handleSaveNewAccount(allowDuplicate = false) {
     if (!AppState.canCreateCrm) {
       Toast.show('Your role cannot create accounts.', 'error');
       return;
     }
-    const name = document.getElementById('new-comp-name').value;
-    const code = document.getElementById('new-comp-code').value;
-    const country = document.getElementById('new-comp-country').value;
-    const website = document.getElementById('new-comp-website').value;
+
+    let payload = this.pendingCompanyPayload;
+    if (!payload) {
+      payload = {
+        company_name: document.getElementById('new-comp-name').value.trim(),
+        company_code: document.getElementById('new-comp-code').value.trim() || null,
+        country: document.getElementById('new-comp-country').value || null,
+        website: document.getElementById('new-comp-website').value.trim() || null,
+      };
+      const ownerField = document.getElementById('new-comp-owner');
+      if (ownerField && ownerField.value) payload.owner_id = parseInt(ownerField.value, 10);
+    }
+
+    if (!allowDuplicate) {
+      try {
+        const check = await ApiService.checkCompanyDuplicates({
+          company_name: payload.company_name,
+          website: payload.website || '',
+          company_code: payload.company_code || '',
+        });
+        if (check.exact_matches.length || check.possible_matches.length) {
+          this.pendingCompanyPayload = payload;
+          RelationshipsPage.showDuplicateWarning(
+            'Company',
+            check,
+            'AccountsPage.handleSaveNewAccount(true)'
+          );
+          return;
+        }
+      } catch (error) {
+        Toast.show(error.message || 'Unable to check for duplicate companies.', 'error');
+        return;
+      }
+    }
 
     try {
       const comp = await ApiService.createCompany({
-        company_name: name,
-        company_code: code || null,
-        country: country || null,
-        website: website || null,
+        ...payload,
+        allow_duplicate: allowDuplicate,
       });
+      this.pendingCompanyPayload = null;
       ModalManager.close();
-      Toast.show(`Account "${name}" created!`, 'success');
+      Toast.show(`Account "${payload.company_name}" created!`, 'success');
       this.selectedCompanyId = comp.id;
       this.render(App.workspaceContainer(), { id: comp.id });
     } catch (e) {

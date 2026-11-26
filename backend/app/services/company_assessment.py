@@ -37,7 +37,11 @@ def get_configured_services(db: Session, workspace_id: int) -> list[str]:
 def build_company_assessment(db: Session, workspace_id: int, company: Company) -> dict:
     decision_makers = (
         db.query(Lead)
-        .filter(Lead.workspace_id == workspace_id, Lead.company_id == company.id)
+        .filter(
+            Lead.workspace_id == workspace_id,
+            Lead.company_id == company.id,
+            Lead.deleted_at.is_(None),
+        )
         .all()
     )
     activities = (

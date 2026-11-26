@@ -25,6 +25,7 @@ from backend.app.services.provenance_service import (
     set_provenance,
 )
 from backend.app.services.workspace_scope import (
+    exclude_archived_parents,
     get_scoped_or_404,
     scoped_query,
     validate_assignee,
@@ -73,7 +74,7 @@ def get_tasks(
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
-    query = scoped_query(db, Task, ctx)
+    query = exclude_archived_parents(scoped_query(db, Task, ctx), Task)
     if status:
         query = query.filter(Task.status.ilike(f"%{status}%"))
     if priority:

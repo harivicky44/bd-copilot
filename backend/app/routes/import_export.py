@@ -64,6 +64,7 @@ async def import_companies(
             "imported_count": result["imported_count"],
             "skipped_duplicates_count": result["skipped_duplicates_count"],
             "error_count": len(result["errors"]),
+            "warning_count": len(result.get("warnings", [])),
         },
     )
     db.commit()
@@ -98,6 +99,7 @@ async def import_leads(
             "imported_count": result["imported_count"],
             "skipped_duplicates_count": result["skipped_duplicates_count"],
             "error_count": len(result["errors"]),
+            "warning_count": len(result.get("warnings", [])),
         },
     )
     db.commit()

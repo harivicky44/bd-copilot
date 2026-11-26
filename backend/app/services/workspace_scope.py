@@ -3,6 +3,7 @@
 from typing import Any, Optional, Type
 
 from fastapi import HTTPException, status
+from sqlalchemy import or_
 from sqlalchemy.orm import Query, Session
 
 from backend.app.auth.dependencies import RequestContext
@@ -20,7 +21,37 @@ from backend.app.models.models import (
 
 
 def scoped_query(db: Session, model: Type[Any], ctx: RequestContext) -> Query:
-    return db.query(model).filter(model.workspace_id == ctx.workspace.id)
+    query = db.query(model).filter(model.workspace_id == ctx.workspace.id)
+    deleted_column = getattr(model, "deleted_at", None)
+    if deleted_column is not None:
+        query = query.filter(deleted_column.is_(None))
+    return query
+
+
+def exclude_archived_parents(query: Query, model: Type[Any]) -> Query:
+    """Hide CRM children whose company or lead has been soft-deleted."""
+    if model is Activity:
+        return query.join(Company, Activity.company_id == Company.id).filter(
+            Company.deleted_at.is_(None)
+        )
+    if model is Opportunity:
+        return query.join(Company, Opportunity.company_id == Company.id).filter(
+            Company.deleted_at.is_(None)
+        )
+    if model is Signal:
+        return query.join(Company, Signal.company_id == Company.id).filter(
+            Company.deleted_at.is_(None)
+        )
+    if model is Task:
+        return (
+            query.outerjoin(Company, Task.company_id == Company.id)
+            .outerjoin(Lead, Task.lead_id == Lead.id)
+            .filter(
+                or_(Task.company_id.is_(None), Company.deleted_at.is_(None)),
+                or_(Task.lead_id.is_(None), Lead.deleted_at.is_(None)),
+            )
+        )
+    return query
 
 
 def get_scoped_or_404(

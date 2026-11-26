@@ -10,8 +10,6 @@ No CRM values are cleared or shifted by this migration.
 """
 from typing import Sequence, Union
 
-import datetime
-
 from alembic import op
 import sqlalchemy as sa
 
@@ -140,7 +138,7 @@ def upgrade() -> None:
                 "(workspace_id, entity_type, entity_id, field_name, source, source_detail, "
                 " created_at, updated_at) VALUES "
                 "(:workspace_id, :entity_type, :entity_id, :field_name, :source, "
-                " :source_detail, :created_at, :updated_at)"
+                " :source_detail, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
             ),
             {
                 "workspace_id": workspace_id,
@@ -149,12 +147,6 @@ def upgrade() -> None:
                 "field_name": field_name,
                 "source": source,
                 "source_detail": detail,
-                "created_at": datetime.datetime.now(datetime.timezone.utc).replace(
-                    tzinfo=None
-                ),
-                "updated_at": datetime.datetime.now(datetime.timezone.utc).replace(
-                    tzinfo=None
-                ),
             },
         )
         existing.add(key)

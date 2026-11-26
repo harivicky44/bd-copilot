@@ -29,6 +29,7 @@ from backend.app.services.provenance_service import (
     set_provenance,
 )
 from backend.app.services.workspace_scope import (
+    exclude_archived_parents,
     get_scoped_or_404,
     scoped_query,
     validate_assignee,
@@ -81,7 +82,7 @@ def get_opportunities(
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
-    query = scoped_query(db, Opportunity, ctx)
+    query = exclude_archived_parents(scoped_query(db, Opportunity, ctx), Opportunity)
     if company_id:
         query = query.filter(Opportunity.company_id == company_id)
     if stage:

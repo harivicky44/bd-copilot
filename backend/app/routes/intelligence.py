@@ -34,6 +34,7 @@ from backend.app.services.provenance_service import (
     set_provenance,
 )
 from backend.app.services.workspace_scope import (
+    exclude_archived_parents,
     get_company_or_404,
     get_scoped_or_404,
     scoped_query,
@@ -111,7 +112,7 @@ def get_signals(
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
-    query = scoped_query(db, Signal, ctx)
+    query = exclude_archived_parents(scoped_query(db, Signal, ctx), Signal)
     if signal_type:
         query = query.filter(Signal.signal_type.ilike(f"%{signal_type}%"))
     if company_id:
@@ -202,6 +203,7 @@ def update_signal(
     db: Session = Depends(get_db),
 ):
     signal = get_scoped_or_404(db, Signal, ctx, signal_id, detail="Signal not found")
+    get_company_or_404(db, ctx, signal.company_id)
     ensure_can_update_record(ctx, signal)
 
     data = normalize_datetime_fields(
@@ -261,6 +263,7 @@ def delete_signal(
     db: Session = Depends(get_db),
 ):
     signal = get_scoped_or_404(db, Signal, ctx, signal_id, detail="Signal not found")
+    get_company_or_404(db, ctx, signal.company_id)
     ensure_can_delete_record(ctx)
     record_crm_audit(
         db,

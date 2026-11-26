@@ -252,8 +252,8 @@ test.describe('Frontend/backend API contract integrity', () => {
     for (const [method, path] of [
       ['delete', `/api/opportunities/${opportunity.id}`],
       ['delete', `/api/tasks/${task.id}`],
-      ['delete', `/api/leads/${newLead.id}`],
-      ['delete', `/api/companies/${newCompany.id}`],
+      ['delete', `/api/leads/${newLead.id}?confirm=true`],
+      ['delete', `/api/companies/${newCompany.id}?confirm=true`],
     ]) {
       const response = await page.request[method](path, { headers });
       expect(response.status()).toBe(200);

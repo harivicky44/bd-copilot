@@ -2,6 +2,7 @@ import calendar
 import datetime
 from collections import defaultdict
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from backend.app.models.models import (
@@ -47,15 +48,48 @@ def calculate_monthly_report(
     period: str = "This Month",
 ):
     now = utcnow()
-    companies = db.query(Company).filter(Company.workspace_id == workspace_id).all()
-    leads = db.query(Lead).filter(Lead.workspace_id == workspace_id).all()
-    activities = db.query(Activity).filter(Activity.workspace_id == workspace_id).all()
-    opportunities = (
-        db.query(Opportunity)
-        .filter(Opportunity.workspace_id == workspace_id)
+    companies = (
+        db.query(Company)
+        .filter(
+            Company.workspace_id == workspace_id,
+            Company.deleted_at.is_(None),
+        )
         .all()
     )
-    tasks = db.query(Task).filter(Task.workspace_id == workspace_id).all()
+    leads = (
+        db.query(Lead)
+        .filter(Lead.workspace_id == workspace_id, Lead.deleted_at.is_(None))
+        .all()
+    )
+    activities = (
+        db.query(Activity)
+        .join(Company, Activity.company_id == Company.id)
+        .filter(
+            Activity.workspace_id == workspace_id,
+            Company.deleted_at.is_(None),
+        )
+        .all()
+    )
+    opportunities = (
+        db.query(Opportunity)
+        .join(Company, Opportunity.company_id == Company.id)
+        .filter(
+            Opportunity.workspace_id == workspace_id,
+            Company.deleted_at.is_(None),
+        )
+        .all()
+    )
+    tasks = (
+        db.query(Task)
+        .outerjoin(Company, Task.company_id == Company.id)
+        .outerjoin(Lead, Task.lead_id == Lead.id)
+        .filter(
+            Task.workspace_id == workspace_id,
+            or_(Task.company_id.is_(None), Company.deleted_at.is_(None)),
+            or_(Task.lead_id.is_(None), Lead.deleted_at.is_(None)),
+        )
+        .all()
+    )
 
     revenue_goal = _goal(db, workspace_id, "monthly_revenue")
     intro_goal = _goal(db, workspace_id, "weekly_intro_calls")

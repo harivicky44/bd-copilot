@@ -352,6 +352,7 @@ class Company(Base):
     __table_args__ = (
         Index("ix_companies_workspace_name", "workspace_id", "company_name"),
         Index("ix_companies_workspace_code", "workspace_id", "company_code"),
+        Index("ix_companies_workspace_deleted", "workspace_id", "deleted_at"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -390,12 +391,19 @@ class Company(Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
+    deleted_at = Column(DateTime, nullable=True)
+    deleted_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     workspace = relationship("Workspace", foreign_keys=[workspace_id])
     owner = relationship("User", foreign_keys=[owner_id])
     created_by_user = relationship("User", foreign_keys=[created_by_user_id])
+    deleted_by = relationship("User", foreign_keys=[deleted_by_user_id])
     leads = relationship("Lead", back_populates="company", cascade="all, delete-orphan")
     activities = relationship("Activity", back_populates="company", cascade="all, delete-orphan")
     opportunities = relationship("Opportunity", back_populates="company", cascade="all, delete-orphan")
@@ -411,6 +419,7 @@ class Lead(Base):
         Index("ix_leads_workspace_owner", "workspace_id", "owner_id"),
         Index("ix_leads_workspace_email", "workspace_id", "email"),
         Index("ix_leads_workspace_linkedin", "workspace_id", "linkedin_url"),
+        Index("ix_leads_workspace_deleted", "workspace_id", "deleted_at"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -444,6 +453,12 @@ class Lead(Base):
     next_follow_up_at = Column(DateTime, nullable=True)
     ai_relationship_summary = Column(Text, nullable=True)
     notes = Column(Text, nullable=True)
+    deleted_at = Column(DateTime, nullable=True)
+    deleted_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
@@ -451,6 +466,7 @@ class Lead(Base):
     company = relationship("Company", back_populates="leads")
     owner = relationship("User", back_populates="leads", foreign_keys=[owner_id])
     created_by_user = relationship("User", foreign_keys=[created_by_user_id])
+    deleted_by = relationship("User", foreign_keys=[deleted_by_user_id])
     activities = relationship("Activity", back_populates="lead", cascade="all, delete-orphan")
     opportunities = relationship("Opportunity", back_populates="lead")
     tasks = relationship("Task", back_populates="lead", cascade="all, delete-orphan")

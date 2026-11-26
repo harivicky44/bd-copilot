@@ -12,16 +12,31 @@ def _days_ago(value: datetime.datetime | None, now: datetime.datetime) -> int:
 
 
 def get_intelligence_overview(db: Session, workspace_id: int):
-    companies = db.query(Company).filter(Company.workspace_id == workspace_id).all()
+    companies = (
+        db.query(Company)
+        .filter(
+            Company.workspace_id == workspace_id,
+            Company.deleted_at.is_(None),
+        )
+        .all()
+    )
     signals = (
         db.query(Signal)
-        .filter(Signal.workspace_id == workspace_id)
+        .join(Company, Signal.company_id == Company.id)
+        .filter(
+            Signal.workspace_id == workspace_id,
+            Company.deleted_at.is_(None),
+        )
         .order_by(Signal.signal_date.desc())
         .all()
     )
     opportunities = (
         db.query(Opportunity)
-        .filter(Opportunity.workspace_id == workspace_id)
+        .join(Company, Opportunity.company_id == Company.id)
+        .filter(
+            Opportunity.workspace_id == workspace_id,
+            Company.deleted_at.is_(None),
+        )
         .all()
     )
 
@@ -141,9 +156,28 @@ def get_intelligence_overview(db: Session, workspace_id: int):
 
 def process_natural_language_search(query_text: str, db: Session, workspace_id: int):
     q = query_text.lower()
-    companies = db.query(Company).filter(Company.workspace_id == workspace_id).all()
-    leads = db.query(Lead).filter(Lead.workspace_id == workspace_id).all()
-    signals = db.query(Signal).filter(Signal.workspace_id == workspace_id).all()
+    companies = (
+        db.query(Company)
+        .filter(
+            Company.workspace_id == workspace_id,
+            Company.deleted_at.is_(None),
+        )
+        .all()
+    )
+    leads = (
+        db.query(Lead)
+        .filter(Lead.workspace_id == workspace_id, Lead.deleted_at.is_(None))
+        .all()
+    )
+    signals = (
+        db.query(Signal)
+        .join(Company, Signal.company_id == Company.id)
+        .filter(
+            Signal.workspace_id == workspace_id,
+            Company.deleted_at.is_(None),
+        )
+        .all()
+    )
 
     matched_companies = []
     matched_leads = []

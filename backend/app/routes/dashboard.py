@@ -15,7 +15,7 @@ from backend.app.schemas.schemas import (
     PipelineSnapshotItem,
     TodayMissionMetrics,
 )
-from backend.app.services.workspace_scope import scoped_query
+from backend.app.services.workspace_scope import exclude_archived_parents, scoped_query
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
@@ -42,7 +42,7 @@ def get_dashboard_metrics(
     due_cutoff = now + datetime.timedelta(days=1)
 
     tasks = (
-        scoped_query(db, Task, ctx)
+        exclude_archived_parents(scoped_query(db, Task, ctx), Task)
         .filter(Task.status == "Pending")
         .all()
     )
@@ -70,7 +70,7 @@ def get_dashboard_metrics(
         task for task in tasks if "proposal" in (task.task_type or "").lower()
     ]
     new_replies = (
-        scoped_query(db, Activity, ctx)
+        exclude_archived_parents(scoped_query(db, Activity, ctx), Activity)
         .filter(
             Activity.activity_type.in_(["LinkedIn Reply", "Email Reply"]),
             Activity.activity_date >= week_ago,

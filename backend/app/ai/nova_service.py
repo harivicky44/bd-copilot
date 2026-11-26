@@ -201,7 +201,11 @@ class NovaService:
     ) -> Dict[str, Any]:
         decision_makers = (
             db.query(Lead)
-            .filter(Lead.workspace_id == workspace_id, Lead.company_id == company.id)
+            .filter(
+                Lead.workspace_id == workspace_id,
+                Lead.company_id == company.id,
+                Lead.deleted_at.is_(None),
+            )
             .all()
         )
         signals = (
@@ -370,7 +374,11 @@ class NovaService:
         if context_page == "relationships" and entity_id:
             lead = (
                 db.query(Lead)
-                .filter(Lead.workspace_id == workspace_id, Lead.id == entity_id)
+                .filter(
+                    Lead.workspace_id == workspace_id,
+                    Lead.id == entity_id,
+                    Lead.deleted_at.is_(None),
+                )
                 .first()
             )
             if lead:
@@ -379,6 +387,7 @@ class NovaService:
                     .filter(
                         Company.workspace_id == workspace_id,
                         Company.id == lead.company_id,
+                        Company.deleted_at.is_(None),
                     )
                     .first()
                 )
@@ -400,6 +409,7 @@ class NovaService:
                 .filter(
                     Company.workspace_id == workspace_id,
                     Company.id == entity_id,
+                    Company.deleted_at.is_(None),
                 )
                 .first()
             )
@@ -459,7 +469,14 @@ class NovaService:
             if "follow" in (task.task_type or "").lower()
             and task.due_date is not None
         ]
-        leads = db.query(Lead).filter(Lead.workspace_id == workspace_id).all()
+        leads = (
+            db.query(Lead)
+            .filter(
+                Lead.workspace_id == workspace_id,
+                Lead.deleted_at.is_(None),
+            )
+            .all()
+        )
         top_lead = sorted(
             [lead for lead in leads if lead.next_follow_up_at is not None],
             key=lambda lead: lead.next_follow_up_at,

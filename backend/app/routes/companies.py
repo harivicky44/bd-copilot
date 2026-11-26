@@ -1,7 +1,7 @@
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy import or_
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy import asc, desc, or_
 from sqlalchemy.orm import Session
 
 from backend.app.auth.dependencies import RequestContext, get_current_workspace
@@ -11,6 +11,11 @@ from backend.app.auth.permissions import (
     require_permission,
 )
 from backend.app.auth.roles import CRM_CREATE
+from backend.app.crm_constants import (
+    COMPANY_PRIORITIES,
+    COMPANY_RELATIONSHIP_STATUSES,
+    clean_optional_text,
+)
 from backend.app.database import get_db
 from backend.app.models.models import Activity, Company, Lead, Opportunity, Signal
 from backend.app.schemas.schemas import (
@@ -19,15 +24,26 @@ from backend.app.schemas.schemas import (
     CompanyDetailOut,
     CompanyOut,
     CompanyUpdate,
+    DeletionImpact,
+    DuplicateCheckResponse,
     LeadOut,
+    NoteCreate,
     OpportunityOut,
 )
+from backend.app.schemas.team import AuditEventOut
 from backend.app.services.audit_service import (
     audit_changes,
+    audit_event_dict,
+    list_entity_audit_events,
     record_crm_audit,
     schema_value_snapshot,
 )
 from backend.app.services.company_assessment import build_company_assessment
+from backend.app.services.duplicate_service import find_company_duplicates
+from backend.app.services.lifecycle_service import (
+    company_deletion_impact,
+    soft_delete_company,
+)
 from backend.app.services.provenance_service import (
     SOURCE_USER_ENTERED,
     get_provenance,
@@ -65,26 +81,89 @@ AUDIT_COMPANY_FIELDS = (
     "owner_id",
 )
 
+COMPANY_SORT_FIELDS = {
+    "updated_at": Company.updated_at,
+    "created_at": Company.created_at,
+    "company_name": Company.company_name,
+    "priority": Company.priority,
+    "relationship_status": Company.relationship_status,
+    "account_health_score": Company.account_health_score,
+}
+
+
+def _company_out(
+    company: Company,
+    workspace_id: int,
+    provenance: Optional[dict[str, str]] = None,
+) -> CompanyOut:
+    out = CompanyOut.model_validate(company)
+    out.provenance = provenance if provenance is not None else {}
+    out.owner_name = company.owner.name if company.owner else None
+    out.created_by_name = (
+        company.created_by_user.name if company.created_by_user else None
+    )
+    out.account_health_score_source = out.provenance.get("account_health_score")
+    return out
+
+
+def _company_duplicate_conflict(check: dict) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "message": (
+                "An exact company duplicate already exists in this workspace. "
+                "Review the match or resubmit with allow_duplicate=true after confirming."
+            ),
+            "duplicate_check": check,
+        },
+    )
+
+
+def _validate_company_filter(value: str, allowed: frozenset[str], label: str) -> str:
+    cleaned = clean_optional_text(value)
+    if not cleaned:
+        raise HTTPException(status_code=422, detail=f"{label} cannot be blank.")
+    return cleaned
+
 
 @router.get("", response_model=List[CompanyOut])
 def get_companies(
     priority: Optional[str] = Query(None, description="Filter by priority"),
     relationship_status: Optional[str] = Query(None, description="Filter by status"),
     country: Optional[str] = Query(None, description="Filter by country"),
+    owner_id: Optional[int] = Query(None, description="Filter by owner"),
     search: Optional[str] = Query(None, description="Search by name or code"),
+    sort_by: str = Query("updated_at"),
+    sort_dir: str = Query("desc"),
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
     query = scoped_query(db, Company, ctx)
 
     if priority:
-        query = query.filter(Company.priority.ilike(f"%{priority}%"))
+        priority_clean = _validate_company_filter(priority, COMPANY_PRIORITIES, "Priority")
+        if priority_clean not in COMPANY_PRIORITIES:
+            raise HTTPException(status_code=422, detail="Unsupported company priority.")
+        query = query.filter(Company.priority == priority_clean)
 
     if relationship_status and relationship_status.lower() != "all":
-        query = query.filter(Company.relationship_status.ilike(f"%{relationship_status}%"))
+        status_clean = _validate_company_filter(
+            relationship_status,
+            COMPANY_RELATIONSHIP_STATUSES,
+            "Relationship status",
+        )
+        if status_clean not in COMPANY_RELATIONSHIP_STATUSES:
+            raise HTTPException(
+                status_code=422,
+                detail="Unsupported company relationship status.",
+            )
+        query = query.filter(Company.relationship_status == status_clean)
 
     if country:
         query = query.filter(Company.country.ilike(f"%{country}%"))
+
+    if owner_id is not None:
+        query = query.filter(Company.owner_id == owner_id)
 
     if search:
         s = f"%{search}%"
@@ -98,7 +177,15 @@ def get_companies(
             )
         )
 
-    companies = query.order_by(Company.account_health_score.desc()).all()
+    sort_column = COMPANY_SORT_FIELDS.get(sort_by)
+    if sort_column is None:
+        raise HTTPException(status_code=422, detail="Unsupported company sort field.")
+    direction = sort_dir.lower()
+    if direction not in {"asc", "desc"}:
+        raise HTTPException(status_code=422, detail="sort_dir must be asc or desc.")
+    ordering = asc(sort_column) if direction == "asc" else desc(sort_column)
+    companies = query.order_by(ordering, Company.id.asc()).all()
+
     provenance = get_provenance_many(
         db,
         workspace_id=ctx.workspace.id,
@@ -106,31 +193,60 @@ def get_companies(
         entity_ids=[company.id for company in companies],
     )
     results = []
-    for c in companies:
-        c_out = CompanyOut.model_validate(c)
+    for company in companies:
+        c_out = _company_out(
+            company,
+            ctx.workspace.id,
+            provenance.get(company.id, {}),
+        )
         c_out.decision_makers_count = (
             db.query(Lead)
-            .filter(Lead.workspace_id == ctx.workspace.id, Lead.company_id == c.id)
+            .filter(
+                Lead.workspace_id == ctx.workspace.id,
+                Lead.company_id == company.id,
+                Lead.deleted_at.is_(None),
+            )
             .count()
         )
         c_out.active_opportunities_count = (
             db.query(Opportunity)
             .filter(
                 Opportunity.workspace_id == ctx.workspace.id,
-                Opportunity.company_id == c.id,
+                Opportunity.company_id == company.id,
                 Opportunity.status == "Active",
             )
             .count()
         )
         c_out.signals_count = (
             db.query(Signal)
-            .filter(Signal.workspace_id == ctx.workspace.id, Signal.company_id == c.id)
+            .filter(Signal.workspace_id == ctx.workspace.id, Signal.company_id == company.id)
             .count()
         )
-        c_out.provenance = provenance.get(c.id, {})
-        c_out.account_health_score_source = c_out.provenance.get("account_health_score")
         results.append(c_out)
     return results
+
+
+@router.get("/duplicates", response_model=DuplicateCheckResponse)
+def check_company_duplicates(
+    company_name: Optional[str] = Query(None),
+    website: Optional[str] = Query(None),
+    company_code: Optional[str] = Query(None),
+    linkedin_url: Optional[str] = Query(None),
+    exclude_id: Optional[int] = Query(None),
+    ctx: RequestContext = Depends(get_current_workspace),
+    db: Session = Depends(get_db),
+):
+    return DuplicateCheckResponse(
+        **find_company_duplicates(
+            db,
+            ctx.workspace.id,
+            company_name=company_name,
+            website=website,
+            company_code=company_code,
+            linkedin_url=linkedin_url,
+            exclude_id=exclude_id,
+        )
+    )
 
 
 @router.get("/{company_id}", response_model=CompanyDetailOut)
@@ -144,7 +260,7 @@ def get_company_detail(
     leads = (
         scoped_query(db, Lead, ctx)
         .filter(Lead.company_id == company.id)
-        .order_by(Lead.priority.asc())
+        .order_by(Lead.updated_at.desc())
         .all()
     )
     opps = (
@@ -165,23 +281,44 @@ def get_company_detail(
         .all()
     )
 
+    lead_provenance = get_provenance_many(
+        db,
+        workspace_id=ctx.workspace.id,
+        entity_type="lead",
+        entity_ids=[lead.id for lead in leads],
+    )
     lead_outs = []
     for lead in leads:
         lead_out = LeadOut.model_validate(lead)
         lead_out.company_name = company.company_name
         lead_out.company_code = company.company_code
+        lead_out.owner_name = lead.owner.name if lead.owner else None
+        lead_out.created_by_name = (
+            lead.created_by_user.name if lead.created_by_user else None
+        )
+        lead_out.provenance = lead_provenance.get(lead.id, {})
         lead_outs.append(lead_out)
 
     opp_outs = []
     for opp in opps:
         opp_out = OpportunityOut.model_validate(opp)
         opp_out.company_name = company.company_name
+        opp_out.lead_name = (
+            opp.lead.full_name
+            if opp.lead and opp.lead.deleted_at is None
+            else None
+        )
         opp_outs.append(opp_out)
 
     act_outs = []
     for activity in activities:
         act_out = ActivityOut.model_validate(activity)
         act_out.company_name = company.company_name
+        act_out.lead_name = (
+            activity.lead.full_name
+            if activity.lead and activity.lead.deleted_at is None
+            else None
+        )
         act_outs.append(act_out)
 
     signal_dicts = []
@@ -214,6 +351,11 @@ def get_company_detail(
     )
 
     c_detail = CompanyDetailOut.model_validate(company)
+    c_detail.company_name = company.company_name
+    c_detail.owner_name = company.owner.name if company.owner else None
+    c_detail.created_by_name = (
+        company.created_by_user.name if company.created_by_user else None
+    )
     c_detail.decision_makers = lead_outs
     c_detail.opportunities = opp_outs
     c_detail.activities = act_outs
@@ -227,7 +369,88 @@ def get_company_detail(
     c_detail.signals_count = len(signal_dicts)
     c_detail.provenance = company_provenance
     c_detail.account_health_score_source = company_provenance.get("account_health_score")
+    c_detail.audit_events = [
+        AuditEventOut(**audit_event_dict(event))
+        for event in list_entity_audit_events(
+            db,
+            ctx.workspace.id,
+            "company",
+            company.id,
+        )
+    ]
     return c_detail
+
+
+@router.get("/{company_id}/deletion-impact", response_model=DeletionImpact)
+def get_company_deletion_impact(
+    company_id: int,
+    ctx: RequestContext = Depends(get_current_workspace),
+    db: Session = Depends(get_db),
+):
+    company = get_company_or_404(db, ctx, company_id)
+    return DeletionImpact(**company_deletion_impact(db, ctx.workspace.id, company))
+
+
+@router.post("/{company_id}/notes", response_model=ActivityOut)
+def add_company_note(
+    company_id: int,
+    note_in: NoteCreate,
+    request: Request,
+    ctx: RequestContext = Depends(require_permission(CRM_CREATE)),
+    db: Session = Depends(get_db),
+):
+    company = get_company_or_404(db, ctx, company_id)
+    activity = Activity(
+        workspace_id=ctx.workspace.id,
+        company_id=company.id,
+        activity_type="Note",
+        subject="Note",
+        description=note_in.text,
+        created_by=ctx.user.name,
+        created_by_user_id=ctx.user.id,
+    )
+    db.add(activity)
+    db.flush()
+    set_provenance(
+        db,
+        workspace_id=ctx.workspace.id,
+        entity_type="activity",
+        entity_id=activity.id,
+        fields=["", "description"],
+        source=SOURCE_USER_ENTERED,
+        source_detail="Note added through the company profile.",
+    )
+    record_crm_audit(
+        db,
+        request=request,
+        workspace_id=ctx.workspace.id,
+        actor_user_id=ctx.user.id,
+        action="activity.created",
+        entity_type="activity",
+        entity_id=activity.id,
+        changes={"activity_type": {"to": "Note"}, "company_id": {"to": company.id}},
+    )
+    record_crm_audit(
+        db,
+        request=request,
+        workspace_id=ctx.workspace.id,
+        actor_user_id=ctx.user.id,
+        action="company.note_added",
+        entity_type="company",
+        entity_id=company.id,
+        extra={"activity_id": activity.id},
+    )
+    db.commit()
+    db.refresh(activity)
+
+    out = ActivityOut.model_validate(activity)
+    out.company_name = company.company_name
+    out.lead_name = None
+    out.provenance = {
+        "": SOURCE_USER_ENTERED,
+        "description": SOURCE_USER_ENTERED,
+    }
+    return out
 
 
 @router.post("", response_model=CompanyOut)
@@ -238,7 +461,20 @@ def create_company(
     db: Session = Depends(get_db),
 ):
     data = company_in.model_dump(exclude_unset=False)
+    allow_duplicate = bool(data.pop("allow_duplicate", False))
     requested_owner_id = data.pop("owner_id", None)
+
+    duplicate_check = find_company_duplicates(
+        db,
+        ctx.workspace.id,
+        company_name=data.get("company_name"),
+        website=data.get("website"),
+        company_code=data.get("company_code"),
+        linkedin_url=data.get("linkedin_url"),
+    )
+    if duplicate_check["exact_matches"] and not allow_duplicate:
+        raise _company_duplicate_conflict(duplicate_check)
+
     owner_id = validate_assignee(db, ctx, requested_owner_id)
     new_comp = Company(
         **data,
@@ -277,14 +513,17 @@ def create_company(
     )
     db.commit()
     db.refresh(new_comp)
-    out = CompanyOut.model_validate(new_comp)
-    out.provenance = get_provenance(
-        db,
-        workspace_id=ctx.workspace.id,
-        entity_type="company",
-        entity_id=new_comp.id,
+
+    out = _company_out(
+        new_comp,
+        ctx.workspace.id,
+        get_provenance(
+            db,
+            workspace_id=ctx.workspace.id,
+            entity_type="company",
+            entity_id=new_comp.id,
+        ),
     )
-    out.account_health_score_source = out.provenance.get("account_health_score")
     return out
 
 
@@ -300,16 +539,46 @@ def update_company(
     ensure_can_update_record(ctx, comp)
 
     changes_data = update_data.model_dump(exclude_unset=True)
+    allow_duplicate = bool(changes_data.pop("allow_duplicate", False))
     if "owner_id" in changes_data:
         changes_data["owner_id"] = validate_assignee(
             db, ctx, changes_data["owner_id"]
         )
+
+    identifying_fields = {
+        "company_name",
+        "website",
+        "company_code",
+        "linkedin_url",
+    }
+    if identifying_fields & set(changes_data):
+        merged_name = changes_data.get("company_name", comp.company_name)
+        merged_website = changes_data.get("website", comp.website)
+        merged_code = changes_data.get("company_code", comp.company_code)
+        merged_linkedin = changes_data.get("linkedin_url", comp.linkedin_url)
+        duplicate_check = find_company_duplicates(
+            db,
+            ctx.workspace.id,
+            company_name=merged_name,
+            website=merged_website,
+            company_code=merged_code,
+            linkedin_url=merged_linkedin,
+            exclude_id=comp.id,
+        )
+        if duplicate_check["exact_matches"] and not allow_duplicate:
+            raise _company_duplicate_conflict(duplicate_check)
+
     owner_before = comp.owner_id
+    status_before = comp.relationship_status
     before = schema_value_snapshot(comp, sorted(changes_data))
     for key, value in changes_data.items():
         setattr(comp, key, value)
     after = schema_value_snapshot(comp, sorted(changes_data))
-    changes = audit_changes(before, after, redacted_fields={"notes", "company_description", "ai_summary"})
+    changes = audit_changes(
+        before,
+        after,
+        redacted_fields={"notes", "company_description", "ai_summary"},
+    )
     if changes:
         set_provenance(
             db,
@@ -341,29 +610,65 @@ def update_company(
                 entity_id=comp.id,
                 changes={"owner_id": {"from": owner_before, "to": comp.owner_id}},
             )
+        if comp.relationship_status != status_before:
+            record_crm_audit(
+                db,
+                request=request,
+                workspace_id=ctx.workspace.id,
+                actor_user_id=ctx.user.id,
+                action="company.relationship_status_changed",
+                entity_type="company",
+                entity_id=comp.id,
+                changes={
+                    "relationship_status": {
+                        "from": status_before,
+                        "to": comp.relationship_status,
+                    }
+                },
+            )
     db.commit()
     db.refresh(comp)
-    out = CompanyOut.model_validate(comp)
-    out.provenance = get_provenance(
-        db,
-        workspace_id=ctx.workspace.id,
-        entity_type="company",
-        entity_id=comp.id,
+
+    return _company_out(
+        comp,
+        ctx.workspace.id,
+        get_provenance(
+            db,
+            workspace_id=ctx.workspace.id,
+            entity_type="company",
+            entity_id=comp.id,
+        ),
     )
-    out.account_health_score_source = out.provenance.get("account_health_score")
-    return out
 
 
 @router.delete("/{company_id}")
 def delete_company(
     company_id: int,
     request: Request,
+    confirm: bool = Query(False),
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
     comp = get_company_or_404(db, ctx, company_id)
     ensure_can_delete_record(ctx)
     ensure_no_foreign_company_children(db, ctx, company_id)
+
+    impact = company_deletion_impact(db, ctx.workspace.id, comp)
+    if impact["requires_confirmation"] and not confirm:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": (
+                    "This company has related records. Review the impact and "
+                    "resubmit with confirm=true. The company and its active leads "
+                    "will be archived; activities, tasks, opportunities, signals "
+                    "and audit history will be preserved."
+                ),
+                "impact": impact,
+            },
+        )
+
+    lead_ids = soft_delete_company(db, comp, ctx.user.id)
     record_crm_audit(
         db,
         request=request,
@@ -373,7 +678,20 @@ def delete_company(
         entity_type="company",
         entity_id=comp.id,
         changes={"company_name": {"from": comp.company_name, "to": None}},
+        extra={
+            "soft_delete": True,
+            "impact": impact["counts"],
+            "archived_lead_count": len(lead_ids),
+            "archived_lead_ids": lead_ids[:100],
+        },
     )
-    db.delete(comp)
     db.commit()
-    return {"status": "success", "message": f"Company {company_id} deleted successfully"}
+    return {
+        "status": "success",
+        "message": (
+            f"Company {company_id} archived. "
+            f"{len(lead_ids)} linked lead(s) archived with it."
+        ),
+        "soft_delete": True,
+        "impact": impact["counts"],
+    }

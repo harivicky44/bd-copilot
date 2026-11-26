@@ -32,6 +32,26 @@ function formatDate(value) {
   });
 }
 
+function formatDateTimeInput(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 16);
+}
+
+function provenanceLabel(source) {
+  const labels = {
+    user_entered: 'User entered',
+    imported: 'Imported',
+    externally_verified: 'Externally verified',
+    system_calculated: 'System calculated',
+    legacy_unverified: 'Legacy / unverified',
+    demonstration: 'Demonstration data',
+  };
+  return labels[source] || 'Source not recorded';
+}
+
 // Only absolute HTTP(S) URLs are safe to place in href/src attributes.
 function safeUrl(value) {
   if (!value) return null;
@@ -151,6 +171,20 @@ class AppState {
     if (!userId) return 'Unassigned';
     const member = this.members.find((item) => item.user_id === userId);
     return member ? member.name : `User #${userId}`;
+  }
+
+  static get activeMembers() {
+    return this.members.filter((member) => member.status === 'active');
+  }
+
+  static canEditRecord(record) {
+    if (!record) return false;
+    if (this.can('crm.update')) return true;
+    if (this.role !== 'Member' || !this.user) return false;
+    return (
+      record.created_by_user_id === this.user.id ||
+      record.owner_id === this.user.id
+    );
   }
 
   static async refreshWorkspaceState() {

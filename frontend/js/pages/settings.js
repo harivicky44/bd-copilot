@@ -501,7 +501,8 @@ class SettingsPage {
     try {
       const res = await ApiService.importFile(type, fileInput.files[0]);
       const errors = res.errors && res.errors.length ? ` ${res.errors.length} row error(s) reported.` : '';
-      Toast.show(`Import complete. Imported: ${res.imported_count}, skipped duplicates: ${res.skipped_duplicates_count}.${errors}`, 'success');
+      const warnings = res.warnings && res.warnings.length ? ` ${res.warnings.length} possible duplicate warning(s).` : '';
+      Toast.show(`Import complete. Imported: ${res.imported_count}, skipped duplicates: ${res.skipped_duplicates_count}.${errors}${warnings}`, 'success');
       DrawerManager.close();
     } catch (e) {
       Toast.show(e.message, 'error');

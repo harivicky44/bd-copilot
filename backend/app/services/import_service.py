@@ -15,6 +15,11 @@ from backend.app.crm_constants import (
 )
 from backend.app.models.models import Company, Lead
 from backend.app.services.audit_service import record_crm_audit
+from backend.app.services.duplicate_service import (
+    find_company_duplicates,
+    find_lead_duplicates,
+    resolve_import_company,
+)
 from backend.app.services.provenance_service import SOURCE_IMPORTED, set_provenance
 
 
@@ -81,6 +86,7 @@ def import_companies_csv(
     imported = 0
     skipped_duplicates = 0
     errors = []
+    warnings = []
 
     if not reader.fieldnames or "company_name" not in reader.fieldnames:
         return {
@@ -88,6 +94,7 @@ def import_companies_csv(
             "imported_count": 0,
             "skipped_duplicates_count": 0,
             "errors": ["Missing required header: company_name."],
+            "warnings": [],
         }
 
     for row_idx, row in enumerate(reader, start=2):
@@ -127,7 +134,10 @@ def import_companies_csv(
         if "founded_year" in row and _cell(row, "founded_year") and founded_year is None:
             continue
 
-        query = db.query(Company).filter(Company.workspace_id == workspace_id)
+        query = db.query(Company).filter(
+            Company.workspace_id == workspace_id,
+            Company.deleted_at.is_(None),
+        )
         duplicate = None
         if code:
             duplicate = query.filter(Company.company_code == code).first()
@@ -136,9 +146,23 @@ def import_companies_csv(
         if duplicate is None and website:
             duplicate = query.filter(Company.website == website).first()
 
-        if duplicate is not None:
+        duplicate_check = find_company_duplicates(
+            db,
+            workspace_id,
+            company_name=name,
+            website=website,
+            company_code=code,
+            linkedin_url=linkedin,
+        )
+        if duplicate is not None or duplicate_check["exact_matches"]:
             skipped_duplicates += 1
             continue
+        if duplicate_check["possible_matches"]:
+            match = duplicate_check["possible_matches"][0]
+            warnings.append(
+                f"Row {row_idx}: possible duplicate of {match['name']!r} "
+                f"({match['reason']}). Imported for review."
+            )
 
         values = {
             "company_name": name,
@@ -194,6 +218,7 @@ def import_companies_csv(
         "imported_count": imported,
         "skipped_duplicates_count": skipped_duplicates,
         "errors": errors,
+        "warnings": warnings,
     }
 
 
@@ -208,6 +233,7 @@ def import_leads_csv(
     imported = 0
     skipped_duplicates = 0
     errors = []
+    warnings = []
 
     if (
         not reader.fieldnames
@@ -219,6 +245,7 @@ def import_leads_csv(
             "imported_count": 0,
             "skipped_duplicates_count": 0,
             "errors": ["Missing required headers: first_name and last_name."],
+            "warnings": [],
         }
 
     for row_idx, row in enumerate(reader, start=2):
@@ -253,45 +280,43 @@ def import_leads_csv(
             errors.append(f"Row {row_idx}: Unsupported lead priority.")
             continue
 
-        duplicate = None
-        if email:
-            duplicate = (
-                db.query(Lead)
-                .filter(Lead.workspace_id == workspace_id, Lead.email == email)
-                .first()
-            )
-        if duplicate is None and linkedin:
-            duplicate = (
-                db.query(Lead)
-                .filter(Lead.workspace_id == workspace_id, Lead.linkedin_url == linkedin)
-                .first()
-            )
-
-        if duplicate is not None:
-            skipped_duplicates += 1
-            continue
-
         company = None
         if company_name_or_code:
-            company = (
-                db.query(Company)
-                .filter(
-                    Company.workspace_id == workspace_id,
-                    (Company.company_name.ilike(f"%{company_name_or_code}%"))
-                    | (Company.company_code == company_name_or_code),
-                )
-                .first()
+            company, company_error = resolve_import_company(
+                db,
+                workspace_id,
+                company_name_or_code,
             )
+        else:
+            company_error = "Company reference is blank."
 
         if company is None:
             # Never attach an imported lead to an unrelated workspace company.
             errors.append(
                 f"Row {row_idx}: Company {company_name_or_code or '<blank>'!r} "
-                "was not found in the current workspace."
+                f"could not be resolved. {company_error or ''}".strip()
             )
             continue
 
         full_name = f"{first_name} {last_name}"
+        duplicate_check = find_lead_duplicates(
+            db,
+            workspace_id,
+            email=email,
+            linkedin_url=linkedin,
+            full_name=full_name,
+            company_id=company.id,
+        )
+        if duplicate_check["exact_matches"]:
+            skipped_duplicates += 1
+            continue
+        if duplicate_check["possible_matches"]:
+            match = duplicate_check["possible_matches"][0]
+            warnings.append(
+                f"Row {row_idx}: possible duplicate of {match['name']!r} "
+                f"({match['reason']}). Imported for review."
+            )
+
         values = {
             "first_name": first_name,
             "last_name": last_name,
@@ -340,11 +365,19 @@ def import_leads_csv(
         "imported_count": imported,
         "skipped_duplicates_count": skipped_duplicates,
         "errors": errors,
+        "warnings": warnings,
     }
 
 
 def export_companies_csv(db: Session, workspace_id: int) -> str:
-    companies = db.query(Company).filter(Company.workspace_id == workspace_id).all()
+    companies = (
+        db.query(Company)
+        .filter(
+            Company.workspace_id == workspace_id,
+            Company.deleted_at.is_(None),
+        )
+        .all()
+    )
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow(
@@ -382,7 +415,16 @@ def export_companies_csv(db: Session, workspace_id: int) -> str:
 
 
 def export_leads_csv(db: Session, workspace_id: int) -> str:
-    leads = db.query(Lead).filter(Lead.workspace_id == workspace_id).all()
+    leads = (
+        db.query(Lead)
+        .join(Company, Lead.company_id == Company.id)
+        .filter(
+            Lead.workspace_id == workspace_id,
+            Lead.deleted_at.is_(None),
+            Company.deleted_at.is_(None),
+        )
+        .all()
+    )
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow(
