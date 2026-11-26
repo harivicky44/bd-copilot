@@ -135,7 +135,7 @@ class RelationshipsPage {
                     <div class="master-item-name">${escapeHtml(l.full_name)}</div>
                     <div class="master-item-sub">${escapeHtml(l.company_name || 'No company')}</div>
                     <div style="margin-top: 2px;">
-                      <span class="badge badge-${this.normalizeStage(l.relationship_stage)}">${escapeHtml(l.relationship_stage)}</span>
+                      <span class="badge badge-${this.normalizeStage(l.relationship_stage || 'unknown')}">${escapeHtml(l.relationship_stage || 'Not recorded')}</span>
                     </div>
                   </div>
                   <div class="master-item-time">${escapeHtml(l.last_activity_at ? formatDate(l.last_activity_at) : formatDate(l.updated_at))}</div>
@@ -160,14 +160,14 @@ class RelationshipsPage {
                 <div class="lead-identity-info">
                   <div class="lead-name-row">
                     <span class="lead-title-name">${escapeHtml(lead.full_name)}</span>
-                    <span class="badge badge-high-priority">${escapeHtml(lead.priority)}</span>
+                    ${lead.priority ? `<span class="badge badge-high-priority">${escapeHtml(lead.priority)}</span>` : '<span class="badge badge-dnd">No priority recorded</span>'}
                   </div>
                   <div class="lead-role-company">
                     <span>${escapeHtml(lead.designation)}</span>
                     <span>•</span>
                     <a href="#accounts?id=${lead.company_id}" style="font-weight: 700;">${escapeHtml(lead.company_name || 'Account')}</a>
                     <span>•</span>
-                    <span>${escapeHtml(lead.location)}</span>
+                    <span>${escapeHtml(lead.location || 'Location not recorded')}</span>
                   </div>
 
                   <div class="lead-quick-channels">
@@ -290,7 +290,7 @@ class RelationshipsPage {
                       ${escapeHtml(t.status || 'Pending')}
                     </div>
                   </div>
-                  <span class="badge badge-high-priority">${escapeHtml(t.priority)}</span>
+                  <span class="badge badge-high-priority">${escapeHtml(t.priority || 'No priority')}</span>
                 </div>
               `).join('')}
             </div>
@@ -364,10 +364,10 @@ class RelationshipsPage {
                         <div class="top-opp-rank">$</div>
                         <div>
                           <div class="top-opp-title">${escapeHtml(o.title)}</div>
-                          <div class="top-opp-brief">${escapeHtml(o.opportunity_type)} • Est: ${escapeHtml(formatMoney(o.estimated_value))} • Stage: ${escapeHtml(o.stage)}</div>
+                          <div class="top-opp-brief">${escapeHtml(o.opportunity_type)} • Est: ${escapeHtml(formatMoney(o.estimated_value))} • Stage: ${escapeHtml(o.stage || 'Not recorded')}</div>
                         </div>
                       </div>
-                      <span class="badge badge-active">${escapeHtml(o.status)}</span>
+                      <span class="badge badge-active">${escapeHtml(o.status || 'Status not recorded')}</span>
                     </div>
                   `).join('')}
                 </div>`}
@@ -591,8 +591,6 @@ class RelationshipsPage {
         designation: desig,
         linkedin_url: linkedin || null,
         email: email || null,
-        relationship_stage: 'Prospects',
-        priority: 'High',
       });
       ModalManager.close();
       Toast.show(`Lead ${fn} ${ln} created.`, 'success');

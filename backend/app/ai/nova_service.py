@@ -1,7 +1,60 @@
-from typing import Dict, Any, Optional
+from typing import Any, Dict, Optional
+
 from sqlalchemy.orm import Session
-from backend.app.models.models import Lead, Company, Activity, Opportunity, Signal, Task
+
+from backend.app.models.models import Activity, Company, Lead, Opportunity, Signal, Task, User
+from backend.app.services.company_assessment import (
+    build_company_assessment,
+    get_configured_services,
+)
 from backend.app.services.report_calculator import calculate_monthly_report
+
+
+def _clean(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = str(value).strip()
+    return cleaned or None
+
+
+def _signature(user: Optional[User]) -> str:
+    """Build a signature from the authenticated user only.
+
+    Missing identity fields are omitted rather than replaced with sample data.
+    """
+    lines = ["Best,"]
+    if user is not None:
+        name = _clean(user.name)
+        designation = _clean(user.designation)
+        email = _clean(user.email)
+        if name:
+            lines.append(name)
+        if designation:
+            lines.append(designation)
+        if email:
+            lines.append(email)
+    return "\n".join(lines)
+
+
+def _meeting_participants(user: Optional[User], lead: Lead) -> str:
+    lead_text = f"{lead.full_name} ({lead.designation})"
+    if user is None:
+        return lead_text
+    name = _clean(user.name)
+    designation = _clean(user.designation)
+    if not name:
+        return lead_text
+    if designation:
+        return f"{name} ({designation}) & {lead_text}"
+    return f"{name} & {lead_text}"
+
+
+def _configured_services_text(db: Session, workspace_id: int) -> str:
+    services = get_configured_services(db, workspace_id)
+    if services:
+        return ", ".join(services[:-1] + [f"and {services[-1]}"]) if len(services) > 1 else services[0]
+    return "the services configured in this workspace"
+
 
 class NovaService:
     @staticmethod
@@ -11,7 +64,9 @@ class NovaService:
         company: Company,
         db: Session,
         workspace_id: int,
-        custom_situation: Optional[str] = None
+        custom_situation: Optional[str] = None,
+        user: Optional[User] = None,
+        workspace_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         # Gathers real context
         activities = (
@@ -27,15 +82,18 @@ class NovaService:
         )
         hiring = [s for s in signals if s.signal_type == "Hiring"]
         recent_activity_desc = activities[0].description if activities else "No recent communication recorded."
+        signature = _signature(user)
+        studio = _clean(workspace_name) or "our studio"
+        service_text = _configured_services_text(db, workspace_id)
 
         if action_type == "connection_note":
             title = f"LinkedIn Connection Note for {lead.full_name}"
             content = (
                 f"Hi {lead.first_name},\n\n"
-                f"Admiring the high-caliber creative output from {company.company_name}. "
-                f"We specialize in high-end VFX, 3D asset creation, and rapid AI commercial workflows for leading creative studios. "
+                f"Admiring the work from {company.company_name}. "
+                f"We provide {service_text} for creative studios. "
                 f"Would love to connect here on LinkedIn!\n\n"
-                f"Best,\nDemo Owner"
+                f"{signature}"
             )
             suggested_actions = ["Send via LinkedIn", "Copy to Clipboard", "Customize Tone"]
 
@@ -43,65 +101,49 @@ class NovaService:
             title = f"First LinkedIn Message for {lead.full_name}"
             content = (
                 f"Hi {lead.first_name},\n\n"
-                f"Thanks for connecting! I've been following {company.company_name}'s recent commercial campaigns with great interest.\n\n"
-                f"We partner with studios as an external overflow capacity unit—handling paint & roto, complex compositing, and photorealistic 3D assets with fast UK-timezone turnaround.\n\n"
-                f"Would you be open to a brief 10-minute intro call this week or next to explore if we can support upcoming deliveries?\n\n"
-                f"Best,\nDemo Owner"
+                f"Thanks for connecting! I've been following {company.company_name}'s recent work with interest.\n\n"
+                f"We partner with studios as an external capacity unit, covering {service_text}.\n\n"
+                f"Would you be open to a brief 10-minute intro call this week or next to explore whether we can support upcoming deliveries?\n\n"
+                f"{signature}"
             )
             suggested_actions = ["Send InMail", "Schedule Send", "Attach Capability Deck"]
 
         elif action_type == "follow_up":
             title = f"Follow-up Message for {lead.full_name}"
-            if "September" in (lead.ai_relationship_summary or "") or "September" in recent_activity_desc:
-                content = (
-                    f"Hi {lead.first_name},\n\n"
-                    f"Hope your August commercial deliveries are going smoothly! Following up as mentioned for September.\n\n"
-                    f"We currently have dedicated senior Nuke compositing and 3D asset capacity reserved for commercial overflow. "
-                    f"We'd love to take on a quick 1-shot test or exploratory sequence to showcase our quality and turnaround.\n\n"
-                    f"Do you have 10 minutes for a quick catch-up later this week?\n\n"
-                    f"Best regards,\nDemo"
-                )
-            else:
-                content = (
-                    f"Hi {lead.first_name},\n\n"
-                    f"Following up on our previous note regarding {company.company_name}'s upcoming project requirements. "
-                    f"We recently completed a commercial sequence with tight turnaround and wanted to share our latest breakdown reel.\n\n"
-                    f"Let me know if you'd be open to reviewing a quick test project when your schedule allows.\n\n"
-                    f"Best,\nDemo"
-                )
+            content = (
+                f"Hi {lead.first_name},\n\n"
+                f"Following up on our previous note regarding {company.company_name}'s upcoming project requirements. "
+                f"We can share recent work in {service_text} and would be glad to discuss a small test project when your schedule allows.\n\n"
+                f"Do you have 10 minutes for a quick catch-up later this week?\n\n"
+                f"{signature}"
+            )
             suggested_actions = ["Copy Message", "Log Follow-up Activity", "Set Task Reminder"]
 
         elif action_type == "email_draft":
             title = f"Email Pitch Draft to {lead.full_name}"
             content = (
-                f"Subject: VFX & Commercial Overflow Capacity for {company.company_name}\n\n"
+                f"Subject: {service_text} capacity for {company.company_name}\n\n"
                 f"Dear {lead.first_name},\n\n"
                 f"I hope this finds you well.\n\n"
-                f"Given {company.company_name}'s stellar track record in high-end commercial production, I wanted to introduce Demo Studio as a dedicated visual effects & creative technology partner.\n\n"
-                f"Our specialized services include:\n"
-                f"• Commercial VFX (High-end Compositing, Clean-up, Roto/Paint)\n"
-                f"• Photorealistic 3D Asset Creation (Hard Surface, Environment & LookDev)\n"
-                f"• AI Production & Style Exploration (AI Commercials & Rapid Animatic Concepting)\n\n"
-                f"We operate on a secure, ISO-aligned pipeline designed to seamlessly integrate into your existing studio workflow.\n\n"
-                f"Could we schedule a brief 15-minute introductory call next Tuesday or Thursday?\n\n"
-                f"Warm regards,\n\n"
-                f"Demo Owner\n"
-                f"BD Director | StressFree BD Copilot\n"
-                f"demo.owner@example.test"
+                f"Given {company.company_name}'s work in the industry, I wanted to introduce {studio} as a potential partner.\n\n"
+                f"Services configured for this workspace:\n"
+                f"{service_text}\n\n"
+                f"Could we schedule a brief 15-minute introductory call next week?\n\n"
+                f"{signature}"
             )
             suggested_actions = ["Open in Mail Client", "Save as Template", "Copy Email"]
 
         elif action_type == "meeting_agenda":
             title = f"Meeting Agenda for {lead.full_name} ({company.company_name})"
             content = (
-                f"**Meeting Objective:** Introductory Discovery & Vendor Onboarding Discussion\n\n"
-                f"**Participants:** Demo Owner (BD Director) & {lead.full_name} ({lead.designation}, {company.company_name})\n\n"
+                f"**Meeting Objective:** Introductory discovery and vendor onboarding discussion\n\n"
+                f"**Participants:** {_meeting_participants(user, lead)}\n\n"
                 f"**Agenda Topics:**\n"
-                f"1. **Studio Introductions (3 mins):** Brief background on Demo Studio's commercial VFX & AI capabilities.\n"
-                f"2. **{company.company_name}'s Upcoming Pipeline (5 mins):** Current delivery bottlenecks, upcoming Q3/Q4 commercial & episodic slate.\n"
-                f"3. **Vendor Model & Security (3 mins):** Discussion on remote overflow integration, timezone advantage, and TPN/ISO compliance.\n"
-                f"4. **Pilot/Test Project Scope (3 mins):** Agreeing on an exploratory 1-shot test project or rate card agreement.\n"
-                f"5. **Next Steps (1 min):** NDA sign-off and production schedule alignment."
+                f"1. **Introductions:** Background on {studio} and the workspace service portfolio.\n"
+                f"2. **{company.company_name}'s Upcoming Pipeline:** Current delivery bottlenecks and upcoming slate.\n"
+                f"3. **Vendor Model & Security:** Discussion on remote overflow integration, timezone coverage, and compliance requirements.\n"
+                f"4. **Pilot/Test Project Scope:** Agreeing on an exploratory test project or rate card discussion.\n"
+                f"5. **Next Steps:** Confirm owners and follow-up dates."
             )
             suggested_actions = ["Add to Calendar", "Email Agenda to Lead", "Export PDF"]
 
@@ -111,22 +153,24 @@ class NovaService:
                 f"**Proposal Executive Summary:**\n\n"
                 f"Prepared for: {lead.full_name}, {lead.designation}\n"
                 f"Company: {company.company_name}\n\n"
-                f"We are pleased to submit our comprehensive scope and estimate for the upcoming commercial campaign. "
-                f"Our estimate reflects dedicated senior compositor allocation, supervisor reviews, and guaranteed 48-hour turnarounds on initial slap comps.\n\n"
-                f"Key Milestone: 100% QA check before delivery with zero charge on minor conform revisions."
+                f"Scope, estimate, schedule, and revision terms have not been generated from CRM data. "
+                f"Complete these from the approved commercial terms before sending.\n\n"
+                f"Services under discussion: {service_text}."
             )
             suggested_actions = ["Attach to Proposal", "Send to Lead", "Revise Terms"]
 
         else:
-            # Situation input
             situation_text = custom_situation or "General lead review"
             title = f"Nova Strategy Recommendation for {lead.full_name}"
             content = (
                 f"**Analysis of Current Situation:** '{situation_text}'\n\n"
-                f"**Recommended Strategy for {lead.full_name}:**\n"
-                f"1. **Acknowledge Context:** Mention their recent response or role at {company.company_name}.\n"
-                f"2. **Offer Low Friction Entry:** Propose an exploratory test shot rather than a massive long-term contract.\n"
-                f"3. **Leverage Studio Signals:** Reference {company.company_name}'s current expansion and offer immediate bandwidth relief."
+                f"**Recorded context:**\n"
+                f"- Contact: {lead.full_name}, {lead.designation} at {company.company_name}\n"
+                f"- Relationship stage: {lead.relationship_stage or 'Not recorded'}\n"
+                f"- Most recent activity: {recent_activity_desc}\n"
+                f"- Recorded hiring signals: {len(hiring)}\n\n"
+                f"**Suggested next step:** Confirm the contact's current priorities and propose a small, "
+                f"clearly scoped test rather than assuming budget or project details."
             )
             suggested_actions = ["Generate Follow-up Message", "Schedule Task Reminder", "View Lead Timeline"]
 
@@ -140,8 +184,10 @@ class NovaService:
                 "lead_id": lead.id,
                 "lead_name": lead.full_name,
                 "company_name": company.company_name,
-                "relationship_stage": lead.relationship_stage
-            }
+                "relationship_stage": lead.relationship_stage,
+                "template_based": True,
+                "provider": "template",
+            },
         }
 
     @staticmethod
@@ -150,6 +196,8 @@ class NovaService:
         company: Company,
         db: Session,
         workspace_id: int,
+        user: Optional[User] = None,
+        workspace_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         decision_makers = (
             db.query(Lead)
@@ -172,64 +220,124 @@ class NovaService:
 
         if action_type == "company_intel":
             title = f"Nova Intelligence Dossier: {company.company_name}"
+            location = company.headquarters or ", ".join(
+                part for part in (company.city, company.country) if part
+            ) or "Not recorded"
             content = (
-                f"**Company:** {company.company_name} ({company.company_code or 'N/A'})\n"
-                f"**Headquarters:** {company.headquarters or company.city + ', ' + company.country}\n"
-                f"**Industry:** {company.industry}\n"
-                f"**Estimated Size:** {company.company_size} | Revenue: {company.estimated_revenue}\n"
-                f"**Account Health Score:** {company.account_health_score}/100\n\n"
-                f"**Executive Summary:**\n"
-                f"{company.ai_summary or company.company_description}\n\n"
-                f"**Outsourcing Profile:**\n"
-                f"Prefers {company.outsourcing_model} with dedicated external roster. "
-                f"High potential for Traditional VFX overflow (Paint & Roto, Multi-pass Comp) and AI Commercial exploratory pilots."
+                f"**Company:** {company.company_name} ({company.company_code or 'No code'})\n"
+                f"**Headquarters:** {location}\n"
+                f"**Industry:** {company.industry or 'Not recorded'}\n"
+                f"**Company size:** {company.company_size or 'Not recorded'} | "
+                f"**Estimated revenue:** {company.estimated_revenue or 'Not recorded'}\n"
+                f"**Account health score:** "
+                f"{f'{company.account_health_score}/100' if company.account_health_score is not None else 'Not assessed'}\n\n"
+                f"**Recorded summary:**\n"
+                f"{company.ai_summary or company.company_description or 'No company summary has been recorded.'}\n\n"
+                f"**Outsourcing profile:**\n"
+                f"{f'Recorded model: {company.outsourcing_model}.' if company.outsourcing_model else 'No outsourcing model has been recorded.'}\n"
+                f"CRM records linked to this account: {len(decision_makers)} decision maker(s), "
+                f"{len(opps)} opportunity(ies), {len(signals)} signal(s)."
             )
             suggested_actions = ["View Fit Matrix", "Contact Primary Decision Maker", "Create Opportunity"]
 
         elif action_type == "best_services":
+            assessment = build_company_assessment(db, workspace_id, company)
             title = f"Top Services to Pitch to {company.company_name}"
-            content = (
-                f"Based on {company.company_name}'s project history and current market signals:\n\n"
-                f"1. **Commercial VFX & Compositing (95% Fit):** Direct match for high-volume commercial turnaround.\n"
-                f"2. **3D Asset Creation (88% Fit):** High demand for photorealistic product models and stylized assets.\n"
-                f"3. **AI Commercial Production (84% Fit):** Studio is actively exploring hybrid generative tools for early animatics and style frames.\n"
-                f"4. **2D/3D Animation (72% Fit):** Secondary opportunity for broadcast animated shorts."
-            )
-            suggested_actions = ["Pitch Commercial VFX", "Pitch AI Workflow", "Share Rate Card"]
-
+            if assessment["assessment_status"] == "insufficient_data" or not assessment["fit_matrix"]:
+                content = (
+                    f"**Insufficient CRM data for a service assessment.**\n\n"
+                    f"{assessment['assessment_note']}\n\n"
+                    f"Add a workspace service portfolio and record service-specific opportunities "
+                    f"before treating any service as a strong fit."
+                )
+                suggested_actions = ["Configure Service Portfolio", "Create Opportunity"]
+            else:
+                lines = [
+                    "This is a rule-based summary from the workspace service portfolio and "
+                    "recorded opportunities, not an externally verified fit score.",
+                    "",
+                ]
+                for row in assessment["fit_matrix"]:
+                    lines.append(
+                        f"- **{row['service']}:** {row['opportunity_count']} recorded "
+                        f"opportunity(ies), {row['open_opportunity_count']} active, "
+                        f"pipeline value {row['pipeline_value']:.2f}."
+                    )
+                if assessment.get("assessment_note"):
+                    lines.extend(["", assessment["assessment_note"]])
+                content = "\n".join(lines)
+                suggested_actions = ["View Fit Matrix", "Create Opportunity"]
         elif action_type == "who_to_contact":
-            dm_names = ", ".join([f"{dm.full_name} ({dm.designation})" for dm in decision_makers[:3]])
             title = f"Decision Maker Hierarchy for {company.company_name}"
-            content = (
-                f"**Primary Decision Makers Identified ({len(decision_makers)} total):**\n\n"
-                + "\n".join([f"• **{dm.full_name}** - {dm.designation} ({dm.department}) | Stage: {dm.relationship_stage}" for dm in decision_makers])
-                + f"\n\n**Recommended Outreach Order:**\n"
-                f"1. Start with **Executive Producer / Head of Production** for vendor roster approvals.\n"
-                f"2. Engage **VFX Supervisor** with technical breakdown reels and quality proof."
-            )
-            suggested_actions = ["Open Lead Workspace", "Draft Outreach", "Log Call"]
-
+            if decision_makers:
+                lines = [
+                    f"**Recorded decision makers ({len(decision_makers)} total):**",
+                    "",
+                ]
+                for dm in decision_makers:
+                    lines.append(
+                        f"• **{dm.full_name}** - {dm.designation} "
+                        f"({dm.department or 'department not recorded'}) | "
+                        f"Stage: {dm.relationship_stage or 'not recorded'}"
+                    )
+                lines.extend(
+                    [
+                        "",
+                        "**Suggested next step:** Review the recorded roles and select the contact "
+                        "most relevant to the current opportunity; do not assume decision-making "
+                        "authority from job title alone.",
+                    ]
+                )
+                content = "\n".join(lines)
+                suggested_actions = ["Open Lead Workspace", "Draft Outreach", "Log Call"]
+            else:
+                content = (
+                    f"No decision makers are recorded for {company.company_name}. "
+                    "Add a contact before planning outreach."
+                )
+                suggested_actions = ["Add Decision Maker"]
         elif action_type == "hiring_signals":
             hiring = [s for s in signals if s.signal_type == "Hiring"]
             title = f"Hiring & Capacity Signals: {company.company_name}"
             if hiring:
-                content = (
-                    f"**Detected Active Openings ({len(hiring)}):**\n\n"
-                    + "\n".join([f"• **{h.title}** ({h.openings_count} opening(s)) - Relevance Score: {h.relevance_score}%\n  _{h.description}_" for h in hiring])
-                    + "\n\n**BD Strategic Implication:**\n"
-                    "Active recruitment in production and compositing signals immediate pipeline capacity pressure. Pitch external vendor support to avoid project delays."
+                lines = [f"**Recorded hiring signals ({len(hiring)}):**", ""]
+                for signal in hiring:
+                    relevance = (
+                        f" - Relevance: {signal.relevance_score}%"
+                        if signal.relevance_score is not None
+                        else ""
+                    )
+                    openings = (
+                        f" ({signal.openings_count} opening(s))"
+                        if signal.openings_count is not None
+                        else ""
+                    )
+                    lines.append(
+                        f"• **{signal.title}**{openings}{relevance}\n  _{signal.description}_"
+                    )
+                lines.extend(
+                    [
+                        "",
+                        "These are user-recorded signals, not live LinkedIn data. "
+                        "Validate relevance before using them in outreach.",
+                    ]
                 )
+                content = "\n".join(lines)
             else:
-                content = f"No active recruitment signals recorded in the last 30 days for {company.company_name}."
+                content = f"No hiring signals are recorded for {company.company_name}."
             suggested_actions = ["Generate Positioning Pitch", "Set Alert", "View All Signals"]
 
         else:
-            title = f"Outreach Strategy for {company.company_name}"
+            title = f"Recorded Account Context for {company.company_name}"
             content = (
-                f"**Strategic Battlecard for {company.company_name}:**\n\n"
-                f"• **Key Pain Point:** Tight commercial delivery deadlines requiring reliable burst capacity.\n"
-                f"• **Unique Selling Proposition:** ISO-compliant remote prep team + overnight delivery speed.\n"
-                f"• **Recommended Action:** Reach out to Head of Production with a 1-shot free test proposal."
+                f"**Account context from CRM records:**\n\n"
+                f"- Decision makers: {len(decision_makers)}\n"
+                f"- Opportunities: {len(opps)}\n"
+                f"- Signals: {len(signals)}\n"
+                f"- Industry: {company.industry or 'Not recorded'}\n"
+                f"- Relationship status: {company.relationship_status or 'Not recorded'}\n\n"
+                f"Insufficient recorded evidence for a specialised strategy. "
+                f"Add account research and opportunity context before drafting a pitch."
             )
             suggested_actions = ["Draft Message", "Add Task", "View Opportunities"]
 
@@ -239,7 +347,13 @@ class NovaService:
             "response_title": title,
             "content": content,
             "suggested_actions": suggested_actions,
-            "metadata": {"company_id": company.id, "company_name": company.company_name}
+            "metadata": {
+                "company_id": company.id,
+                "company_name": company.company_name,
+                "template_based": True,
+                "provider": "template",
+                "workspace_name": workspace_name,
+            },
         }
 
     @staticmethod
@@ -250,6 +364,8 @@ class NovaService:
         custom_message: Optional[str],
         db: Session,
         workspace_id: int,
+        user: Optional[User] = None,
+        workspace_name: Optional[str] = None,
     ) -> Dict[str, Any]:
         if context_page == "relationships" and entity_id:
             lead = (
@@ -274,6 +390,8 @@ class NovaService:
                         db=db,
                         workspace_id=workspace_id,
                         custom_situation=custom_message,
+                        user=user,
+                        workspace_name=workspace_name,
                     )
 
         if context_page == "accounts" and entity_id:
@@ -291,6 +409,8 @@ class NovaService:
                     company=company,
                     db=db,
                     workspace_id=workspace_id,
+                    user=user,
+                    workspace_name=workspace_name,
                 )
 
         # General / Mission Control / Reports context
@@ -301,7 +421,7 @@ class NovaService:
             content_lines = [
                 "**Workspace Performance Synthesis:**",
                 "",
-                f"• Revenue: ${overview['revenue_current']:,.0f} of ${overview['revenue_target']:,.0f} "
+                f"• Revenue goal progress: ${overview['revenue_current']:,.0f} of ${overview['revenue_target']:,.0f} "
                 f"({overview['revenue_percentage']}%).",
                 f"• Pipeline leads: {report['pipeline_funnel'][0]['count']}.",
                 f"• Overdue follow-ups: {report['outreach_summary']['overdue_follow_ups']}.",
@@ -320,7 +440,11 @@ class NovaService:
                 "response_title": "Nova Workspace Performance Brief",
                 "content": "\n".join(content_lines),
                 "suggested_actions": ["View Full Funnel", "Export CSV Report", "Open Relationships"],
-                "metadata": {"workspace_id": workspace_id},
+                "metadata": {
+                    "workspace_id": workspace_id,
+                    "template_based": True,
+                    "provider": "template",
+                },
             }
 
         # Default Mission Control Copilot
@@ -375,5 +499,9 @@ class NovaService:
                 "• Keep relationship notes current."
             ),
             "suggested_actions": ["Start Working", "View Overdue Follow-ups", "Open Relationships"],
-            "metadata": {"workspace_id": workspace_id},
+            "metadata": {
+                "workspace_id": workspace_id,
+                "template_based": True,
+                "provider": "template",
+            },
         }

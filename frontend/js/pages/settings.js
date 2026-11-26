@@ -334,25 +334,31 @@ class SettingsPage {
 
   static openStagesDrawer() {
     const configured = (this.currentSettings && this.currentSettings.pipeline_stages) || [];
-    const defaults = ['Connected', 'In Conversation', 'Follow-up', 'Prospects', 'Future Prospects', 'Connection Pending', 'DND', 'No Benefit'];
+    const systemVocabulary = ['Connected', 'In Conversation', 'Follow-up', 'Prospects', 'Future Prospects', 'Connection Pending', 'DND', 'No Benefit'];
     const stages = configured.length
       ? configured.map((stage) => (typeof stage === 'string' ? stage : stage.label || stage.name || stage.key || '')).filter(Boolean)
-      : defaults;
+      : [];
 
     DrawerManager.open({
       title: 'CRM Pipeline Stages',
       contentHtml: `
-        <div style="display: flex; flex-direction: column; gap: 8px;">
-          ${stages.map((stage, index) => `
-            <div class="action-item-row" style="background: #FFFFFF;">
-              <span>${index + 1}. ${escapeHtml(stage)}</span>
-              <span class="badge badge-${escapeHtml(String(stage).toLowerCase().replace(/[\s-]+/g, '_'))}">${escapeHtml(stage)}</span>
+        ${stages.length
+          ? `<div style="display: flex; flex-direction: column; gap: 8px;">
+              ${stages.map((stage, index) => `
+                <div class="action-item-row" style="background: #FFFFFF;">
+                  <span>${index + 1}. ${escapeHtml(stage)}</span>
+                  <span class="badge badge-${escapeHtml(String(stage).toLowerCase().replace(/[\s-]+/g, '_'))}">${escapeHtml(stage)}</span>
+                </div>
+              `).join('')}
             </div>
-          `).join('')}
-        </div>
-        <p class="team-muted-paragraph" style="margin-top: 14px;">
-          ${configured.length ? 'Stages are loaded from workspace settings.' : 'These are the default system stages. Custom stage editing is not implemented in this slice.'}
-        </p>
+            <p class="team-muted-paragraph" style="margin-top: 14px;">Stages are loaded from saved workspace settings.</p>`
+          : `<div class="team-empty-state" style="padding: 18px 8px;">
+              <h3>No saved pipeline configuration</h3>
+              <p>This workspace has not stored a pipeline-stage configuration. The allowed CRM stage vocabulary is listed below; it is not presented as a saved custom pipeline.</p>
+            </div>
+            <div class="market-tags-grid" style="margin-top: 12px;">
+              ${systemVocabulary.map((stage) => `<div class="market-tag-item">${escapeHtml(stage)}</div>`).join('')}
+            </div>`}
       `,
     });
   }

@@ -1,6 +1,6 @@
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
@@ -22,6 +22,17 @@ from backend.app.schemas.schemas import (
     OpportunityOut,
     TaskOut,
 )
+from backend.app.services.audit_service import (
+    audit_changes,
+    record_crm_audit,
+    schema_value_snapshot,
+)
+from backend.app.services.provenance_service import (
+    SOURCE_USER_ENTERED,
+    get_provenance,
+    get_provenance_many,
+    set_provenance,
+)
 from backend.app.services.workspace_scope import (
     ensure_no_foreign_lead_children,
     get_company_or_404,
@@ -29,8 +40,21 @@ from backend.app.services.workspace_scope import (
     scoped_query,
     validate_assignee,
 )
+from backend.app.time_utils import normalize_datetime_fields
 
 router = APIRouter(prefix="/leads", tags=["Leads & Relationships"])
+
+AUDIT_LEAD_FIELDS = (
+    "first_name",
+    "last_name",
+    "designation",
+    "department",
+    "relationship_stage",
+    "priority",
+    "company_id",
+    "owner_id",
+    "next_follow_up_at",
+)
 
 
 @router.get("", response_model=List[LeadOut])
@@ -82,6 +106,12 @@ def get_leads(
         )
 
     leads = query.order_by(Lead.updated_at.desc()).all()
+    provenance = get_provenance_many(
+        db,
+        workspace_id=ctx.workspace.id,
+        entity_type="lead",
+        entity_ids=[lead.id for lead in leads],
+    )
     results = []
     for lead in leads:
         lead_out = LeadOut.model_validate(lead)
@@ -92,6 +122,7 @@ def get_leads(
         )
         lead_out.company_name = same_workspace_company.company_name if same_workspace_company else None
         lead_out.company_code = same_workspace_company.company_code if same_workspace_company else None
+        lead_out.provenance = provenance.get(lead.id, {})
         lead_out.activities_count = (
             db.query(Activity)
             .filter(Activity.workspace_id == ctx.workspace.id, Activity.lead_id == lead.id)
@@ -147,11 +178,18 @@ def get_lead_detail(
     lead_out = LeadDetailOut.model_validate(lead)
     lead_out.company_name = company.company_name if company else None
     lead_out.company_code = company.company_code if company else None
+    lead_out.provenance = get_provenance(
+        db,
+        workspace_id=ctx.workspace.id,
+        entity_type="lead",
+        entity_id=lead.id,
+    )
     lead_out.activities_count = len(activities)
     lead_out.tasks_count = len(tasks)
     lead_out.opportunities_count = len(opps)
 
     if company:
+        location = ", ".join(part for part in (company.city, company.country) if part)
         lead_out.company_details = {
             "id": company.id,
             "company_name": company.company_name,
@@ -159,7 +197,7 @@ def get_lead_detail(
             "website": company.website,
             "linkedin_url": company.linkedin_url,
             "industry": company.industry,
-            "location": f"{company.city}, {company.country}",
+            "location": location or None,
             "health_score": company.account_health_score,
             "ai_summary": company.ai_summary,
         }
@@ -194,11 +232,12 @@ def get_lead_detail(
 @router.post("", response_model=LeadOut)
 def create_lead(
     lead_in: LeadCreate,
+    request: Request,
     ctx: RequestContext = Depends(require_permission(CRM_CREATE)),
     db: Session = Depends(get_db),
 ):
     company = get_company_or_404(db, ctx, lead_in.company_id)
-    data = lead_in.model_dump()
+    data = normalize_datetime_fields(lead_in.model_dump(), ("next_follow_up_at",))
     requested_owner_id = data.pop("owner_id", None)
     data.pop("company_id", None)
     data.pop("full_name", None)
@@ -213,12 +252,44 @@ def create_lead(
         created_by_user_id=ctx.user.id,
     )
     db.add(new_lead)
+    db.flush()
+    supplied_fields = [field for field, value in data.items() if value is not None]
+    set_provenance(
+        db,
+        workspace_id=ctx.workspace.id,
+        entity_type="lead",
+        entity_id=new_lead.id,
+        fields=["", *supplied_fields, "owner_id"],
+        source=SOURCE_USER_ENTERED,
+        source_detail="Entered through the CRM lead form/API.",
+    )
+    record_crm_audit(
+        db,
+        request=request,
+        workspace_id=ctx.workspace.id,
+        actor_user_id=ctx.user.id,
+        action="lead.created",
+        entity_type="lead",
+        entity_id=new_lead.id,
+        changes={
+            "full_name": {"to": new_lead.full_name},
+            "owner_id": {"to": owner_id},
+            "company_id": {"to": company.id},
+            "relationship_stage": {"to": new_lead.relationship_stage},
+        },
+    )
     db.commit()
     db.refresh(new_lead)
 
     out = LeadOut.model_validate(new_lead)
     out.company_name = company.company_name
     out.company_code = company.company_code
+    out.provenance = get_provenance(
+        db,
+        workspace_id=ctx.workspace.id,
+        entity_type="lead",
+        entity_id=new_lead.id,
+    )
     return out
 
 
@@ -226,13 +297,19 @@ def create_lead(
 def update_lead(
     lead_id: int,
     update_data: LeadUpdate,
+    request: Request,
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
     lead = get_lead_or_404(db, ctx, lead_id)
     ensure_can_update_record(ctx, lead)
 
-    data = update_data.model_dump(exclude_unset=True)
+    data = normalize_datetime_fields(
+        update_data.model_dump(exclude_unset=True),
+        ("next_follow_up_at",),
+    )
+    if "owner_id" in data:
+        data["owner_id"] = validate_assignee(db, ctx, data["owner_id"])
     if "company_id" in data:
         if data["company_id"] is None:
             raise HTTPException(
@@ -241,6 +318,9 @@ def update_lead(
             )
         get_company_or_404(db, ctx, data["company_id"])
 
+    owner_before = lead.owner_id
+    stage_before = lead.relationship_stage
+    before = schema_value_snapshot(lead, sorted(data))
     if "first_name" in data or "last_name" in data:
         first_name = data.get("first_name", lead.first_name)
         last_name = data.get("last_name", lead.last_name)
@@ -248,6 +328,60 @@ def update_lead(
 
     for key, value in data.items():
         setattr(lead, key, value)
+    after = schema_value_snapshot(lead, sorted(data))
+    changes = audit_changes(before, after)
+
+    if changes:
+        set_provenance(
+            db,
+            workspace_id=ctx.workspace.id,
+            entity_type="lead",
+            entity_id=lead.id,
+            fields=["", *changes.keys()],
+            source=SOURCE_USER_ENTERED,
+            source_detail="Updated through the CRM lead form/API.",
+        )
+        record_crm_audit(
+            db,
+            request=request,
+            workspace_id=ctx.workspace.id,
+            actor_user_id=ctx.user.id,
+            action="lead.updated",
+            entity_type="lead",
+            entity_id=lead.id,
+            changes={
+                field: change
+                for field, change in changes.items()
+                if field in AUDIT_LEAD_FIELDS
+            },
+        )
+        if lead.owner_id != owner_before:
+            record_crm_audit(
+                db,
+                request=request,
+                workspace_id=ctx.workspace.id,
+                actor_user_id=ctx.user.id,
+                action="lead.reassigned",
+                entity_type="lead",
+                entity_id=lead.id,
+                changes={"owner_id": {"from": owner_before, "to": lead.owner_id}},
+            )
+        if lead.relationship_stage != stage_before:
+            record_crm_audit(
+                db,
+                request=request,
+                workspace_id=ctx.workspace.id,
+                actor_user_id=ctx.user.id,
+                action="lead.stage_changed",
+                entity_type="lead",
+                entity_id=lead.id,
+                changes={
+                    "relationship_stage": {
+                        "from": stage_before,
+                        "to": lead.relationship_stage,
+                    }
+                },
+            )
 
     db.commit()
     db.refresh(lead)
@@ -260,18 +394,35 @@ def update_lead(
     )
     out.company_name = same_workspace_company.company_name if same_workspace_company else None
     out.company_code = same_workspace_company.company_code if same_workspace_company else None
+    out.provenance = get_provenance(
+        db,
+        workspace_id=ctx.workspace.id,
+        entity_type="lead",
+        entity_id=lead.id,
+    )
     return out
 
 
 @router.delete("/{lead_id}")
 def delete_lead(
     lead_id: int,
+    request: Request,
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
     lead = get_lead_or_404(db, ctx, lead_id)
     ensure_can_delete_record(ctx)
     ensure_no_foreign_lead_children(db, ctx, lead_id)
+    record_crm_audit(
+        db,
+        request=request,
+        workspace_id=ctx.workspace.id,
+        actor_user_id=ctx.user.id,
+        action="lead.deleted",
+        entity_type="lead",
+        entity_id=lead.id,
+        changes={"full_name": {"from": lead.full_name, "to": None}},
+    )
     db.delete(lead)
     db.commit()
     return {"status": "success", "message": f"Lead {lead_id} deleted successfully"}

@@ -1,6 +1,6 @@
 from typing import List, Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
@@ -22,13 +22,48 @@ from backend.app.schemas.schemas import (
     LeadOut,
     OpportunityOut,
 )
+from backend.app.services.audit_service import (
+    audit_changes,
+    record_crm_audit,
+    schema_value_snapshot,
+)
+from backend.app.services.company_assessment import build_company_assessment
+from backend.app.services.provenance_service import (
+    SOURCE_USER_ENTERED,
+    get_provenance,
+    get_provenance_many,
+    set_provenance,
+)
 from backend.app.services.workspace_scope import (
     ensure_no_foreign_company_children,
     get_company_or_404,
     scoped_query,
+    validate_assignee,
 )
+from backend.app.time_utils import utc_iso
 
 router = APIRouter(prefix="/companies", tags=["Companies & Accounts"])
+
+AUDIT_COMPANY_FIELDS = (
+    "company_name",
+    "company_code",
+    "website",
+    "linkedin_url",
+    "country",
+    "city",
+    "industry",
+    "company_size",
+    "estimated_revenue",
+    "ownership",
+    "target_tier",
+    "priority",
+    "relationship_status",
+    "account_health_score",
+    "founded_year",
+    "outsourcing_model",
+    "preferred_regions",
+    "owner_id",
+)
 
 
 @router.get("", response_model=List[CompanyOut])
@@ -64,6 +99,12 @@ def get_companies(
         )
 
     companies = query.order_by(Company.account_health_score.desc()).all()
+    provenance = get_provenance_many(
+        db,
+        workspace_id=ctx.workspace.id,
+        entity_type="company",
+        entity_ids=[company.id for company in companies],
+    )
     results = []
     for c in companies:
         c_out = CompanyOut.model_validate(c)
@@ -86,6 +127,8 @@ def get_companies(
             .filter(Signal.workspace_id == ctx.workspace.id, Signal.company_id == c.id)
             .count()
         )
+        c_out.provenance = provenance.get(c.id, {})
+        c_out.account_health_score_source = c_out.provenance.get("account_health_score")
         results.append(c_out)
     return results
 
@@ -142,6 +185,12 @@ def get_company_detail(
         act_outs.append(act_out)
 
     signal_dicts = []
+    signal_provenance = get_provenance_many(
+        db,
+        workspace_id=ctx.workspace.id,
+        entity_type="signal",
+        entity_ids=[signal.id for signal in signals],
+    )
     for signal in signals:
         signal_dicts.append(
             {
@@ -151,82 +200,180 @@ def get_company_detail(
                 "description": signal.description,
                 "source_url": signal.source_url,
                 "relevance_score": signal.relevance_score,
-                "signal_date": signal.signal_date.isoformat() if signal.signal_date else None,
+                "signal_date": utc_iso(signal.signal_date),
+                "provenance": signal_provenance.get(signal.id, {}),
             }
         )
 
-    # These are workspace-independent scorecards, not records from another tenant.
-    fit_matrix = [
-        {"service": "Traditional VFX (Roto/Paint/Comp)", "score": 95, "confidence": "High", "stars": 5, "reason": "Consistent commercial clean-up and high-volume compositing demand with tight turnaround."},
-        {"service": "3D Asset Creation", "score": 88, "confidence": "High", "stars": 4.5, "reason": "Requires high-fidelity photorealistic product modeling and environment asset generation."},
-        {"service": "AI Commercial Production", "score": 84, "confidence": "High", "stars": 4, "reason": "Actively developing AI concepting pipelines for pitch animatics and style frames."},
-        {"service": "2D / 3D Animation", "score": 72, "confidence": "Medium", "stars": 3.5, "reason": "Periodic demand for broadcast animated commercials and motion design."},
-        {"service": "VR / XR Production", "score": 55, "confidence": "Medium", "stars": 3, "reason": "Occasional virtual production asset requests; currently secondary focus."},
-    ]
-    top_opportunity_areas = [
-        {"rank": 1, "title": "Commercial VFX", "fit_score": 95, "brief": "High outsourcing potential for premium commercial projects.", "approach": "Position Demo Studio as seamless overnight overflow partner."},
-        {"rank": 2, "title": "3D Asset Creation", "fit_score": 88, "brief": "Product SKU environments & digital assets.", "approach": "Share interactive turntable demo and Houdini asset breakdown."},
-        {"rank": 3, "title": "AI Production", "fit_score": 84, "brief": "AI-assisted commercials & concept development.", "approach": "Offer 2-day exploratory moodboard pilot to prove fidelity."},
-    ]
+    assessment = build_company_assessment(db, ctx.workspace.id, company)
+    company_provenance = get_provenance(
+        db,
+        workspace_id=ctx.workspace.id,
+        entity_type="company",
+        entity_id=company.id,
+    )
 
     c_detail = CompanyDetailOut.model_validate(company)
     c_detail.decision_makers = lead_outs
     c_detail.opportunities = opp_outs
     c_detail.activities = act_outs
     c_detail.recent_signals = signal_dicts
-    c_detail.fit_matrix = fit_matrix
-    c_detail.top_opportunity_areas = top_opportunity_areas
+    c_detail.assessment_status = assessment["assessment_status"]
+    c_detail.assessment_note = assessment["assessment_note"]
+    c_detail.fit_matrix = assessment["fit_matrix"]
+    c_detail.top_opportunity_areas = assessment["top_opportunity_areas"]
     c_detail.decision_makers_count = len(lead_outs)
     c_detail.active_opportunities_count = len([o for o in opps if o.status == "Active"])
     c_detail.signals_count = len(signal_dicts)
+    c_detail.provenance = company_provenance
+    c_detail.account_health_score_source = company_provenance.get("account_health_score")
     return c_detail
 
 
 @router.post("", response_model=CompanyOut)
 def create_company(
     company_in: CompanyCreate,
+    request: Request,
     ctx: RequestContext = Depends(require_permission(CRM_CREATE)),
     db: Session = Depends(get_db),
 ):
+    data = company_in.model_dump(exclude_unset=False)
+    requested_owner_id = data.pop("owner_id", None)
+    owner_id = validate_assignee(db, ctx, requested_owner_id)
     new_comp = Company(
-        **company_in.model_dump(),
+        **data,
         workspace_id=ctx.workspace.id,
-        owner_id=ctx.user.id,
+        owner_id=owner_id,
         created_by_user_id=ctx.user.id,
     )
     db.add(new_comp)
+    db.flush()
+    supplied_fields = [field for field, value in data.items() if value is not None]
+    set_provenance(
+        db,
+        workspace_id=ctx.workspace.id,
+        entity_type="company",
+        entity_id=new_comp.id,
+        fields=["", *supplied_fields, "owner_id"],
+        source=SOURCE_USER_ENTERED,
+        source_detail="Entered through the CRM company form/API.",
+    )
+    record_crm_audit(
+        db,
+        request=request,
+        workspace_id=ctx.workspace.id,
+        actor_user_id=ctx.user.id,
+        action="company.created",
+        entity_type="company",
+        entity_id=new_comp.id,
+        changes={
+            **{
+                field: {"to": data.get(field)}
+                for field in AUDIT_COMPANY_FIELDS
+                if field != "owner_id" and data.get(field) is not None
+            },
+            "owner_id": {"to": owner_id},
+        },
+    )
     db.commit()
     db.refresh(new_comp)
-    return CompanyOut.model_validate(new_comp)
+    out = CompanyOut.model_validate(new_comp)
+    out.provenance = get_provenance(
+        db,
+        workspace_id=ctx.workspace.id,
+        entity_type="company",
+        entity_id=new_comp.id,
+    )
+    out.account_health_score_source = out.provenance.get("account_health_score")
+    return out
 
 
 @router.put("/{company_id}", response_model=CompanyOut)
 def update_company(
     company_id: int,
     update_data: CompanyUpdate,
+    request: Request,
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
     comp = get_company_or_404(db, ctx, company_id)
     ensure_can_update_record(ctx, comp)
 
-    for key, value in update_data.model_dump(exclude_unset=True).items():
+    changes_data = update_data.model_dump(exclude_unset=True)
+    if "owner_id" in changes_data:
+        changes_data["owner_id"] = validate_assignee(
+            db, ctx, changes_data["owner_id"]
+        )
+    owner_before = comp.owner_id
+    before = schema_value_snapshot(comp, sorted(changes_data))
+    for key, value in changes_data.items():
         setattr(comp, key, value)
-
+    after = schema_value_snapshot(comp, sorted(changes_data))
+    changes = audit_changes(before, after, redacted_fields={"notes", "company_description", "ai_summary"})
+    if changes:
+        set_provenance(
+            db,
+            workspace_id=ctx.workspace.id,
+            entity_type="company",
+            entity_id=comp.id,
+            fields=["", *changes.keys()],
+            source=SOURCE_USER_ENTERED,
+            source_detail="Updated through the CRM company form/API.",
+        )
+        record_crm_audit(
+            db,
+            request=request,
+            workspace_id=ctx.workspace.id,
+            actor_user_id=ctx.user.id,
+            action="company.updated",
+            entity_type="company",
+            entity_id=comp.id,
+            changes=changes,
+        )
+        if comp.owner_id != owner_before:
+            record_crm_audit(
+                db,
+                request=request,
+                workspace_id=ctx.workspace.id,
+                actor_user_id=ctx.user.id,
+                action="company.reassigned",
+                entity_type="company",
+                entity_id=comp.id,
+                changes={"owner_id": {"from": owner_before, "to": comp.owner_id}},
+            )
     db.commit()
     db.refresh(comp)
-    return CompanyOut.model_validate(comp)
+    out = CompanyOut.model_validate(comp)
+    out.provenance = get_provenance(
+        db,
+        workspace_id=ctx.workspace.id,
+        entity_type="company",
+        entity_id=comp.id,
+    )
+    out.account_health_score_source = out.provenance.get("account_health_score")
+    return out
 
 
 @router.delete("/{company_id}")
 def delete_company(
     company_id: int,
+    request: Request,
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
     comp = get_company_or_404(db, ctx, company_id)
     ensure_can_delete_record(ctx)
     ensure_no_foreign_company_children(db, ctx, company_id)
+    record_crm_audit(
+        db,
+        request=request,
+        workspace_id=ctx.workspace.id,
+        actor_user_id=ctx.user.id,
+        action="company.deleted",
+        entity_type="company",
+        entity_id=comp.id,
+        changes={"company_name": {"from": comp.company_name, "to": None}},
+    )
     db.delete(comp)
     db.commit()
     return {"status": "success", "message": f"Company {company_id} deleted successfully"}

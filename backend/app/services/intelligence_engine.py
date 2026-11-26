@@ -41,27 +41,37 @@ def get_intelligence_overview(db: Session, workspace_id: int):
     for company in companies:
         latest_signal = signals_by_company.get(company.id)
         opportunity = opportunities_by_company.get(company.id)
-        score = int(company.account_health_score or 0)
-        if latest_signal is not None:
-            score = max(score, int(latest_signal.relevance_score or 0))
+        available_scores = [
+            value
+            for value in (
+                company.account_health_score,
+                latest_signal.relevance_score if latest_signal else None,
+            )
+            if value is not None
+        ]
         radar.append(
             {
                 "company_id": company.id,
                 "company_name": company.company_name,
                 "company_code": company.company_code,
-                "country": company.country or "Unknown",
-                "score": min(100, score),
-                "fit_service": opportunity.opportunity_type if opportunity else "General VFX",
+                "country": company.country or "Not recorded",
+                "score": min(100, max(available_scores)) if available_scores else None,
+                "fit_service": opportunity.opportunity_type if opportunity else None,
                 "recent_signal": latest_signal.title if latest_signal else "No recent signal",
-                "signal_days_ago": _days_ago(latest_signal.signal_date, now) if latest_signal else 0,
+                "signal_days_ago": (
+                    _days_ago(latest_signal.signal_date, now) if latest_signal else None
+                ),
                 "outreach_recommendation": (
-                    "Review the latest signal and existing contacts."
+                    "Review the latest recorded signal and existing contacts."
                     if latest_signal
                     else "Research the account and identify a relevant decision maker."
                 ),
             }
         )
-    radar.sort(key=lambda item: item["score"], reverse=True)
+    radar.sort(
+        key=lambda item: (item["score"] is not None, item["score"] or 0),
+        reverse=True,
+    )
     opportunity_radar = radar[:5]
 
     smart_recommendations = []
@@ -90,7 +100,7 @@ def get_intelligence_overview(db: Session, workspace_id: int):
             if signal.signal_date is not None and signal.signal_date >= week_ago
         ]
     )
-    high_fit_accounts = len(
+    high_health_accounts = len(
         [company for company in companies if (company.account_health_score or 0) >= 85]
     )
     country_counts = {}
@@ -122,7 +132,8 @@ def get_intelligence_overview(db: Session, workspace_id: int):
         "market_stats": {
             "active_hiring_studios": active_hiring_studios,
             "new_signals_this_week": new_signals_this_week,
-            "high_fit_accounts": high_fit_accounts,
+            "stored_health_accounts": high_health_accounts,
+            "health_basis": "Stored account health scores, not a calculated fit score",
             "top_market": top_country,
         },
     }
@@ -140,27 +151,38 @@ def process_natural_language_search(query_text: str, db: Session, workspace_id: 
     ai_interpretation = ""
 
     if "hiring" in q or "compositor" in q or "producer" in q:
-        ai_interpretation = "Filtered workspace accounts with active hiring signals in compositing and production."
+        ai_interpretation = "Filtered workspace records with recorded hiring signals."
         matched_signals = [signal for signal in signals if signal.signal_type == "Hiring"]
         matched_company_ids = {signal.company_id for signal in matched_signals}
         matched_companies = [company for company in companies if company.id in matched_company_ids]
     elif "uk" in q or "london" in q:
-        ai_interpretation = "Showing workspace companies and leads in the United Kingdom."
-        matched_companies = [company for company in companies if company.country == "United Kingdom"]
-        matched_leads = [
-            lead for lead in leads if "London" in (lead.location or "") or "UK" in (lead.location or "")
-        ]
-    elif "ai" in q or "commercial" in q:
-        ai_interpretation = "Identified workspace accounts with Commercial VFX or AI Production opportunities."
+        ai_interpretation = "Showing workspace companies and leads with a recorded United Kingdom location."
         matched_companies = [
             company
             for company in companies
-            if "Commercial" in (company.industry or "")
-            or "Electric" in company.company_name
-            or "Demo Studio Charlie" in company.company_name
+            if (company.country or "").lower() in {"united kingdom", "uk", "great britain"}
+        ]
+        matched_leads = [
+            lead
+            for lead in leads
+            if "london" in (lead.location or "").lower()
+            or "uk" in (lead.location or "").lower()
+        ]
+    elif "ai" in q or "commercial" in q:
+        ai_interpretation = "Identified workspace accounts with recorded opportunities in the requested service area."
+        opportunity_company_ids = {
+            opportunity.company_id
+            for opportunity in opportunities
+            if any(
+                term in (opportunity.opportunity_type or "").lower()
+                for term in ("commercial", "ai")
+            )
+        }
+        matched_companies = [
+            company for company in companies if company.id in opportunity_company_ids
         ]
     elif "30 days" in q or "follow" in q or "uncontacted" in q:
-        ai_interpretation = "Workspace accounts and leads requiring re-engagement or follow-up."
+        ai_interpretation = "Workspace accounts and leads currently recorded in a follow-up or conversation stage."
         matched_leads = [
             lead for lead in leads if lead.relationship_stage in ["Follow-up", "In Conversation"]
         ]

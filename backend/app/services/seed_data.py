@@ -5,6 +5,10 @@ from backend.app.models.models import (
     User, Workspace, WorkspaceMembership,
     Company, Lead, Activity, Opportunity, Task, Goal, Signal, Setting
 )
+from backend.app.services.provenance_service import (
+    SOURCE_DEMONSTRATION,
+    set_provenance,
+)
 
 def seed_database(db: Session):
     # Check if database is already seeded
@@ -894,9 +898,9 @@ def seed_database(db: Session):
             "key": "integrations",
             "category": "Integrations",
             "value_json": json.dumps({
-                "postgresql": {"status": "connected", "host": "localhost", "port": 5432},
-                "google_sheets": {"status": "ready", "sync_enabled": False, "sheet_id": ""},
-                "linkedin_extension": {"status": "api_ready", "version": "v1.0-api"}
+                "postgresql": {"status": "not_connected"},
+                "google_sheets": {"status": "not_implemented"},
+                "linkedin": {"status": "not_connected"},
             })
         }
     ]
@@ -908,4 +912,36 @@ def seed_database(db: Session):
             updated_by_user_id=main_user.id,
         )
         db.add(st)
+    db.commit()
+
+    # 10. Mark every seeded record as demonstration data. These values are
+    # sample content and must never be presented as verified CRM facts.
+    for model, entity_type in (
+        (Company, "company"),
+        (Lead, "lead"),
+        (Activity, "activity"),
+        (Opportunity, "opportunity"),
+        (Task, "task"),
+        (Goal, "goal"),
+        (Signal, "signal"),
+        (Setting, "setting"),
+    ):
+        rows = (
+            db.query(model)
+            .filter(model.workspace_id == workspace.id)
+            .all()
+        )
+        for row in rows:
+            set_provenance(
+                db,
+                workspace_id=workspace.id,
+                entity_type=entity_type,
+                entity_id=row.id,
+                fields=[""],
+                source=SOURCE_DEMONSTRATION,
+                source_detail=(
+                    "Seeded demonstration record. Values are examples and were not "
+                    "independently verified."
+                ),
+            )
     db.commit()

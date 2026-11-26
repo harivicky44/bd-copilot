@@ -3,7 +3,9 @@
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
+
+from backend.app.schemas.common import APIModel as BaseModel
 
 from backend.app.auth.roles import (
     ROLE_ADMIN,

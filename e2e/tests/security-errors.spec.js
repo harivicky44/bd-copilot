@@ -66,21 +66,43 @@ test.describe('Failure handling and security', () => {
     await page.unroute('**/api/tasks');
   });
 
-  test('untrusted CRM text is escaped and unsafe URLs are not rendered as links', async ({ page }) => {
+  test('untrusted CRM text is escaped and unsafe URLs are rejected', async ({ page }) => {
     await login(page, USERS.owner.email, { choose: WORKSPACES.alpha });
+
+    const unsafeCompany = await page.request.post('/api/companies', {
+      headers: await csrfHeader(page),
+      data: {
+        company_name: 'Unsafe URL Co',
+        website: 'javascript:window.__xss=2',
+      },
+    });
+    expect(unsafeCompany.status()).toBe(422);
+
     const company = await page.evaluate(async () => ApiService.createCompany({
       company_name: '<img src=x onerror="window.__xss=1">1F XSS Co',
       company_code: 'XSS1',
-      website: 'javascript:window.__xss=2',
+      website: 'https://example.test/safe',
       country: 'United Kingdom',
       city: 'London',
     }));
+
+    const unsafeLead = await page.request.post('/api/leads', {
+      headers: await csrfHeader(page),
+      data: {
+        first_name: 'Unsafe',
+        last_name: 'Lead',
+        company_id: company.id,
+        designation: 'E2E Tester',
+        linkedin_url: 'javascript:window.__xss=3',
+      },
+    });
+    expect(unsafeLead.status()).toBe(422);
+
     const lead = await page.evaluate(async (companyId) => ApiService.createLead({
       first_name: 'Xss',
       last_name: 'Lead',
       company_id: companyId,
       designation: 'E2E Tester',
-      linkedin_url: 'javascript:window.__xss=3',
       notes: '<script>window.__xss=4</script> safe note text',
     }), company.id);
 

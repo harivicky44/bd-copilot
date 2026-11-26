@@ -204,9 +204,12 @@ class MissionControlPage {
         : '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>';
     const periodTag = goal.period ? `(${goal.period})` : '';
     const complete = pct >= 100;
+    const sourceLabel = goal.current_value_source === 'user_entered'
+      ? 'Manual progress'
+      : 'Stored progress';
 
     return `
-      <div class="goal-item-row">
+      <div class="goal-item-row" title="Progress is the stored goal value, not a live calculation from CRM records.">
         <div class="goal-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${icon}</svg></div>
         <div class="goal-info">
           <div class="goal-top-line">
@@ -218,6 +221,7 @@ class MissionControlPage {
           <div class="progress-bar-container">
             <div class="progress-bar-fill ${complete ? 'progress-bar-success' : ''}" style="width: ${pct}%;"></div>
           </div>
+          <div style="font-size: 9px; color: var(--text-subtle); margin-top: 3px;">${sourceLabel}</div>
         </div>
         <div class="goal-check-circle ${complete ? 'completed' : ''}">${complete ? '✓' : ''}</div>
       </div>
@@ -239,7 +243,7 @@ class MissionControlPage {
                   <div style="font-size: 11px; color: var(--text-muted);">${escapeHtml(t.description || 'No notes')} • ${t.due_date ? `Due: ${escapeHtml(formatDate(t.due_date))}` : 'No due date'}</div>
                 </div>
                 <div style="display: flex; align-items: center; gap: 8px;">
-                  <span class="badge ${t.priority === 'Urgent' ? 'badge-high-priority' : 'badge-medium-priority'}">${escapeHtml(t.priority)}</span>
+                  <span class="badge ${t.priority === 'Urgent' ? 'badge-high-priority' : 'badge-medium-priority'}">${escapeHtml(t.priority || 'No priority')}</span>
                   ${t.status === 'Completed'
                     ? '<span class="badge badge-active">Completed</span>'
                     : AppState.canWriteCrm

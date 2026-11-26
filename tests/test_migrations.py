@@ -85,7 +85,7 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
     connection = sqlite3.connect(database_path)
     connection.execute("PRAGMA foreign_keys=ON")
 
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0002",)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0003",)
     tables = {
         row[0]
         for row in connection.execute(
@@ -99,6 +99,7 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
         "user_sessions",
         "user_tokens",
         "audit_events",
+        "data_provenance",
         "companies",
         "leads",
         "activities",
@@ -125,6 +126,7 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
         }
         assert "workspace_id" in columns
         assert connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0] == 0
+    assert connection.execute("SELECT COUNT(*) FROM data_provenance").fetchone()[0] == 0
 
     assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
     connection.close()
@@ -137,7 +139,7 @@ def test_existing_database_upgrade_preserves_rows_ids_and_relationships(tmp_path
     connection = sqlite3.connect(database_path)
     connection.execute("PRAGMA foreign_keys=ON")
 
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0002",)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0003",)
     assert connection.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0] == 1
     assert connection.execute("SELECT COUNT(*) FROM workspace_memberships").fetchone()[0] == 1
     assert connection.execute(
@@ -184,6 +186,28 @@ def test_existing_database_upgrade_preserves_rows_ids_and_relationships(tmp_path
     assert connection.execute(
         "SELECT company_id, lead_id FROM activities WHERE id = 1"
     ).fetchone() == (1, 1)
+
+    # Legacy/demo values are preserved exactly and marked as unverified or
+    # demonstration data rather than being replaced.
+    assert connection.execute(
+        "SELECT company_name FROM companies WHERE id = 1"
+    ).fetchone() == ("Legacy Studio",)
+    assert connection.execute(
+        "SELECT relationship_stage FROM leads WHERE id = 1"
+    ).fetchone() == ("In Conversation",)
+    assert connection.execute(
+        "SELECT source FROM data_provenance "
+        "WHERE workspace_id = 1 AND entity_type = 'company' "
+        "AND entity_id = 1 AND field_name = ''"
+    ).fetchone() == ("demonstration",)
+    assert connection.execute(
+        "SELECT source FROM data_provenance "
+        "WHERE workspace_id = 1 AND entity_type = 'lead' "
+        "AND entity_id = 1 AND field_name = 'relationship_stage'"
+    ).fetchone() == ("demonstration",)
+    assert connection.execute(
+        "SELECT COUNT(*) FROM data_provenance WHERE workspace_id = 1"
+    ).fetchone()[0] > 0
     assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
     connection.close()
 
@@ -289,6 +313,7 @@ def test_downgrade_restores_legacy_shape_and_preserves_crm_rows(tmp_path):
         "user_sessions",
         "user_tokens",
         "audit_events",
+        "data_provenance",
     }.isdisjoint(tables)
 
     expected_counts = {

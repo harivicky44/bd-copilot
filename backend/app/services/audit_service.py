@@ -4,6 +4,7 @@ Callers add audit events in the same transaction as the business action. This
 module never commits on its own and never accepts secrets in metadata.
 """
 
+import datetime
 import json
 from typing import Any, Optional
 
@@ -23,6 +24,18 @@ _SENSITIVE_METADATA_PARTS = {
     "apikey",
     "credential",
     "authorization",
+    "cookie",
+}
+_REDACTED_VALUE_FIELDS = {
+    "email",
+    "phone",
+    "notes",
+    "description",
+    "company_description",
+    "ai_summary",
+    "ai_relationship_summary",
+    "why_it_fits",
+    "suggested_approach",
 }
 
 
@@ -30,15 +43,99 @@ def _safe_metadata(metadata: Optional[dict[str, Any]]) -> Optional[str]:
     if metadata is None:
         return None
     safe = {}
+
+    def clean(value: Any, depth: int = 0) -> Any:
+        if isinstance(value, dict):
+            if depth >= 2:
+                return "[object]"
+            return {
+                str(key): clean(item, depth + 1)
+                for key, item in value.items()
+                if not any(
+                    part in str(key).lower()
+                    for part in _SENSITIVE_METADATA_PARTS
+                )
+            }
+        if isinstance(value, (list, tuple)):
+            if depth >= 2:
+                return "[list]"
+            return [clean(item, depth + 1) for item in value[:20]]
+        if isinstance(value, datetime.datetime):
+            return value.isoformat()
+        if isinstance(value, (str, int, float, bool)) or value is None:
+            if isinstance(value, str) and len(value) > 500:
+                return value[:500] + "…"
+            return value
+        return str(value)[:500]
+
     for key, value in metadata.items():
         lowered = str(key).lower()
         if any(part in lowered for part in _SENSITIVE_METADATA_PARTS):
             continue
-        if isinstance(value, (str, int, float, bool)) or value is None:
-            safe[str(key)] = value
-        else:
-            safe[str(key)] = str(value)
+        safe[str(key)] = clean(value)
     return json.dumps(safe)
+
+
+def schema_value_snapshot(instance: Any, fields: list[str]) -> dict[str, Any]:
+    return {field: getattr(instance, field, None) for field in fields}
+
+
+def audit_changes(
+    before: dict[str, Any],
+    after: dict[str, Any],
+    *,
+    redacted_fields: Optional[set[str]] = None,
+    max_value_length: int = 300,
+) -> dict[str, Any]:
+    redacted = redacted_fields or set()
+    changes = {}
+    for field in sorted(set(before) | set(after)):
+        old = before.get(field)
+        new = after.get(field)
+        if old == new:
+            continue
+        if field in redacted or field in _REDACTED_VALUE_FIELDS:
+            changes[field] = {"changed": True}
+            continue
+
+        def compact(value):
+            if isinstance(value, str) and len(value) > max_value_length:
+                return value[:max_value_length] + "…"
+            if isinstance(value, datetime.datetime):
+                return value.isoformat()
+            return value
+
+        changes[field] = {"from": compact(old), "to": compact(new)}
+    return changes
+
+
+def record_crm_audit(
+    db: Session,
+    *,
+    workspace_id: int,
+    actor_user_id: int,
+    action: str,
+    entity_type: str,
+    entity_id: Optional[int],
+    changes: Optional[dict[str, Any]] = None,
+    extra: Optional[dict[str, Any]] = None,
+    request: Optional[Request] = None,
+) -> AuditEvent:
+    metadata: dict[str, Any] = {}
+    if changes:
+        metadata["changes"] = changes
+    if extra:
+        metadata.update(extra)
+    return record_audit_event(
+        db,
+        action=action,
+        workspace_id=workspace_id,
+        actor_user_id=actor_user_id,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        metadata=metadata,
+        request=request,
+    )
 
 
 def record_audit_event(

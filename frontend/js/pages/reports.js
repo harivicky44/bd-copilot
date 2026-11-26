@@ -69,10 +69,7 @@ class ReportsPage {
             <div class="report-kpi-target">/ $${ov.revenue_target.toLocaleString()}</div>
           </div>
           <div class="report-kpi-footer">
-            <div class="progress-bar-container" style="flex: 1; margin-right: 8px;">
-              <div class="progress-bar-fill progress-bar-success" style="width: ${ov.revenue_percentage}%;"></div>
-            </div>
-            <span style="color: #10B981;">${ov.revenue_percentage}%</span>
+            <span style="color: var(--text-muted); font-size: 10px;">${escapeHtml(ov.revenue_source || 'Stored goal progress')}</span>
           </div>
         </div>
 
@@ -87,10 +84,7 @@ class ReportsPage {
             <div class="report-kpi-target">/ ${ov.intro_calls_target}</div>
           </div>
           <div class="report-kpi-footer">
-            <div class="progress-bar-container" style="flex: 1; margin-right: 8px;">
-              <div class="progress-bar-fill" style="width: ${ov.intro_calls_percentage}%;"></div>
-            </div>
-            <span style="color: var(--primary);">${ov.intro_calls_percentage}%</span>
+            <span style="color: var(--text-muted); font-size: 10px;">${escapeHtml(ov.intro_calls_source || 'Stored goal progress')}</span>
           </div>
         </div>
 
@@ -105,10 +99,7 @@ class ReportsPage {
             <div class="report-kpi-target">/ ${ov.pilot_projects_target}</div>
           </div>
           <div class="report-kpi-footer">
-            <div class="progress-bar-container" style="flex: 1; margin-right: 8px;">
-              <div class="progress-bar-fill progress-bar-warning" style="width: ${ov.pilot_projects_percentage}%;"></div>
-            </div>
-            <span style="color: var(--text-muted);">${ov.pilot_projects_percentage}%</span>
+            <span style="color: var(--text-muted); font-size: 10px;">${escapeHtml(ov.pilot_projects_source || 'Stored goal progress')}</span>
           </div>
         </div>
 
@@ -123,10 +114,7 @@ class ReportsPage {
             <div class="report-kpi-target">/ ${ov.new_clients_target}</div>
           </div>
           <div class="report-kpi-footer">
-            <div class="progress-bar-container" style="flex: 1; margin-right: 8px;">
-              <div class="progress-bar-fill progress-bar-success" style="width: ${ov.new_clients_percentage}%;"></div>
-            </div>
-            <span style="color: var(--text-muted);">${ov.new_clients_percentage}%</span>
+            <span style="color: var(--text-muted); font-size: 10px;">${escapeHtml(ov.new_clients_source || 'Stored goal progress')}</span>
           </div>
         </div>
 
@@ -141,7 +129,7 @@ class ReportsPage {
             <div class="report-kpi-target">${escapeHtml(ov.reply_rate_change || 'No comparison available')}</div>
           </div>
           <div class="report-kpi-footer">
-            <span style="color: var(--text-muted); font-weight: 600;">Calculated from stored activities</span>
+            <span style="color: var(--text-muted); font-weight: 600; font-size: 10px;">${escapeHtml(ov.reply_rate_source || 'No reply-rate goal configured')}</span>
           </div>
         </div>
 
@@ -152,11 +140,12 @@ class ReportsPage {
             <span>BD Health Score</span>
           </div>
           <div class="report-kpi-body">
-            <div class="report-kpi-number">${ov.bd_health_score} <span style="font-size: 13px; color: var(--text-muted);">/100</span></div>
-            <div style="color: #8B5CF6; font-size: 11px; margin-top: 2px;">★★★★★</div>
+            <div class="report-kpi-number">${ov.bd_health_score === null ? 'No data' : `${ov.bd_health_score} <span style="font-size: 13px; color: var(--text-muted);">/100</span>`}</div>
+            <div style="color: #8B5CF6; font-size: 11px; margin-top: 2px;">Stored account scores</div>
           </div>
           <div class="report-kpi-footer">
-            <span style="color: #10B981; font-weight: 700;">${ov.bd_health_label}</span>
+            <span style="color: #10B981; font-weight: 700; font-size: 10px;">${escapeHtml(ov.bd_health_label)}</span>
+            <span style="color: var(--text-muted); font-size: 9px; display: block; margin-top: 2px;">${escapeHtml(ov.health_source || '')}</span>
           </div>
         </div>
       </div>
@@ -167,7 +156,7 @@ class ReportsPage {
         <div class="card">
           <div class="card-header">
             <h3 class="card-title">Pipeline Funnel</h3>
-            <span style="font-size: 11px; color: var(--text-muted);">This Month ▾</span>
+            <span style="font-size: 11px; color: var(--text-muted);">Current workspace snapshot</span>
           </div>
           <div class="card-body">
             <div class="funnel-container">

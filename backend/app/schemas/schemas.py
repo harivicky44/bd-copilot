@@ -1,13 +1,37 @@
-from typing import List, Optional, Dict, Any
-from pydantic import BaseModel, ConfigDict
 from datetime import datetime
+from typing import List, Optional, Dict, Any
+
+from pydantic import ConfigDict, Field, field_validator, model_validator
+
+from backend.app.crm_constants import (
+    ACTIVITY_CHANNELS,
+    ACTIVITY_TYPES,
+    COMPANY_PRIORITIES,
+    COMPANY_RELATIONSHIP_STATUSES,
+    COMPANY_TARGET_TIERS,
+    GOAL_PERIODS,
+    GOAL_UNITS,
+    LEAD_PRIORITIES,
+    LEAD_STAGES,
+    OPPORTUNITY_CONFIDENCES,
+    OPPORTUNITY_STAGES,
+    OPPORTUNITY_STATUSES,
+    SIGNAL_TYPES,
+    TASK_PRIORITIES,
+    TASK_STATUSES,
+    TASK_TYPES,
+    clean_optional_text,
+    is_email,
+    is_http_url,
+)
+from backend.app.schemas.common import APIModel as BaseModel
 
 # --- USER SCHEMAS ---
 class UserBase(BaseModel):
     name: str
     email: str
-    designation: str = "BD Director"
-    timezone: str = "America/New_York"
+    designation: Optional[str] = None
+    timezone: str = "UTC"
     avatar: Optional[str] = None
 
 class UserCreate(UserBase):
@@ -21,27 +45,95 @@ class UserOut(UserBase):
     model_config = ConfigDict(from_attributes=True)
 
 # --- ACTIVITY SCHEMAS ---
-class ActivityBase(BaseModel):
+class ActivityCreate(BaseModel):
     activity_type: str
-    channel: str = "LinkedIn"
+    channel: Optional[str] = None
+    subject: Optional[str] = None
+    description: str
+    activity_date: Optional[datetime] = None
+    lead_id: Optional[int] = None
+    company_id: int
+
+    @field_validator("activity_type")
+    @classmethod
+    def validate_activity_type(cls, value: str) -> str:
+        cleaned = clean_optional_text(value)
+        if not cleaned:
+            raise ValueError("Activity type is required.")
+        if cleaned not in ACTIVITY_TYPES:
+            raise ValueError("Unsupported activity type.")
+        return cleaned
+
+    @field_validator("channel")
+    @classmethod
+    def validate_channel(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and cleaned not in ACTIVITY_CHANNELS:
+            raise ValueError("Unsupported activity channel.")
+        return cleaned
+
+    @field_validator("description")
+    @classmethod
+    def validate_description(cls, value: str) -> str:
+        cleaned = clean_optional_text(value)
+        if not cleaned:
+            raise ValueError("Activity description is required.")
+        return cleaned
+
+
+class ActivityUpdate(BaseModel):
+    activity_type: Optional[str] = None
+    channel: Optional[str] = None
+    subject: Optional[str] = None
+    description: Optional[str] = None
+    activity_date: Optional[datetime] = None
+
+    @field_validator("activity_type")
+    @classmethod
+    def validate_activity_type(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = clean_optional_text(value)
+        if cleaned not in ACTIVITY_TYPES:
+            raise ValueError("Unsupported activity type.")
+        return cleaned
+
+    @field_validator("channel")
+    @classmethod
+    def validate_channel(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and cleaned not in ACTIVITY_CHANNELS:
+            raise ValueError("Unsupported activity channel.")
+        return cleaned
+
+    @field_validator("description")
+    @classmethod
+    def validate_description(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = clean_optional_text(value)
+        if not cleaned:
+            raise ValueError("Activity description cannot be empty.")
+        return cleaned
+
+
+class ActivityOut(BaseModel):
+    activity_type: str
+    channel: Optional[str] = None
     subject: Optional[str] = None
     description: str
     metadata_json: Optional[str] = None
     activity_date: Optional[datetime] = None
-    created_by: str = "Demo Owner"
-
-class ActivityCreate(ActivityBase):
-    lead_id: Optional[int] = None
-    company_id: int
-
-class ActivityOut(ActivityBase):
+    created_by: Optional[str] = None
     id: int
     lead_id: Optional[int] = None
     company_id: int
     company_name: Optional[str] = None
     lead_name: Optional[str] = None
+    provenance: Dict[str, str] = Field(default_factory=dict)
 
     model_config = ConfigDict(from_attributes=True)
+
 
 # --- OPPORTUNITY SCHEMAS ---
 class OpportunityBase(BaseModel):
@@ -49,20 +141,69 @@ class OpportunityBase(BaseModel):
     subtype: Optional[str] = None
     title: str
     description: Optional[str] = None
-    estimated_value: float = 0.0
-    probability: int = 50
-    stage: str = "Qualification"
-    status: str = "Active"
-    fit_score: int = 85
-    confidence: str = "High"
+    estimated_value: Optional[float] = None
+    probability: Optional[int] = None
+    stage: Optional[str] = None
+    status: Optional[str] = None
+    fit_score: Optional[int] = None
+    confidence: Optional[str] = None
     why_it_fits: Optional[str] = None
     suggested_approach: Optional[str] = None
     next_action: Optional[str] = None
     expected_close_date: Optional[datetime] = None
 
+    @field_validator("opportunity_type", "title")
+    @classmethod
+    def validate_required_text(cls, value: str) -> str:
+        cleaned = clean_optional_text(value)
+        if not cleaned:
+            raise ValueError("This field is required.")
+        return cleaned
+
+    @field_validator("estimated_value")
+    @classmethod
+    def validate_value(cls, value: Optional[float]) -> Optional[float]:
+        if value is not None and value < 0:
+            raise ValueError("Estimated value cannot be negative.")
+        return value
+
+    @field_validator("probability", "fit_score")
+    @classmethod
+    def validate_percentage(cls, value: Optional[int]) -> Optional[int]:
+        if value is not None and not 0 <= value <= 100:
+            raise ValueError("Percentage values must be between 0 and 100.")
+        return value
+
+    @field_validator("stage")
+    @classmethod
+    def validate_stage(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and cleaned not in OPPORTUNITY_STAGES:
+            raise ValueError("Unsupported opportunity stage.")
+        return cleaned
+
+    @field_validator("status")
+    @classmethod
+    def validate_status(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and cleaned not in OPPORTUNITY_STATUSES:
+            raise ValueError("Unsupported opportunity status.")
+        return cleaned
+
+    @field_validator("confidence")
+    @classmethod
+    def validate_confidence(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and cleaned not in OPPORTUNITY_CONFIDENCES:
+            raise ValueError("Unsupported opportunity confidence.")
+        return cleaned
+
+
 class OpportunityCreate(OpportunityBase):
     company_id: int
     lead_id: Optional[int] = None
+    owner_id: Optional[int] = None
+
 
 class OpportunityUpdate(BaseModel):
     opportunity_type: Optional[str] = None
@@ -73,32 +214,109 @@ class OpportunityUpdate(BaseModel):
     probability: Optional[int] = None
     stage: Optional[str] = None
     status: Optional[str] = None
+    fit_score: Optional[int] = None
+    confidence: Optional[str] = None
     next_action: Optional[str] = None
     expected_close_date: Optional[datetime] = None
+    owner_id: Optional[int] = None
+
+    @field_validator("estimated_value")
+    @classmethod
+    def validate_value(cls, value: Optional[float]) -> Optional[float]:
+        if value is not None and value < 0:
+            raise ValueError("Estimated value cannot be negative.")
+        return value
+
+    @field_validator("probability", "fit_score")
+    @classmethod
+    def validate_percentage(cls, value: Optional[int]) -> Optional[int]:
+        if value is not None and not 0 <= value <= 100:
+            raise ValueError("Percentage values must be between 0 and 100.")
+        return value
+
+    @field_validator("stage")
+    @classmethod
+    def validate_stage(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and cleaned not in OPPORTUNITY_STAGES:
+            raise ValueError("Unsupported opportunity stage.")
+        return cleaned
+
+    @field_validator("status")
+    @classmethod
+    def validate_status(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and cleaned not in OPPORTUNITY_STATUSES:
+            raise ValueError("Unsupported opportunity status.")
+        return cleaned
+
+    @field_validator("confidence")
+    @classmethod
+    def validate_confidence(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and cleaned not in OPPORTUNITY_CONFIDENCES:
+            raise ValueError("Unsupported opportunity confidence.")
+        return cleaned
+
 
 class OpportunityOut(OpportunityBase):
     id: int
     company_id: int
     lead_id: Optional[int] = None
+    owner_id: Optional[int] = None
     company_name: Optional[str] = None
     lead_name: Optional[str] = None
+    provenance: Dict[str, str] = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
 
+
 # --- TASK SCHEMAS ---
 class TaskBase(BaseModel):
     title: str
     description: Optional[str] = None
-    task_type: str = "Follow-up"
+    task_type: Optional[str] = None
     due_date: Optional[datetime] = None
-    priority: str = "High"
+    priority: Optional[str] = None
     status: str = "Pending"
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: str) -> str:
+        cleaned = clean_optional_text(value)
+        if not cleaned:
+            raise ValueError("Task title is required.")
+        return cleaned
+
+    @field_validator("task_type")
+    @classmethod
+    def validate_task_type(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and cleaned not in TASK_TYPES:
+            raise ValueError("Unsupported task type.")
+        return cleaned
+
+    @field_validator("priority")
+    @classmethod
+    def validate_priority(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and cleaned not in TASK_PRIORITIES:
+            raise ValueError("Unsupported task priority.")
+        return cleaned
+
+    @field_validator("status")
+    @classmethod
+    def validate_status(cls, value: str) -> str:
+        if value not in TASK_STATUSES:
+            raise ValueError("Unsupported task status.")
+        return value
 
 class TaskCreate(TaskBase):
     lead_id: Optional[int] = None
     company_id: Optional[int] = None
+    owner_id: Optional[int] = None
 
 class TaskUpdate(BaseModel):
     title: Optional[str] = None
@@ -107,6 +325,41 @@ class TaskUpdate(BaseModel):
     due_date: Optional[datetime] = None
     priority: Optional[str] = None
     status: Optional[str] = None
+    owner_id: Optional[int] = None
+
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = clean_optional_text(value)
+        if not cleaned:
+            raise ValueError("Task title cannot be empty.")
+        return cleaned
+
+    @field_validator("task_type")
+    @classmethod
+    def validate_task_type(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = clean_optional_text(value)
+        if cleaned not in TASK_TYPES:
+            raise ValueError("Unsupported task type.")
+        return cleaned
+
+    @field_validator("priority")
+    @classmethod
+    def validate_priority(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and value not in TASK_PRIORITIES:
+            raise ValueError("Unsupported task priority.")
+        return value
+
+    @field_validator("status")
+    @classmethod
+    def validate_status(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and value not in TASK_STATUSES:
+            raise ValueError("Unsupported task status.")
+        return value
 
 class TaskOut(TaskBase):
     id: int
@@ -116,8 +369,10 @@ class TaskOut(TaskBase):
     company_name: Optional[str] = None
     created_at: datetime
     completed_at: Optional[datetime] = None
+    provenance: Dict[str, str] = Field(default_factory=dict)
 
     model_config = ConfigDict(from_attributes=True)
+
 
 # --- LEAD SCHEMAS ---
 class LeadBase(BaseModel):
@@ -125,17 +380,57 @@ class LeadBase(BaseModel):
     last_name: str
     full_name: Optional[str] = None
     designation: str
-    department: str = "Production"
+    department: Optional[str] = None
     linkedin_url: Optional[str] = None
     email: Optional[str] = None
     phone: Optional[str] = None
-    location: str = "London, UK"
+    location: Optional[str] = None
     avatar: Optional[str] = None
-    relationship_stage: str = "In Conversation"
-    priority: str = "High"
+    relationship_stage: Optional[str] = None
+    priority: Optional[str] = None
     is_starred: bool = False
     notes: Optional[str] = None
     next_follow_up_at: Optional[datetime] = None
+
+    @field_validator("first_name", "last_name", "designation")
+    @classmethod
+    def validate_required_text(cls, value: str) -> str:
+        cleaned = clean_optional_text(value)
+        if not cleaned:
+            raise ValueError("This field is required.")
+        return cleaned
+
+    @field_validator("relationship_stage")
+    @classmethod
+    def validate_stage(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and cleaned not in LEAD_STAGES:
+            raise ValueError("Unsupported lead relationship stage.")
+        return cleaned
+
+    @field_validator("priority")
+    @classmethod
+    def validate_priority(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and cleaned not in LEAD_PRIORITIES:
+            raise ValueError("Unsupported lead priority.")
+        return cleaned
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and not is_email(cleaned):
+            raise ValueError("A valid email address is required.")
+        return cleaned.lower() if cleaned else None
+
+    @field_validator("linkedin_url", "avatar")
+    @classmethod
+    def validate_url(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and not is_http_url(cleaned):
+            raise ValueError("URLs must use http or https.")
+        return cleaned
 
 class LeadCreate(LeadBase):
     company_id: int
@@ -157,6 +452,49 @@ class LeadUpdate(BaseModel):
     notes: Optional[str] = None
     next_follow_up_at: Optional[datetime] = None
     company_id: Optional[int] = None
+    owner_id: Optional[int] = None
+
+    @field_validator("first_name", "last_name", "designation")
+    @classmethod
+    def validate_required_text(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = clean_optional_text(value)
+        if not cleaned:
+            raise ValueError("This field cannot be empty.")
+        return cleaned
+
+    @field_validator("relationship_stage")
+    @classmethod
+    def validate_stage(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and cleaned not in LEAD_STAGES:
+            raise ValueError("Unsupported lead relationship stage.")
+        return cleaned
+
+    @field_validator("priority")
+    @classmethod
+    def validate_priority(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and cleaned not in LEAD_PRIORITIES:
+            raise ValueError("Unsupported lead priority.")
+        return cleaned
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and not is_email(cleaned):
+            raise ValueError("A valid email address is required.")
+        return cleaned.lower() if cleaned else None
+
+    @field_validator("linkedin_url", "avatar")
+    @classmethod
+    def validate_url(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and not is_http_url(cleaned):
+            raise ValueError("URLs must use http or https.")
+        return cleaned
 
 class LeadOut(LeadBase):
     id: int
@@ -171,8 +509,10 @@ class LeadOut(LeadBase):
     activities_count: int = 0
     tasks_count: int = 0
     opportunities_count: int = 0
+    provenance: Dict[str, str] = Field(default_factory=dict)
 
     model_config = ConfigDict(from_attributes=True)
+
 
 class LeadDetailOut(LeadOut):
     company_details: Optional[Dict[str, Any]] = None
@@ -182,33 +522,8 @@ class LeadDetailOut(LeadOut):
 
 # --- COMPANY SCHEMAS ---
 class CompanyBase(BaseModel):
-    company_code: Optional[str] = None  # EDITABLE!
+    company_code: Optional[str] = None
     company_name: str
-    website: Optional[str] = None
-    linkedin_url: Optional[str] = None
-    headquarters: Optional[str] = None
-    country: str = "United Kingdom"
-    city: str = "London"
-    industry: str = "Advertising / Commercial Production"
-    company_size: str = "51 - 200"
-    estimated_revenue: str = "$10M - $50M"
-    ownership: str = "Private"
-    target_tier: str = "Tier 1"
-    priority: str = "High"
-    relationship_status: str = "Active"
-    company_description: Optional[str] = None
-    ai_summary: Optional[str] = None
-    account_health_score: int = 85
-    founded_year: str = "2006"
-    outsourcing_model: str = "Project Based"
-    preferred_regions: str = "Europe, North America, APAC"
-
-class CompanyCreate(CompanyBase):
-    pass
-
-class CompanyUpdate(BaseModel):
-    company_code: Optional[str] = None  # Allowed to edit
-    company_name: Optional[str] = None
     website: Optional[str] = None
     linkedin_url: Optional[str] = None
     headquarters: Optional[str] = None
@@ -228,8 +543,163 @@ class CompanyUpdate(BaseModel):
     outsourcing_model: Optional[str] = None
     preferred_regions: Optional[str] = None
 
+    @field_validator("company_name")
+    @classmethod
+    def validate_company_name(cls, value: str) -> str:
+        cleaned = clean_optional_text(value)
+        if not cleaned:
+            raise ValueError("Company name is required.")
+        return cleaned
+
+    @field_validator("company_code")
+    @classmethod
+    def validate_company_code(cls, value: Optional[str]) -> Optional[str]:
+        return clean_optional_text(value)
+
+    @field_validator("website", "linkedin_url")
+    @classmethod
+    def validate_urls(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and not is_http_url(cleaned):
+            raise ValueError("URLs must use http or https.")
+        return cleaned
+
+    @field_validator("account_health_score")
+    @classmethod
+    def validate_health(cls, value: Optional[int]) -> Optional[int]:
+        if value is not None and not 0 <= value <= 100:
+            raise ValueError("Account health score must be between 0 and 100.")
+        return value
+
+    @field_validator("founded_year")
+    @classmethod
+    def validate_founded_year(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned is None:
+            return None
+        if not cleaned.isdigit() or len(cleaned) != 4 or not 1800 <= int(cleaned) <= 2100:
+            raise ValueError("Founded year must be a four-digit year between 1800 and 2100.")
+        return cleaned
+
+    @field_validator("priority")
+    @classmethod
+    def validate_priority(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and cleaned not in COMPANY_PRIORITIES:
+            raise ValueError("Unsupported company priority.")
+        return cleaned
+
+    @field_validator("relationship_status")
+    @classmethod
+    def validate_relationship_status(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and cleaned not in COMPANY_RELATIONSHIP_STATUSES:
+            raise ValueError("Unsupported company relationship status.")
+        return cleaned
+
+    @field_validator("target_tier")
+    @classmethod
+    def validate_target_tier(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and cleaned not in COMPANY_TARGET_TIERS:
+            raise ValueError("Unsupported target tier.")
+        return cleaned
+
+class CompanyCreate(CompanyBase):
+    owner_id: Optional[int] = None
+
+class CompanyUpdate(BaseModel):
+    company_code: Optional[str] = None
+    company_name: Optional[str] = None
+    website: Optional[str] = None
+    linkedin_url: Optional[str] = None
+    headquarters: Optional[str] = None
+    country: Optional[str] = None
+    city: Optional[str] = None
+    industry: Optional[str] = None
+    company_size: Optional[str] = None
+    estimated_revenue: Optional[str] = None
+    ownership: Optional[str] = None
+    target_tier: Optional[str] = None
+    priority: Optional[str] = None
+    relationship_status: Optional[str] = None
+    company_description: Optional[str] = None
+    ai_summary: Optional[str] = None
+    account_health_score: Optional[int] = None
+    founded_year: Optional[str] = None
+    outsourcing_model: Optional[str] = None
+    preferred_regions: Optional[str] = None
+    owner_id: Optional[int] = None
+
+    @field_validator("company_name")
+    @classmethod
+    def validate_company_name(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = clean_optional_text(value)
+        if not cleaned:
+            raise ValueError("Company name cannot be empty.")
+        return cleaned
+
+    @field_validator("company_code")
+    @classmethod
+    def validate_company_code(cls, value: Optional[str]) -> Optional[str]:
+        return clean_optional_text(value)
+
+    @field_validator("website", "linkedin_url")
+    @classmethod
+    def validate_urls(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and not is_http_url(cleaned):
+            raise ValueError("URLs must use http or https.")
+        return cleaned
+
+    @field_validator("account_health_score")
+    @classmethod
+    def validate_health(cls, value: Optional[int]) -> Optional[int]:
+        if value is not None and not 0 <= value <= 100:
+            raise ValueError("Account health score must be between 0 and 100.")
+        return value
+
+    @field_validator("founded_year")
+    @classmethod
+    def validate_founded_year(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned is None:
+            return None
+        if not cleaned.isdigit() or len(cleaned) != 4 or not 1800 <= int(cleaned) <= 2100:
+            raise ValueError("Founded year must be a four-digit year between 1800 and 2100.")
+        return cleaned
+
+    @field_validator("priority")
+    @classmethod
+    def validate_priority(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and cleaned not in COMPANY_PRIORITIES:
+            raise ValueError("Unsupported company priority.")
+        return cleaned
+
+    @field_validator("relationship_status")
+    @classmethod
+    def validate_relationship_status(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and cleaned not in COMPANY_RELATIONSHIP_STATUSES:
+            raise ValueError("Unsupported company relationship status.")
+        return cleaned
+
+    @field_validator("target_tier")
+    @classmethod
+    def validate_target_tier(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and cleaned not in COMPANY_TARGET_TIERS:
+            raise ValueError("Unsupported target tier.")
+        return cleaned
+
 class CompanyOut(CompanyBase):
     id: int
+    owner_id: Optional[int] = None
+    account_health_score_source: Optional[str] = None
+    provenance: Dict[str, str] = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime
     decision_makers_count: int = 0
@@ -243,8 +713,11 @@ class CompanyDetailOut(CompanyOut):
     opportunities: List[OpportunityOut] = []
     recent_signals: List[Dict[str, Any]] = []
     activities: List[ActivityOut] = []
-    fit_matrix: List[Dict[str, Any]] = []
-    top_opportunity_areas: List[Dict[str, Any]] = []
+    assessment_status: str = "insufficient_data"
+    assessment_note: Optional[str] = None
+    fit_matrix: List[Dict[str, Any]] = Field(default_factory=list)
+    top_opportunity_areas: List[Dict[str, Any]] = Field(default_factory=list)
+
 
 # --- SIGNAL SCHEMAS ---
 class SignalBase(BaseModel):
@@ -253,17 +726,110 @@ class SignalBase(BaseModel):
     description: str
     source_url: Optional[str] = None
     position_role: Optional[str] = None
-    openings_count: int = 1
-    relevance_score: int = 90
+    openings_count: Optional[int] = None
+    relevance_score: Optional[int] = None
     signal_date: Optional[datetime] = None
+
+    @field_validator("signal_type")
+    @classmethod
+    def validate_signal_type(cls, value: str) -> str:
+        cleaned = clean_optional_text(value)
+        if cleaned not in SIGNAL_TYPES:
+            raise ValueError("Unsupported signal type.")
+        return cleaned
+
+    @field_validator("title", "description")
+    @classmethod
+    def validate_required_text(cls, value: str) -> str:
+        cleaned = clean_optional_text(value)
+        if not cleaned:
+            raise ValueError("This field is required.")
+        return cleaned
+
+    @field_validator("relevance_score")
+    @classmethod
+    def validate_relevance(cls, value: Optional[int]) -> Optional[int]:
+        if value is not None and not 0 <= value <= 100:
+            raise ValueError("Relevance score must be between 0 and 100.")
+        return value
+
+    @field_validator("openings_count")
+    @classmethod
+    def validate_openings(cls, value: Optional[int]) -> Optional[int]:
+        if value is not None and value < 0:
+            raise ValueError("Openings count cannot be negative.")
+        return value
+
+    @field_validator("source_url")
+    @classmethod
+    def validate_source_url(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and not is_http_url(cleaned):
+            raise ValueError("Source URL must use http or https.")
+        return cleaned
 
 class SignalCreate(SignalBase):
     company_id: int
+
+
+class SignalUpdate(BaseModel):
+    signal_type: Optional[str] = None
+    title: Optional[str] = None
+    description: Optional[str] = None
+    source_url: Optional[str] = None
+    position_role: Optional[str] = None
+    openings_count: Optional[int] = None
+    relevance_score: Optional[int] = None
+    signal_date: Optional[datetime] = None
+
+    @field_validator("signal_type")
+    @classmethod
+    def validate_signal_type(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = clean_optional_text(value)
+        if cleaned not in SIGNAL_TYPES:
+            raise ValueError("Unsupported signal type.")
+        return cleaned
+
+    @field_validator("title", "description")
+    @classmethod
+    def validate_required_text(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        cleaned = clean_optional_text(value)
+        if not cleaned:
+            raise ValueError("This field cannot be empty.")
+        return cleaned
+
+    @field_validator("relevance_score")
+    @classmethod
+    def validate_relevance(cls, value: Optional[int]) -> Optional[int]:
+        if value is not None and not 0 <= value <= 100:
+            raise ValueError("Relevance score must be between 0 and 100.")
+        return value
+
+    @field_validator("openings_count")
+    @classmethod
+    def validate_openings(cls, value: Optional[int]) -> Optional[int]:
+        if value is not None and value < 0:
+            raise ValueError("Openings count cannot be negative.")
+        return value
+
+    @field_validator("source_url")
+    @classmethod
+    def validate_source_url(cls, value: Optional[str]) -> Optional[str]:
+        cleaned = clean_optional_text(value)
+        if cleaned and not is_http_url(cleaned):
+            raise ValueError("Source URL must use http or https.")
+        return cleaned
+
 
 class SignalOut(SignalBase):
     id: int
     company_id: int
     company_name: Optional[str] = None
+    provenance: Dict[str, str] = Field(default_factory=dict)
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
@@ -278,26 +844,63 @@ class GoalBase(BaseModel):
     unit: str = "count"
     is_active: bool = True
 
+    @field_validator("target_value", "current_value")
+    @classmethod
+    def validate_non_negative(cls, value: float) -> float:
+        if value < 0:
+            raise ValueError("Goal values cannot be negative.")
+        return value
+
+    @field_validator("period")
+    @classmethod
+    def validate_period(cls, value: str) -> str:
+        if value not in GOAL_PERIODS:
+            raise ValueError("Unsupported goal period.")
+        return value
+
+    @field_validator("unit")
+    @classmethod
+    def validate_unit(cls, value: str) -> str:
+        if value not in GOAL_UNITS:
+            raise ValueError("Unsupported goal unit.")
+        return value
+
 class GoalUpdate(BaseModel):
     target_value: Optional[float] = None
     current_value: Optional[float] = None
     period: Optional[str] = None
     is_active: Optional[bool] = None
 
+    @field_validator("target_value", "current_value")
+    @classmethod
+    def validate_non_negative(cls, value: Optional[float]) -> Optional[float]:
+        if value is not None and value < 0:
+            raise ValueError("Goal values cannot be negative.")
+        return value
+
+    @field_validator("period")
+    @classmethod
+    def validate_period(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and value not in GOAL_PERIODS:
+            raise ValueError("Unsupported goal period.")
+        return value
+
 class GoalOut(GoalBase):
     id: int
     progress_percentage: float = 0.0
+    current_value_source: Optional[str] = None
+    provenance: Dict[str, str] = Field(default_factory=dict)
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
 
 # --- MISSION CONTROL / DASHBOARD ---
 class TodayMissionMetrics(BaseModel):
-    follow_ups_due: int = 8
-    new_replies: int = 2
-    intro_calls_scheduled: int = 1
-    proposals_due: int = 1
-    estimated_focus_time: str = "3h 40m"
+    follow_ups_due: int = 0
+    new_replies: int = 0
+    intro_calls_scheduled: int = 0
+    proposals_due: int = 0
+    estimated_focus_time: str = "0h 00m"
 
 class PipelineSnapshotItem(BaseModel):
     stage_key: str
@@ -336,10 +939,10 @@ class OpportunityRadarItem(BaseModel):
     company_name: str
     company_code: Optional[str] = None
     country: str
-    score: int
-    fit_service: str
+    score: Optional[int] = None
+    fit_service: Optional[str] = None
     recent_signal: str
-    signal_days_ago: int
+    signal_days_ago: Optional[int] = None
     outreach_recommendation: str
 
 class IntelligenceCenterResponse(BaseModel):
@@ -355,19 +958,25 @@ class MonthOverviewKPI(BaseModel):
     revenue_current: float
     revenue_target: float
     revenue_percentage: float
+    revenue_source: str = "No goal configured"
     intro_calls_current: int
     intro_calls_target: int
     intro_calls_percentage: float
+    intro_calls_source: str = "No goal configured"
     pilot_projects_current: int
     pilot_projects_target: int
     pilot_projects_percentage: float
+    pilot_projects_source: str = "No goal configured"
     new_clients_current: int
     new_clients_target: int
     new_clients_percentage: float
+    new_clients_source: str = "No goal configured"
     reply_rate_current: float
     reply_rate_change: str
-    bd_health_score: int
-    bd_health_label: str = "Excellent"
+    reply_rate_source: str = "No goal configured"
+    bd_health_score: Optional[int] = None
+    bd_health_label: str = "No data"
+    health_source: str = "No account health scores recorded"
 
 class FunnelStage(BaseModel):
     stage_name: str

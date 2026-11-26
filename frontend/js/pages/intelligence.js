@@ -77,9 +77,9 @@ class IntelligencePage {
               <thead>
                 <tr>
                   <th>Rank & Studio</th>
-                  <th>Fit Service</th>
+                  <th>Recorded Service</th>
                   <th>Recent Signal</th>
-                  <th>Radar Score</th>
+                  <th>Stored Score</th>
                 </tr>
               </thead>
               <tbody>
@@ -96,13 +96,13 @@ class IntelligencePage {
                           </div>
                         </div>
                       </td>
-                      <td><span style="font-size: 12px; font-weight: 600;">${escapeHtml(item.fit_service)}</span></td>
+                      <td><span style="font-size: 12px; font-weight: 600;">${escapeHtml(item.fit_service || 'Not assessed')}</span></td>
                       <td>
                         <div style="font-size: 11px; color: var(--text-main);">${escapeHtml(item.recent_signal)}</div>
-                        <div style="font-size: 10px; color: var(--text-subtle);">${Number(item.signal_days_ago || 0)} days ago</div>
+                        <div style="font-size: 10px; color: var(--text-subtle);">${item.signal_days_ago === null || item.signal_days_ago === undefined ? 'No dated signal' : `${Number(item.signal_days_ago)} days ago`}</div>
                       </td>
                       <td>
-                        <span class="top-opp-fit-badge" style="font-size: 13px;">${Number(item.score || 0)}%</span>
+                        <span class="top-opp-fit-badge" style="font-size: 13px;">${item.score === null || item.score === undefined ? 'N/A' : `${Number(item.score)}%`}</span>
                       </td>
                     </tr>
                   `).join('')}

@@ -38,6 +38,8 @@ def nova_chat(
         custom_message=req.custom_message,
         db=db,
         workspace_id=ctx.workspace.id,
+        user=ctx.user,
+        workspace_name=ctx.workspace.name,
     )
     return NovaChatResponse(**result)
 
@@ -57,6 +59,8 @@ def generate_outreach_endpoint(
         custom_message=req.custom_message,
         db=db,
         workspace_id=ctx.workspace.id,
+        user=ctx.user,
+        workspace_name=ctx.workspace.name,
     )
     return NovaChatResponse(**result)
 
@@ -76,6 +80,8 @@ def company_ai_endpoint(
         custom_message=req.custom_message,
         db=db,
         workspace_id=ctx.workspace.id,
+        user=ctx.user,
+        workspace_name=ctx.workspace.name,
     )
     return NovaChatResponse(**result)
 
@@ -92,5 +98,7 @@ def report_analysis_endpoint(
         custom_message=None,
         db=db,
         workspace_id=ctx.workspace.id,
+        user=ctx.user,
+        workspace_name=ctx.workspace.name,
     )
     return NovaChatResponse(**result)

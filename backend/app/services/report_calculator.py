@@ -258,15 +258,15 @@ def calculate_monthly_report(
     }
 
     health_scores = [company.account_health_score for company in companies if company.account_health_score is not None]
-    bd_health_score = round(sum(health_scores) / len(health_scores)) if health_scores else 0
-    if bd_health_score >= 80:
+    bd_health_score = round(sum(health_scores) / len(health_scores)) if health_scores else None
+    if bd_health_score is None:
+        bd_health_label = "No data"
+    elif bd_health_score >= 80:
         bd_health_label = "Excellent"
     elif bd_health_score >= 60:
         bd_health_label = "Good"
-    elif bd_health_score > 0:
-        bd_health_label = "Needs attention"
     else:
-        bd_health_label = "No data"
+        bd_health_label = "Needs attention"
 
     nova_analysis = []
     recommendations = []
@@ -301,19 +301,49 @@ def calculate_monthly_report(
             "revenue_current": rev_curr,
             "revenue_target": rev_target,
             "revenue_percentage": _pct(rev_curr, rev_target),
+            "revenue_source": (
+                "Stored goal progress (manual)"
+                if revenue_goal
+                else "No revenue goal configured"
+            ),
             "intro_calls_current": intro_curr,
             "intro_calls_target": intro_target,
             "intro_calls_percentage": _pct(intro_curr, intro_target),
+            "intro_calls_source": (
+                "Stored goal progress (manual)"
+                if intro_goal
+                else "No intro call goal configured"
+            ),
             "pilot_projects_current": test_curr,
             "pilot_projects_target": test_target,
             "pilot_projects_percentage": _pct(test_curr, test_target),
+            "pilot_projects_source": (
+                "Stored goal progress (manual)"
+                if test_proj_goal
+                else "No pilot project goal configured"
+            ),
             "new_clients_current": client_curr,
             "new_clients_target": client_target,
             "new_clients_percentage": _pct(client_curr, client_target),
+            "new_clients_source": (
+                "Stored goal progress (manual)"
+                if new_client_goal
+                else "No new client goal configured"
+            ),
             "reply_rate_current": reply_rate_curr,
             "reply_rate_change": "No comparison available",
+            "reply_rate_source": (
+                "Stored goal progress (manual)"
+                if reply_rate_goal
+                else "No reply-rate goal configured"
+            ),
             "bd_health_score": bd_health_score,
             "bd_health_label": bd_health_label,
+            "health_source": (
+                "Average of stored account health scores (not independently verified)"
+                if health_scores
+                else "No account health scores recorded"
+            ),
         },
         "pipeline_funnel": funnel,
         "engagement": engagement,

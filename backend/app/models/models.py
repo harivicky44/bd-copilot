@@ -17,11 +17,11 @@ from backend.app.database import Base
 
 
 def utcnow():
-    """Naive UTC timestamp matching the existing schema.
+    """Return the legacy-compatible naive UTC timestamp used for storage.
 
-    Phase 2 will migrate the application to timezone-aware UTC. Keeping the
-    legacy representation here avoids mixing datetime representations during
-    the tenancy migration.
+    SQLite columns remain naive UTC for compatibility with existing rows.
+    API serialization attaches UTC and emits an explicit ``Z`` suffix, while
+    user-facing date ranges are converted from IANA timezones at the boundary.
     """
     return datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 
@@ -32,8 +32,8 @@ class User(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(255), nullable=False)
     email = Column(String(255), unique=True, index=True, nullable=False)
-    designation = Column(String(255), default="BD Director")
-    timezone = Column(String(100), default="America/New_York")
+    designation = Column(String(255), nullable=True)
+    timezone = Column(String(100), default="UTC")
     avatar = Column(String(500), nullable=True)
     password_hash = Column(String(255), nullable=True)
     email_verified_at = Column(DateTime, nullable=True)
@@ -298,6 +298,55 @@ class AuditEvent(Base):
     actor = relationship("User", foreign_keys=[actor_user_id])
 
 
+class DataProvenance(Base):
+    """Field-level provenance for important CRM values.
+
+    ``field_name == ""`` marks a record-level provenance entry. The table is
+    intentionally append/update based and never stores secrets.
+    """
+
+    __tablename__ = "data_provenance"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "entity_type",
+            "entity_id",
+            "field_name",
+            name="uq_data_provenance_workspace_entity_field",
+        ),
+        Index(
+            "ix_data_provenance_workspace_entity",
+            "workspace_id",
+            "entity_type",
+            "entity_id",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    workspace_id = Column(
+        Integer,
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    entity_type = Column(String(60), nullable=False)
+    entity_id = Column(Integer, nullable=False)
+    field_name = Column(String(100), nullable=False, default="")
+    source = Column(String(30), nullable=False)
+    source_detail = Column(String(500), nullable=True)
+    verified_at = Column(DateTime, nullable=True)
+    verified_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+    workspace = relationship("Workspace", foreign_keys=[workspace_id])
+    verified_by = relationship("User", foreign_keys=[verified_by_user_id])
+
+
+
 class Company(Base):
     __tablename__ = "companies"
     __table_args__ = (
@@ -311,26 +360,26 @@ class Company(Base):
         ForeignKey("workspaces.id", ondelete="RESTRICT"),
         nullable=False,
     )
-    company_code = Column(String(50), index=True, nullable=True)  # EDITABLE! e.g., DEMO01, CSA, DEMO02
+    company_code = Column(String(50), index=True, nullable=True)  # EDITABLE! e.g., ETC001, CSA, FS01
     company_name = Column(String(255), index=True, nullable=False)
     website = Column(String(255), nullable=True)
     linkedin_url = Column(String(500), nullable=True)
     headquarters = Column(String(255), nullable=True)
-    country = Column(String(100), default="United Kingdom")
-    city = Column(String(100), default="London")
-    industry = Column(String(150), default="Advertising / Commercial Production")
-    company_size = Column(String(50), default="51 - 200")
-    estimated_revenue = Column(String(50), default="$10M - $50M")
-    ownership = Column(String(100), default="Private")
-    target_tier = Column(String(50), default="Tier 1")
-    priority = Column(String(50), default="High")  # High, Medium, Low
-    relationship_status = Column(String(50), default="Active")  # Active, Prospect, Nurturing, Inactive
+    country = Column(String(100), nullable=True)
+    city = Column(String(100), nullable=True)
+    industry = Column(String(150), nullable=True)
+    company_size = Column(String(50), nullable=True)
+    estimated_revenue = Column(String(50), nullable=True)
+    ownership = Column(String(100), nullable=True)
+    target_tier = Column(String(50), nullable=True)
+    priority = Column(String(50), nullable=True)  # High, Medium, Low
+    relationship_status = Column(String(50), nullable=True)  # Active, Prospect, Nurturing, Inactive
     company_description = Column(Text, nullable=True)
     ai_summary = Column(Text, nullable=True)
-    account_health_score = Column(Integer, default=85)  # 0-100 score
-    founded_year = Column(String(20), default="2006")
-    outsourcing_model = Column(String(100), default="Project Based")
-    preferred_regions = Column(String(200), default="Europe, North America, APAC")
+    account_health_score = Column(Integer, nullable=True)  # 0-100 score when assessed
+    founded_year = Column(String(20), nullable=True)
+    outsourcing_model = Column(String(100), nullable=True)
+    preferred_regions = Column(String(200), nullable=True)
     owner_id = Column(
         Integer,
         ForeignKey("users.id", ondelete="SET NULL"),
@@ -375,15 +424,15 @@ class Lead(Base):
     last_name = Column(String(100), nullable=False)
     full_name = Column(String(255), index=True, nullable=False)
     designation = Column(String(255), nullable=False)  # e.g., Executive Producer, Head of Production
-    department = Column(String(150), default="Production")  # Production, Creative, VFX, Management
+    department = Column(String(150), nullable=True)  # Production, Creative, VFX, Management
     linkedin_url = Column(String(500), nullable=True)
     email = Column(String(255), nullable=True)
     phone = Column(String(100), nullable=True)
-    location = Column(String(255), default="London, UK")
+    location = Column(String(255), nullable=True)
     avatar = Column(String(500), nullable=True)
-    relationship_stage = Column(String(100), default="In Conversation")
+    relationship_stage = Column(String(100), nullable=True)
     # Allowed stages: Connected, In Conversation, Follow-up, Prospects, Future Prospects, Connection Pending, DND, No Benefit
-    priority = Column(String(50), default="High")  # High Priority, Medium, Low
+    priority = Column(String(50), nullable=True)  # High Priority, Medium, Low
     is_starred = Column(Boolean, default=False)
     owner_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_by_user_id = Column(
@@ -425,12 +474,12 @@ class Activity(Base):
     company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=False)
     activity_type = Column(String(100), nullable=False)
     # Types: Connection Request, Connection Accepted, LinkedIn Message, LinkedIn Reply, Email Sent, Email Reply, Meeting, Proposal, File Shared, Follow-up, Note, Status Change
-    channel = Column(String(50), default="LinkedIn")  # LinkedIn, Email, Meeting, Phone, System
+    channel = Column(String(50), nullable=True)  # LinkedIn, Email, Meeting, Phone, System
     subject = Column(String(255), nullable=True)
     description = Column(Text, nullable=False)
     metadata_json = Column(Text, nullable=True)  # JSON metadata (e.g. file name, duration, post preview)
     activity_date = Column(DateTime, default=utcnow)
-    created_by = Column(String(100), default="Demo Owner")
+    created_by = Column(String(100), nullable=True)
     created_by_user_id = Column(
         Integer,
         ForeignKey("users.id", ondelete="SET NULL"),
@@ -466,12 +515,12 @@ class Opportunity(Base):
     # Asset subtypes: 2D Asset, 3D Asset
     title = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
-    estimated_value = Column(Float, default=0.0)
-    probability = Column(Integer, default=50)  # 0 to 100%
-    stage = Column(String(100), default="Qualification")  # Discovery, Qualification, In Discussion, Proposal Sent, Pilot/Test, Won, Lost
-    status = Column(String(50), default="Active")  # Active, Won, Lost, Paused
-    fit_score = Column(Integer, default=85)
-    confidence = Column(String(50), default="High")
+    estimated_value = Column(Float, nullable=True)
+    probability = Column(Integer, nullable=True)  # 0 to 100% when assessed
+    stage = Column(String(100), nullable=True)  # Discovery, Qualification, In Discussion, Proposal Sent, Pilot/Test, Won, Lost
+    status = Column(String(50), nullable=True)  # Active, Won, Lost, Paused
+    fit_score = Column(Integer, nullable=True)
+    confidence = Column(String(50), nullable=True)
     why_it_fits = Column(Text, nullable=True)
     suggested_approach = Column(Text, nullable=True)
     next_action = Column(String(255), nullable=True)
@@ -514,10 +563,10 @@ class Task(Base):
     company_id = Column(Integer, ForeignKey("companies.id", ondelete="CASCADE"), nullable=True)
     title = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
-    task_type = Column(String(100), default="Follow-up")
+    task_type = Column(String(100), nullable=True)
     # Types: Overdue Follow-up, Reply Awaiting Response, Connection Request, Meeting to Prepare, Proposal Due, Account Research, General
     due_date = Column(DateTime, nullable=True)
-    priority = Column(String(50), default="High")  # Urgent, High, Medium, Low
+    priority = Column(String(50), nullable=True)  # Urgent, High, Medium, Low
     status = Column(String(50), default="Pending")  # Pending, In Progress, Completed, Cancelled
     owner_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_by_user_id = Column(
@@ -583,8 +632,8 @@ class Signal(Base):
     description = Column(Text, nullable=False)
     source_url = Column(String(500), nullable=True)
     position_role = Column(String(150), nullable=True)  # For hiring: Senior Compositor, VFX Producer, etc.
-    openings_count = Column(Integer, default=1)
-    relevance_score = Column(Integer, default=90)  # 0-100
+    openings_count = Column(Integer, nullable=True)
+    relevance_score = Column(Integer, nullable=True)  # 0-100 when assessed
     signal_date = Column(DateTime, default=utcnow)
     created_by_user_id = Column(
         Integer,
