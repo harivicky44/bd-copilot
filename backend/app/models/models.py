@@ -999,6 +999,7 @@ class AIUsageRecord(Base):
     input_tokens = Column(Integer, nullable=True)
     output_tokens = Column(Integer, nullable=True)
     cached_input_tokens = Column(Integer, nullable=True)
+    cache_creation_input_tokens = Column(Integer, nullable=True)
     reasoning_tokens = Column(Integer, nullable=True)
     total_tokens = Column(Integer, nullable=True)
     estimated_cost_usd = Column(Float, nullable=True)

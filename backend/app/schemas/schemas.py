@@ -1346,6 +1346,11 @@ class NovaChatRequest(BaseModel):
     provider: Optional[str] = Field(default=None, max_length=40)
     model: Optional[str] = Field(default=None, max_length=120)
     source_text: Optional[str] = Field(default=None, max_length=16000)
+    response_format: Optional[str] = Field(
+        default="text",
+        pattern="^(text|json_schema)$",
+    )
+    json_schema: Optional[Dict[str, Any]] = None
 
 class NovaReportAnalysisRequest(NovaChatRequest):
     context_page: str = "reports"

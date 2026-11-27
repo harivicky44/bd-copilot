@@ -18,6 +18,7 @@ from backend.app.ai.credentials import (
     encryption_status,
 )
 from backend.app.ai.errors import AIProviderError, AIUnsupportedProviderError
+from backend.app.ai.anthropic_pricing import estimate_cost_usd as estimate_anthropic_cost
 from backend.app.ai.openai_pricing import estimate_cost_usd as estimate_openai_cost
 from backend.app.ai.pricing import estimate_cost_usd
 from backend.app.ai.registry import get_adapter, list_adapters
@@ -266,10 +267,10 @@ def build_providers_response(
         "spending_policy": serialize_policy(get_usage_policy(db, workspace_id)),
         "notice": (
             "Workspace credentials are encrypted at rest. A provider is contacted "
-            "only for an explicit verification or Nova provider request. Gemini and "
-            "OpenAI are implemented for explicit-text generation; Anthropic remains "
-            "unavailable. There is no automatic provider fallback, and provider "
-            "requests attach no CRM records in Phase 3C."
+            "only for an explicit verification or Nova provider request. Gemini, "
+            "OpenAI and Anthropic Claude are implemented for explicit-text "
+            "generation. There is no automatic provider fallback, and provider "
+            "requests attach no CRM records in Phase 3D."
         ),
     }
 
@@ -737,6 +738,7 @@ def verify_provider(
             input_tokens=result.usage.input_tokens,
             output_tokens=result.usage.output_tokens,
             cached_input_tokens=result.usage.cached_input_tokens,
+            cache_creation_input_tokens=result.usage.cache_creation_input_tokens,
             reasoning_tokens=result.usage.reasoning_tokens,
             total_tokens=result.usage.total_tokens,
             request_source="verification",
@@ -781,7 +783,7 @@ def resolve_selection(
                 "code": "provider_generation_unavailable",
                 "message": (
                     f"{adapter.display_name} generation is not implemented. "
-                    "Gemini and OpenAI are available in Phase 3C."
+                    "Gemini, OpenAI and Anthropic Claude are available in Phase 3D."
                 ),
             },
         )
@@ -873,6 +875,7 @@ def record_usage(
     input_tokens: Optional[int],
     output_tokens: Optional[int],
     cached_input_tokens: Optional[int] = None,
+    cache_creation_input_tokens: Optional[int] = None,
     reasoning_tokens: Optional[int] = None,
     total_tokens: Optional[int] = None,
     estimated_cost_usd: Optional[float] = None,
@@ -892,13 +895,15 @@ def record_usage(
         (input_tokens, "input_tokens"),
         (output_tokens, "output_tokens"),
         (cached_input_tokens, "cached_input_tokens"),
+        (cache_creation_input_tokens, "cache_creation_input_tokens"),
         (reasoning_tokens, "reasoning_tokens"),
         (total_tokens, "total_tokens"),
     ):
         if value is not None and int(value) < 0:
             raise HTTPException(status_code=422, detail=f"{label} cannot be negative.")
     if (
-        cached_input_tokens is not None
+        adapter.provider_key != "anthropic"
+        and cached_input_tokens is not None
         and input_tokens is not None
         and int(cached_input_tokens) > int(input_tokens)
     ):
@@ -912,21 +917,28 @@ def record_usage(
             detail="estimated_cost_usd cannot be negative.",
         )
     safe_metadata = _safe_usage_metadata(usage_metadata) or {}
-    pricing = (
-        estimate_openai_cost(
+    if adapter.provider_key == "openai":
+        pricing = estimate_openai_cost(
             model_id,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             cached_input_tokens=cached_input_tokens,
         )
-        if adapter.provider_key == "openai"
-        else estimate_cost_usd(
+    elif adapter.provider_key == "anthropic":
+        pricing = estimate_anthropic_cost(
+            model_id,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_input_tokens=cached_input_tokens,
+            cache_creation_input_tokens=cache_creation_input_tokens,
+        )
+    else:
+        pricing = estimate_cost_usd(
             model_id,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             cached_input_tokens=cached_input_tokens,
         )
-    )
     if estimated_cost_usd is None and pricing is not None:
         estimated_cost_usd = pricing["estimated_cost_usd"]
         safe_metadata.update(
@@ -946,6 +958,11 @@ def record_usage(
         output_tokens=int(output_tokens) if output_tokens is not None else None,
         cached_input_tokens=(
             int(cached_input_tokens) if cached_input_tokens is not None else None
+        ),
+        cache_creation_input_tokens=(
+            int(cache_creation_input_tokens)
+            if cache_creation_input_tokens is not None
+            else None
         ),
         reasoning_tokens=(
             int(reasoning_tokens) if reasoning_tokens is not None else None
@@ -983,6 +1000,7 @@ def _usage_totals(query) -> dict[str, Any]:
         func.coalesce(func.sum(AIUsageRecord.input_tokens), 0),
         func.coalesce(func.sum(AIUsageRecord.output_tokens), 0),
         func.coalesce(func.sum(AIUsageRecord.cached_input_tokens), 0),
+        func.coalesce(func.sum(AIUsageRecord.cache_creation_input_tokens), 0),
         func.coalesce(func.sum(AIUsageRecord.reasoning_tokens), 0),
         func.coalesce(func.sum(AIUsageRecord.total_tokens), 0),
         func.sum(AIUsageRecord.estimated_cost_usd),
@@ -992,9 +1010,10 @@ def _usage_totals(query) -> dict[str, Any]:
         "input_tokens": int(row[1] or 0),
         "output_tokens": int(row[2] or 0),
         "cached_input_tokens": int(row[3] or 0),
-        "reasoning_tokens": int(row[4] or 0),
-        "total_tokens": int(row[5] or 0),
-        "estimated_cost_usd": float(row[6]) if row[6] is not None else None,
+        "cache_creation_input_tokens": int(row[4] or 0),
+        "reasoning_tokens": int(row[5] or 0),
+        "total_tokens": int(row[6] or 0),
+        "estimated_cost_usd": float(row[7]) if row[7] is not None else None,
     }
 
 
@@ -1011,6 +1030,7 @@ def _usage_breakdown(
             func.coalesce(func.sum(AIUsageRecord.input_tokens), 0),
             func.coalesce(func.sum(AIUsageRecord.output_tokens), 0),
             func.coalesce(func.sum(AIUsageRecord.cached_input_tokens), 0),
+            func.coalesce(func.sum(AIUsageRecord.cache_creation_input_tokens), 0),
             func.coalesce(func.sum(AIUsageRecord.reasoning_tokens), 0),
             func.coalesce(func.sum(AIUsageRecord.total_tokens), 0),
             func.sum(AIUsageRecord.estimated_cost_usd),
@@ -1030,10 +1050,11 @@ def _usage_breakdown(
                 "input_tokens": int(row[2] or 0),
                 "output_tokens": int(row[3] or 0),
                 "cached_input_tokens": int(row[4] or 0),
-                "reasoning_tokens": int(row[5] or 0),
-                "total_tokens": int(row[6] or 0),
+                "cache_creation_input_tokens": int(row[5] or 0),
+                "reasoning_tokens": int(row[6] or 0),
+                "total_tokens": int(row[7] or 0),
                 "estimated_cost_usd": (
-                    float(row[7]) if row[7] is not None else None
+                    float(row[8]) if row[8] is not None else None
                 ),
             }
         )

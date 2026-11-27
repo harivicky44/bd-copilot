@@ -16,6 +16,7 @@ class AIUsageOut(BaseModel):
     input_tokens: Optional[int] = None
     output_tokens: Optional[int] = None
     cached_input_tokens: Optional[int] = None
+    cache_creation_input_tokens: Optional[int] = None
     reasoning_tokens: Optional[int] = None
     total_tokens: Optional[int] = None
     provider_usage: dict = Field(default_factory=dict)
@@ -127,6 +128,7 @@ class AIUsageTotalsOut(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
     cached_input_tokens: int = 0
+    cache_creation_input_tokens: int = 0
     reasoning_tokens: int = 0
     total_tokens: int = 0
     estimated_cost_usd: Optional[float] = None
@@ -139,6 +141,7 @@ class AIUsageBreakdownOut(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
     cached_input_tokens: int = 0
+    cache_creation_input_tokens: int = 0
     reasoning_tokens: int = 0
     total_tokens: int = 0
     estimated_cost_usd: Optional[float] = None

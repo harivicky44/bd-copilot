@@ -33,6 +33,7 @@ from backend.app.services.ai_provider_service import (
 
 DEFAULT_MAX_OUTPUT_TOKENS = 900
 OPENAI_MAX_OUTPUT_TOKENS = 4_096
+ANTHROPIC_MAX_OUTPUT_TOKENS = 4_096
 DEFAULT_THINKING_LEVEL = "low"
 
 _ACTION_INSTRUCTIONS = {
@@ -131,10 +132,15 @@ def build_nova_request(
         max_output_tokens=(
             OPENAI_MAX_OUTPUT_TOKENS
             if provider_key == "openai"
-            else DEFAULT_MAX_OUTPUT_TOKENS
+            else (
+                ANTHROPIC_MAX_OUTPUT_TOKENS
+                if provider_key == "anthropic"
+                else DEFAULT_MAX_OUTPUT_TOKENS
+            )
         ),
         thinking_level=DEFAULT_THINKING_LEVEL,
-        response_format="text",
+        response_format=req.response_format or "text",
+        json_schema=req.json_schema,
     )
 
 
@@ -191,6 +197,9 @@ def _record_provider_usage(
                 input_tokens=usage.input_tokens if usage else None,
                 output_tokens=usage.output_tokens if usage else None,
                 cached_input_tokens=usage.cached_input_tokens if usage else None,
+                cache_creation_input_tokens=(
+                    usage.cache_creation_input_tokens if usage else None
+                ),
                 reasoning_tokens=usage.reasoning_tokens if usage else None,
                 total_tokens=usage.total_tokens if usage else None,
                 request_source=request_source,

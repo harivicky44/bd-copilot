@@ -99,9 +99,8 @@ class NovaCopilotComponent {
 
   static modeControls() {
     const providerOptions = this.providerKeys().map((key) => {
-      const provider = this.providerByKey(key);
       const available = this.providerAvailable(key);
-      const label = provider ? provider.display_name : key;
+      const label = this.providerLabel(key);
       return `<option id="nova-mode-${key}-option" value="${key}" ${this.mode === key ? 'selected' : ''} ${available ? '' : 'disabled'}>
         ${escapeHtml(label)} (external, explicit text only)${available ? '' : ' — configure in Settings'}
       </option>`;
@@ -140,11 +139,17 @@ class NovaCopilotComponent {
   }
 
   static providerKeys() {
-    return ['gemini', 'openai'];
+    return ['gemini', 'openai', 'anthropic'];
   }
 
   static providerByKey(providerKey) {
     return (this.providerState?.providers || []).find((provider) => provider.provider_key === providerKey) || null;
+  }
+
+  static providerLabel(providerKey) {
+    if (providerKey === 'anthropic') return 'Claude';
+    const provider = this.providerByKey(providerKey);
+    return provider ? provider.display_name : providerKey;
   }
 
   static selectedProvider() {
@@ -179,6 +184,9 @@ class NovaCopilotComponent {
   static providerPrivacyNote() {
     if (this.mode === 'openai') {
       return 'OpenAI mode sends only the text in this panel. API content is not used for training by default, but abuse-monitoring logs may be retained for up to 30 days. store=false avoids application-state storage but is not a zero-retention guarantee.';
+    }
+    if (this.mode === 'anthropic') {
+      return 'Claude mode sends only the text in this panel. Anthropic retention depends on your organisation agreement and must not be assumed to be zero; Claude Fable 5.2 requires 30-day retention under current policy. Do not paste confidential client content unless workspace policy allows it.';
     }
     if (this.mode === 'gemini') {
       return "Gemini mode sends only the text in this panel. Google's free tier may use content to improve its products; do not paste confidential client CRM content unless your workspace has approved the paid-tier data policy.";
@@ -221,9 +229,8 @@ class NovaCopilotComponent {
     this.providerKeys().forEach((key) => {
       const option = document.getElementById(`nova-mode-${key}-option`);
       if (!option) return;
-      const provider = this.providerByKey(key);
       const available = this.providerAvailable(key);
-      const label = provider ? provider.display_name : key;
+      const label = this.providerLabel(key);
       option.disabled = !available;
       option.textContent = `${label} (external, explicit text only)${available ? '' : ' — configure in Settings'}`;
     });
@@ -260,7 +267,7 @@ class NovaCopilotComponent {
     }
     const provider = this.providerByKey(value);
     if (!this.providerAvailable(value)) {
-      Toast.show(`${provider?.display_name || value} is not enabled for this workspace. Configure it in Settings.`, 'error');
+      Toast.show(`${this.providerLabel(value)} is not enabled for this workspace. Configure it in Settings.`, 'error');
       this.mode = 'template';
       this.modelId = null;
       this.updateModeControls();
@@ -354,7 +361,7 @@ class NovaCopilotComponent {
       <div class="copilot-card">
         <div class="copilot-card-title"><span>How Nova works here</span></div>
         <p style="font-size: 11.5px; color: var(--text-muted); line-height: 1.55;">
-          Template mode uses local deterministic drafts from workspace CRM records. Gemini and OpenAI
+          Template mode uses local deterministic drafts from workspace CRM records. Gemini, OpenAI and Claude
           provider modes send only the text you explicitly paste into the source box and do not read CRM
           records. Nova cannot access LinkedIn, email or calendars, and it never sends messages. Treat
           every draft as unverified text and review it before use.

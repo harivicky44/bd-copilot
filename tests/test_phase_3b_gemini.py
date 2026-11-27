@@ -796,7 +796,7 @@ def test_nova_template_mode_is_explicit_and_does_not_call_provider(monkeypatch):
     assert fake.interactions.calls == []
 
 
-def test_nova_provider_rejects_disallowed_models_and_unimplemented_providers(monkeypatch):
+def test_nova_provider_rejects_disallowed_models_and_unconfigured_providers(monkeypatch):
     workspace = _new_workspace()
     client = workspace["client"]
     _configure(client)
@@ -827,8 +827,8 @@ def test_nova_provider_rejects_disallowed_models_and_unimplemented_providers(mon
             "custom_message": "Hello",
         },
     )
-    assert anthropic.status_code == 422
-    assert anthropic.json()["detail"]["code"] == "provider_generation_unavailable"
+    assert anthropic.status_code == 409
+    assert anthropic.json()["detail"]["code"] == "provider_not_configured"
     assert fake.interactions.calls == []
 
 

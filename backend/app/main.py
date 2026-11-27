@@ -96,6 +96,7 @@ def _ensure_database_schema() -> None:
             "provider_key",
             "model_id",
             "reasoning_tokens",
+            "cache_creation_input_tokens",
         },
         "ai_usage_policies": {
             "workspace_id",

@@ -15,12 +15,9 @@ from backend.app.ai.credentials import (
     redact_secret,
 )
 from backend.app.ai.errors import (
-    AIProviderAdapterNotImplementedError,
     AIUnsupportedProviderError,
-    AIVerificationUnavailableError,
 )
 from backend.app.ai.registry import get_adapter, provider_keys
-from backend.app.ai.types import AIMessage, AIRequest
 from backend.app.auth.passwords import hash_password
 from backend.app.config import settings
 from backend.app.database import SessionLocal
@@ -214,16 +211,10 @@ def test_provider_registry_excludes_local_inference_and_exposes_capabilities():
     assert adapter.capabilities(adapter.models[0].model_id).reasoning is True
 
     adapter = get_adapter("anthropic")
-    request = AIRequest(
-        model=adapter.models[0].model_id,
-        messages=[AIMessage(role="user", content="hello")],
-    )
-    with pytest.raises(AIProviderAdapterNotImplementedError):
-        adapter.generate(request, SECRET)
-    with pytest.raises(AIProviderAdapterNotImplementedError):
-        adapter.stream(request, SECRET)
-    with pytest.raises(AIVerificationUnavailableError):
-        adapter.verify_connection(SECRET)
+    assert adapter.generation_available is True
+    assert adapter.verification_available is True
+    assert adapter.recommended_default_model == "claude-sonnet-5-5"
+    assert adapter.capabilities(adapter.models[0].model_id).reasoning is True
 
 
 def test_owner_configures_replaces_and_removes_encrypted_credential():
@@ -460,9 +451,11 @@ def test_provider_management_permissions_and_member_visibility():
     assert viewer["client"].get("/api/ai/providers").status_code == 403
 
     assert workspace["client"].get("/api/ai/usage").status_code == 200
-    assert workspace["client"].post(
+    unconfigured = workspace["client"].post(
         "/api/ai/providers/anthropic/verify"
-    ).status_code == 501
+    )
+    assert unconfigured.status_code == 409
+    assert unconfigured.json()["detail"]["code"] == "provider_not_configured"
 
 
 def test_model_allowlist_no_fallback_and_provider_state_transitions():

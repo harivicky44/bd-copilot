@@ -99,7 +99,7 @@ class SettingsPage {
       this.settingsCard({
         icon: '🤖',
         title: 'Nova AI Status',
-        description: 'Template drafts plus optional Gemini or OpenAI provider mode when configured and verified.',
+        description: 'Template drafts plus optional Gemini, OpenAI or Claude provider mode when configured and verified.',
         action: 'View Nova status',
         onclick: 'SettingsPage.openNovaAIDrawer()',
       }),
@@ -641,7 +641,10 @@ class SettingsPage {
             <div style="padding: 9px; background: #F8FAFC; border-radius: 6px;"><div style="font-size: 10px; color: var(--text-muted);">Estimated cost</div><strong>${totals.estimated_cost_usd === null || totals.estimated_cost_usd === undefined ? '—' : `$${Number(totals.estimated_cost_usd).toFixed(4)}`}</strong></div>
           </div>
           <div style="font-size: 10px; color: var(--text-muted);">
-            Cached input: ${Number(totals.cached_input_tokens || 0).toLocaleString()} · Reasoning: ${Number(totals.reasoning_tokens || 0).toLocaleString()}
+            Input: ${Number(totals.input_tokens || 0).toLocaleString()} · Output: ${Number(totals.output_tokens || 0).toLocaleString()}
+          </div>
+          <div style="font-size: 10px; color: var(--text-muted);">
+            Cache read: ${Number(totals.cached_input_tokens || 0).toLocaleString()} · Cache write: ${Number(totals.cache_creation_input_tokens || 0).toLocaleString()} · Reasoning: ${Number(totals.reasoning_tokens || 0).toLocaleString()}
           </div>
           <div class="form-group" style="margin: 0; max-width: 280px;">
             <label class="form-label" for="ai-spending-limit">Monthly spending limit (USD)</label>
@@ -747,7 +750,7 @@ class SettingsPage {
           <div class="service-check-row">
             <div>
               <strong>External model provider</strong>
-              <div style="font-size: 11px; color: var(--text-muted);">Gemini and OpenAI adapters are implemented. A provider is shown as connected only after its workspace credential passes a real verification request. Anthropic is not implemented.</div>
+              <div style="font-size: 11px; color: var(--text-muted);">Gemini, OpenAI and Anthropic Claude adapters are implemented. A provider is shown as connected only after its workspace credential passes a real verification request.</div>
             </div>
             <span class="badge badge-no_benefit">Check provider status</span>
           </div>

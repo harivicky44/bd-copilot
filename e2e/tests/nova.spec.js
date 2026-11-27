@@ -54,7 +54,7 @@ test.describe('Nova and integration honesty', () => {
     await page.waitForSelector('.settings-cards-grid');
     await page.locator('.settings-card', { hasText: 'Nova AI Status' }).click();
     await expect(page.locator('#active-drawer')).toContainText('External model provider');
-    await expect(page.locator('#active-drawer')).toContainText('Gemini and OpenAI adapters are implemented');
+    await expect(page.locator('#active-drawer')).toContainText('Gemini, OpenAI and Anthropic Claude adapters are implemented');
     await expect(page.locator('#active-drawer')).toContainText('Provider / model selection');
     await expect(page.locator('#active-drawer')).toContainText('There is no automatic fallback');
     await page.evaluate(() => DrawerManager.close());

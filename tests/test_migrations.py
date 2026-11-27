@@ -85,7 +85,7 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
     connection = sqlite3.connect(database_path)
     connection.execute("PRAGMA foreign_keys=ON")
 
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0010",)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0011",)
     tables = {
         row[0]
         for row in connection.execute(
@@ -174,6 +174,7 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
         "input_tokens",
         "output_tokens",
         "cached_input_tokens",
+        "cache_creation_input_tokens",
         "reasoning_tokens",
         "total_tokens",
     ):
@@ -216,7 +217,7 @@ def test_existing_database_upgrade_preserves_rows_ids_and_relationships(tmp_path
     connection = sqlite3.connect(database_path)
     connection.execute("PRAGMA foreign_keys=ON")
 
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0010",)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0011",)
     assert connection.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0] == 1
     assert connection.execute("SELECT COUNT(*) FROM workspace_memberships").fetchone()[0] == 1
     assert connection.execute(

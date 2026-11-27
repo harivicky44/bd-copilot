@@ -7,6 +7,8 @@ operator live-verification procedure below has not been executed.
 **Implementation commit:** the Phase 3C commit
 (`feat: complete phase 3c openai nova integration`).
 
+**Later phase:** Anthropic Claude generation and verification were added in Phase 3D. Statements below describe the Phase 3C state; see `docs/PHASE_3D_ANTHROPIC_IMPLEMENTATION.md` for current provider behavior.
+
 **Primary references:** `docs/PHASE_3A_IMPLEMENTATION.md`,
 `docs/PHASE_3B_GEMINI_IMPLEMENTATION.md`,
 `OPENCODE_IMPLEMENTATION_ROADMAP.md`.

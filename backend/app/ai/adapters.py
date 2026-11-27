@@ -1,8 +1,8 @@
 """Common provider adapter contract for Nova.
 
-Gemini and OpenAI implement generation, streaming and verification through the
-same typed interface. Anthropic remains a catalog-only stub. Every adapter is
-registered centrally so route, policy and UI code stay provider-neutral.
+Gemini, OpenAI and Anthropic implement generation, streaming and verification
+through the same typed interface. Every adapter is registered centrally so route,
+policy and UI code stay provider-neutral.
 """
 
 from __future__ import annotations
@@ -772,44 +772,3 @@ class GeminiAdapter(AIProviderAdapter):
             usage=response.usage,
             checked_at=datetime.datetime.now(datetime.timezone.utc),
         )
-
-
-class AnthropicAdapter(AIProviderAdapter):
-    provider_key = "anthropic"
-    display_name = "Anthropic Claude"
-    description = "Anthropic Claude through the Claude API. Cloud-hosted only."
-    credential_format_hint = "Paste an Anthropic API key."
-    models = (
-        model(
-            provider_key=provider_key,
-            model_id="claude-fable-5-2",
-            display_name="Claude Fable 5.2",
-            description="Anthropic's most capable model for demanding technical work.",
-            max_context_tokens=1_000_000,
-            max_output_tokens=128_000,
-        ),
-        model(
-            provider_key=provider_key,
-            model_id="claude-opus-5-5",
-            display_name="Claude Opus 5.5",
-            description="Long-running reasoning and knowledge-work model.",
-            max_context_tokens=1_000_000,
-            max_output_tokens=128_000,
-        ),
-        model(
-            provider_key=provider_key,
-            model_id="claude-sonnet-5-5",
-            display_name="Claude Sonnet 5.5",
-            description="Balanced speed and intelligence for most workloads.",
-            max_context_tokens=1_000_000,
-            max_output_tokens=128_000,
-        ),
-        model(
-            provider_key=provider_key,
-            model_id="claude-haiku-5-5",
-            display_name="Claude Haiku 5.5",
-            description="Fast model for classification, extraction and routing.",
-            max_context_tokens=1_000_000,
-            max_output_tokens=128_000,
-        ),
-    )

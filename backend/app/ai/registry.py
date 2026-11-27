@@ -8,9 +8,9 @@ from __future__ import annotations
 
 from backend.app.ai.adapters import (
     AIProviderAdapter,
-    AnthropicAdapter,
     GeminiAdapter,
 )
+from backend.app.ai.anthropic_adapter import AnthropicAdapter
 from backend.app.ai.errors import AIUnsupportedProviderError
 from backend.app.ai.openai_adapter import OpenAIAdapter
 
