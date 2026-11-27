@@ -74,7 +74,7 @@ def get_intelligence(
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
-    data = get_intelligence_overview(db, ctx.workspace.id)
+    data = get_intelligence_overview(db, ctx.workspace.id, ctx.user.timezone or "UTC")
 
     signal_ids = [
         signal.id
@@ -102,6 +102,10 @@ def get_intelligence(
         linkedin_signals=linkedin_outs,
         smart_recommendations=data["smart_recommendations"],
         market_stats=data["market_stats"],
+        intelligence_items=data["intelligence_items"],
+        active_signals=data["active_signals"],
+        resolved_signals=data["resolved_signals"],
+        rule_based=data["rule_based"],
     )
 
 

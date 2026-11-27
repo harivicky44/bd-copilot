@@ -11,6 +11,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import relationship
 from backend.app.database import Base
@@ -705,7 +706,23 @@ class Task(Base):
 class Goal(Base):
     __tablename__ = "goals"
     __table_args__ = (
-        UniqueConstraint("workspace_id", "goal_key", name="uq_goals_workspace_goal_key"),
+        Index(
+            "uq_goals_workspace_goal_key_shared",
+            "workspace_id",
+            "goal_key",
+            unique=True,
+            sqlite_where=text("owner_user_id IS NULL"),
+        ),
+        Index(
+            "uq_goals_workspace_goal_key_owner",
+            "workspace_id",
+            "goal_key",
+            "owner_user_id",
+            unique=True,
+            sqlite_where=text("owner_user_id IS NOT NULL"),
+        ),
+        Index("ix_goals_workspace_owner", "workspace_id", "owner_user_id"),
+        Index("ix_goals_workspace_active", "workspace_id", "is_active"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -716,11 +733,25 @@ class Goal(Base):
     )
     goal_key = Column(String(100), nullable=False)  # weekly_intro_calls, monthly_test_projects, monthly_new_clients, monthly_revenue, outreach_target, reply_rate_target
     title = Column(String(255), nullable=False)
+    description = Column(Text, nullable=True)
     target_value = Column(Float, default=1.0)
     current_value = Column(Float, default=0.0)
-    period = Column(String(50), default="Monthly")  # Weekly, Monthly, Quarterly, Annual
-    unit = Column(String(50), default="count")  # count, USD, percent
+    period = Column(String(50), default="Monthly")  # Weekly, Monthly, Quarterly, Annual, Custom
+    start_date = Column(DateTime, nullable=True)
+    end_date = Column(DateTime, nullable=True)
+    unit = Column(String(50), default="count")  # count, percent, or supported currency code
+    owner_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     is_active = Column(Boolean, default=True)
+    archived_at = Column(DateTime, nullable=True)
+    archived_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     created_by_user_id = Column(
         Integer,
         ForeignKey("users.id", ondelete="SET NULL"),
@@ -729,6 +760,8 @@ class Goal(Base):
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     workspace = relationship("Workspace", foreign_keys=[workspace_id])
+    owner = relationship("User", foreign_keys=[owner_user_id])
+    archived_by = relationship("User", foreign_keys=[archived_by_user_id])
     created_by_user = relationship("User", foreign_keys=[created_by_user_id])
 
 

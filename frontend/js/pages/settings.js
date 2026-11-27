@@ -202,10 +202,12 @@ class SettingsPage {
     }
   }
 
-  static formatGoalValue(goal) {
-    if (goal.unit === 'USD') return formatMoney(goal.target_value);
-    if (goal.unit === 'percent') return `${goal.target_value}%`;
-    return String(goal.target_value);
+  static formatGoalValue(value, unit) {
+    const currencies = ['USD', 'GBP', 'EUR', 'CAD', 'AUD', 'AED', 'INR', 'JPY', 'NZD', 'SGD'];
+    if (value === null || value === undefined) return 'No data';
+    if (currencies.includes(unit)) return formatDealValue(value, unit);
+    if (unit === 'percent') return `${value}%`;
+    return String(value);
   }
 
   static openGoalsDrawer() {
@@ -215,7 +217,7 @@ class SettingsPage {
       title: 'Business Goals',
       contentHtml: `
         <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 16px;">
-          Targets are workspace-wide. Current progress is calculated from stored CRM data; changing a target does not invent progress.
+          Targets are workspace-wide. Actual progress is calculated from CRM records over each goal's own period; changing a target does not invent progress. Create goals, choose custom periods, assign owners or archive goals in <a href="#reports" onclick="DrawerManager.close()">Reports</a>.
         </p>
         ${goals.length === 0
           ? '<div class="team-empty-state" style="padding: 20px 8px;"><h3>No goals configured</h3><p>This workspace does not have active goals yet.</p></div>'
@@ -224,10 +226,15 @@ class SettingsPage {
                 <div class="form-group" style="margin-bottom: 0;">
                   <label class="form-label" for="goal-target-${goal.id}">${escapeHtml(goal.title)} (${escapeHtml(goal.period || 'Period')})</label>
                   <input id="goal-target-${goal.id}" data-goal-id="${goal.id}" data-goal-original="${Number(goal.target_value || 0)}"
-                         class="form-input" type="number" min="0" step="any"
+                         class="form-input" type="number" min="0.01" step="any"
                          value="${Number(goal.target_value || 0)}" ${canManage ? '' : 'disabled'} />
                   <p style="font-size: 11px; color: var(--text-subtle); margin-top: 4px;">
-                    Current recorded value: ${escapeHtml(this.formatGoalValue({ ...goal, target_value: goal.current_value }))}
+                    Calculated actual: ${escapeHtml(this.formatGoalValue(goal.actual_value, goal.unit))}
+                    ${goal.progress_percentage === null || goal.progress_percentage === undefined ? '' : `(${Number(goal.progress_percentage).toFixed(1)}%)`}
+                    · ${escapeHtml(goal.actual_source || 'Source not recorded')}
+                  </p>
+                  <p style="font-size: 10px; color: var(--text-subtle); margin-top: 2px;">
+                    ${goal.current_value ? `Legacy/manual value retained: ${escapeHtml(this.formatGoalValue(goal.current_value, goal.unit))} (not used as progress)` : 'No legacy manual value.'}
                   </p>
                 </div>
               `).join('')}
@@ -251,8 +258,8 @@ class SettingsPage {
       for (const input of inputs) {
         const original = Number(input.dataset.goalOriginal || 0);
         const value = Number(input.value);
-        if (!Number.isFinite(value) || value < 0) {
-          throw new Error('Goal targets must be zero or a positive number.');
+        if (!Number.isFinite(value) || value <= 0) {
+          throw new Error('Goal targets must be greater than zero.');
         }
         if (value !== original) {
           await ApiService.updateGoal(parseInt(input.dataset.goalId, 10), { target_value: value });

@@ -1,4 +1,5 @@
 import csv
+import datetime
 import io
 from typing import Optional
 
@@ -159,25 +160,112 @@ def export_leads(
 @router.get("/export/reports")
 def export_reports(
     request: Request,
+    period: str = Query("This Month"),
+    start_date: datetime.date | None = Query(None),
+    end_date: datetime.date | None = Query(None),
     ctx: RequestContext = Depends(require_permission(CRM_EXPORT)),
     db: Session = Depends(get_db),
 ):
-    data = calculate_monthly_report(db, ctx.workspace.id)
+    try:
+        data = calculate_monthly_report(
+            db,
+            ctx.workspace.id,
+            period=period,
+            timezone_name=ctx.user.timezone or "UTC",
+            start_date=start_date,
+            end_date=end_date,
+            is_demo=bool(ctx.workspace.is_demo),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(["Metric", "Current", "Target", "Status"])
-    overview = data["month_overview"]
-    writer.writerow(["Revenue", f"${overview['revenue_current']}", f"${overview['revenue_target']}", f"{overview['revenue_percentage']}%"])
-    writer.writerow(["Intro Calls", overview["intro_calls_current"], overview["intro_calls_target"], f"{overview['intro_calls_percentage']}%"])
-    writer.writerow(["Pilot Projects", overview["pilot_projects_current"], overview["pilot_projects_target"], f"{overview['pilot_projects_percentage']}%"])
-    writer.writerow(["New Clients", overview["new_clients_current"], overview["new_clients_target"], f"{overview['new_clients_percentage']}%"])
-    writer.writerow(["Reply Rate", f"{overview['reply_rate_current']}%", "N/A", overview["reply_rate_change"]])
-    health_value = (
-        f"{overview['bd_health_score']}/100"
-        if overview["bd_health_score"] is not None
-        else "No data"
+    writer.writerow(
+        [
+            "Workspace",
+            ctx.workspace.name,
+            "Data classification",
+            "Sample/demonstration data" if ctx.workspace.is_demo else "Live workspace data",
+            "Period",
+            data["period"],
+        ]
     )
-    writer.writerow(["BD Health Score", health_value, "N/A", overview["bd_health_label"]])
+    writer.writerow([])
+    writer.writerow(["Metric", "Current", "Target", "Status / source"])
+    overview = data["month_overview"]
+
+    def value_or_na(value, suffix=""):
+        return "No data" if value is None else f"{value}{suffix}"
+
+    writer.writerow(
+        [
+            "Won opportunity value",
+            value_or_na(overview["revenue_current"]),
+            value_or_na(overview["revenue_target"]),
+            overview["revenue_source"],
+        ]
+    )
+    writer.writerow(
+        [
+            "Intro calls",
+            overview["intro_calls_current"],
+            value_or_na(overview["intro_calls_target"]),
+            overview["intro_calls_source"],
+        ]
+    )
+    writer.writerow(
+        [
+            "Pilot projects",
+            overview["pilot_projects_current"],
+            value_or_na(overview["pilot_projects_target"]),
+            overview["pilot_projects_source"],
+        ]
+    )
+    writer.writerow(
+        [
+            "New clients",
+            overview["new_clients_current"],
+            value_or_na(overview["new_clients_target"]),
+            overview["new_clients_source"],
+        ]
+    )
+    writer.writerow(
+        [
+            "Reply rate",
+            value_or_na(overview["reply_rate_current"], "%"),
+            value_or_na(overview["reply_rate_target"], "%"),
+            overview["reply_rate_source"],
+        ]
+    )
+    writer.writerow(
+        [
+            "BD health score",
+            "Not calculated",
+            "N/A",
+            overview["health_source"],
+        ]
+    )
+    writer.writerow([])
+    writer.writerow(["Value by currency", "Currency", "Amount"])
+    for currency, amount in sorted(data["currency_values"].get("won_value", {}).items()):
+        writer.writerow(["Won opportunity value", currency, amount])
+    for currency, amount in sorted(data["currency_values"].get("pipeline_value", {}).items()):
+        writer.writerow(["Active pipeline value (snapshot)", currency, amount])
+    writer.writerow([])
+    writer.writerow(["Goal", "Metric", "Actual", "Target", "Progress %", "Period", "Status"])
+    for goal in data["goals"]:
+        writer.writerow(
+            [
+                goal["title"],
+                goal.get("metric_key") or goal["goal_key"],
+                value_or_na(goal.get("actual_value")),
+                goal["target_value"],
+                value_or_na(goal.get("progress_percentage")),
+                goal.get("period"),
+                goal.get("status"),
+            ]
+        )
     csv_data = output.getvalue()
 
     record_crm_audit(
@@ -188,7 +276,12 @@ def export_reports(
         action="crm.export.completed",
         entity_type="report",
         entity_id=None,
-        extra={"format": "csv", "row_count": _csv_data_rows(csv_data)},
+        extra={
+            "format": "csv",
+            "row_count": _csv_data_rows(csv_data),
+            "period": data["period"],
+            "demo_workspace": bool(ctx.workspace.is_demo),
+        },
     )
     db.commit()
     return Response(

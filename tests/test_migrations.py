@@ -85,7 +85,7 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
     connection = sqlite3.connect(database_path)
     connection.execute("PRAGMA foreign_keys=ON")
 
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0005",)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0006",)
     tables = {
         row[0]
         for row in connection.execute(
@@ -146,6 +146,10 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
     assert "opportunity_id" in task_columns
     assert "opportunity_id" in activity_columns
     assert connection.execute("SELECT COUNT(*) FROM opportunity_history").fetchone()[0] == 0
+    goal_columns = {
+        row[1] for row in connection.execute('PRAGMA table_info("goals")')
+    }
+    assert {"description", "start_date", "end_date", "owner_user_id", "archived_at", "archived_by_user_id"} <= goal_columns
 
     assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
     connection.close()
@@ -158,7 +162,7 @@ def test_existing_database_upgrade_preserves_rows_ids_and_relationships(tmp_path
     connection = sqlite3.connect(database_path)
     connection.execute("PRAGMA foreign_keys=ON")
 
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0005",)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0006",)
     assert connection.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0] == 1
     assert connection.execute("SELECT COUNT(*) FROM workspace_memberships").fetchone()[0] == 1
     assert connection.execute(
@@ -386,6 +390,12 @@ def test_downgrade_restores_legacy_shape_and_preserves_crm_rows(tmp_path):
     assert "currency" not in opportunity_columns
     assert "outcome_at" not in opportunity_columns
     assert "deleted_at" not in opportunity_columns
+    goal_columns = {
+        row[1] for row in connection.execute('PRAGMA table_info("goals")')
+    }
+    assert "description" not in goal_columns
+    assert "owner_user_id" not in goal_columns
+    assert "archived_at" not in goal_columns
     company_columns = {
         row[1] for row in connection.execute('PRAGMA table_info("companies")')
     }

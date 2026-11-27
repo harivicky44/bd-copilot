@@ -7,10 +7,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.app.auth.dependencies import RequestContext, get_current_workspace
-from backend.app.auth.roles import SETTINGS_MANAGE, SETTINGS_PIPELINE
+from backend.app.auth.roles import GOALS_MANAGE, SETTINGS_MANAGE, SETTINGS_PIPELINE
 from backend.app.crm_constants import is_http_url
 from backend.app.database import get_db
-from backend.app.models.models import Goal, Setting, User
+from backend.app.models.models import Setting, User
+from backend.app.services.analytics_service import calculate_goal_results
 from backend.app.services.audit_service import record_crm_audit
 from backend.app.services.workspace_scope import scoped_query
 from backend.app.time_utils import parse_iana_timezone
@@ -142,7 +143,6 @@ def get_all_settings(
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
-    goals = scoped_query(db, Goal, ctx).all()
     settings = scoped_query(db, Setting, ctx).all()
 
     settings_dict = {}
@@ -152,18 +152,13 @@ def get_all_settings(
         except Exception:
             settings_dict[setting.key] = setting.value_json
 
-    goals_list = [
-        {
-            "id": g.id,
-            "goal_key": g.goal_key,
-            "title": g.title,
-            "target_value": g.target_value,
-            "current_value": g.current_value,
-            "period": g.period,
-            "unit": g.unit,
-        }
-        for g in goals
-    ]
+    goals_list = calculate_goal_results(
+        db,
+        ctx.workspace.id,
+        ctx.user.timezone or "UTC",
+        viewer_user_id=ctx.user.id,
+        can_view_all_individual=GOALS_MANAGE in ctx.permissions,
+    )
 
     return {
         "profile": _safe_profile(ctx.user),

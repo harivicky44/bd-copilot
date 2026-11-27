@@ -1,89 +1,104 @@
 import datetime
 from collections import Counter
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from backend.app.auth.dependencies import RequestContext, get_current_workspace
+from backend.app.auth.roles import GOALS_MANAGE
 from backend.app.database import get_db
-from backend.app.models.models import Activity, Company, Goal, Lead, Task, utcnow
+from backend.app.models.models import Company, Lead, utcnow
 from backend.app.schemas.schemas import (
     ActionItemOut,
     DashboardResponse,
-    GoalOut,
     NovaMorningBrief,
     PipelineSnapshotItem,
     TodayMissionMetrics,
 )
-from backend.app.services.workspace_scope import exclude_archived_parents, scoped_query
+from backend.app.services.analytics_service import (
+    calculate_analytics,
+    calculate_goal_results,
+    resolve_period,
+)
+from backend.app.services.intelligence_service import get_priorities
+from backend.app.services.workspace_scope import scoped_query
 from backend.app.time_utils import local_today_range_naive_utc
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
-
-def _count_tasks(tasks, *, task_type: str, due_before=None) -> int:
-    count = 0
-    for task in tasks:
-        if task_type.lower() not in (task.task_type or "").lower():
-            continue
-        if due_before is not None and (task.due_date is None or task.due_date > due_before):
-            continue
-        count += 1
-    return count
+FOCUS_MINUTES_PER_OPEN_TASK = 25
 
 
 @router.get("", response_model=DashboardResponse)
 def get_dashboard_metrics(
     period: str = Query("This Week", description="Time period filter"),
+    start_date: datetime.date | None = Query(None),
+    end_date: datetime.date | None = Query(None),
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
     now = utcnow()
-    week_ago = now - datetime.timedelta(days=7)
-    _, today_end, _ = local_today_range_naive_utc(
-        ctx.user.timezone or "UTC",
-        now,
-    )
+    timezone_name = ctx.user.timezone or "UTC"
+    try:
+        period_info = resolve_period(period, timezone_name, start_date, end_date)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    tasks = (
-        exclude_archived_parents(scoped_query(db, Task, ctx), Task)
-        .filter(Task.status == "Pending")
-        .all()
+    analytics = calculate_analytics(db, ctx.workspace.id, period_info)
+    goals = calculate_goal_results(
+        db,
+        ctx.workspace.id,
+        timezone_name,
+        viewer_user_id=ctx.user.id,
+        can_view_all_individual=GOALS_MANAGE in ctx.permissions,
     )
+    priorities = get_priorities(db, ctx.workspace.id, timezone_name=timezone_name)
+
+    tasks = analytics["tasks"]
     leads = scoped_query(db, Lead, ctx).all()
-    goals = (
-        scoped_query(db, Goal, ctx)
-        .filter(Goal.is_active.is_(True))
-        .all()
-    )
+    today_start, today_end, _ = local_today_range_naive_utc(timezone_name, now)
 
-    follow_ups = [
+    open_tasks = [
         task
         for task in tasks
+        if task.status in {"Pending", "In Progress"}
+    ]
+    follow_ups_due_today = [
+        task
+        for task in open_tasks
         if "follow" in (task.task_type or "").lower()
         and task.due_date is not None
-        and task.due_date < today_end
+        and today_start <= task.due_date < today_end
     ]
     overdue_follow_ups = [
-        task for task in follow_ups if task.due_date is not None and task.due_date < now
+        task
+        for task in open_tasks
+        if "follow" in (task.task_type or "").lower()
+        and task.due_date is not None
+        and task.due_date < now
     ]
-    meetings_to_prepare = [
-        task for task in tasks if "meeting" in (task.task_type or "").lower()
+    overdue_tasks = [
+        task
+        for task in open_tasks
+        if task.due_date is not None and task.due_date < now
     ]
-    proposals_due = [
-        task for task in tasks if "proposal" in (task.task_type or "").lower()
+    due_today_tasks = [
+        task
+        for task in open_tasks
+        if task.due_date is not None and today_start <= task.due_date < today_end
     ]
-    new_replies = (
-        exclude_archived_parents(scoped_query(db, Activity, ctx), Activity)
-        .filter(
-            Activity.activity_type.in_(["LinkedIn Reply", "Email Reply"]),
-            Activity.activity_date >= week_ago,
-        )
-        .count()
-    )
+    meeting_tasks = [
+        task for task in open_tasks if "meeting" in (task.task_type or "").lower()
+    ]
 
-    focus_minutes = 25 * (
-        len(follow_ups) + len(meetings_to_prepare) + len(proposals_due)
+    new_replies = analytics["metrics"]["replies"]["actual"] or 0
+    intro_meetings = analytics["metrics"]["intro_meetings"]["actual"] or 0
+    proposals = analytics["metrics"]["proposals"]["actual"] or 0
+    closing_soon = analytics["metrics"]["upcoming_close_opportunities"]["actual"] or 0
+    inactive_opportunities = analytics["metrics"]["inactive_opportunities"]["actual"] or 0
+
+    focus_minutes = FOCUS_MINUTES_PER_OPEN_TASK * (
+        len(due_today_tasks) + len(overdue_tasks)
     )
     estimated_focus_time = f"{focus_minutes // 60}h {focus_minutes % 60:02d}m"
 
@@ -91,79 +106,170 @@ def get_dashboard_metrics(
     total_leads = len(leads)
 
     pipeline_snapshot = [
-        PipelineSnapshotItem(stage_key="total_leads", stage_label="Total Leads", count=total_leads, badge_color="#6366F1"),
-        PipelineSnapshotItem(stage_key="connected", stage_label="Connected", count=stage_counts.get("Connected", 0), badge_color="#3B82F6"),
-        PipelineSnapshotItem(stage_key="in_conversation", stage_label="In Conversation", count=stage_counts.get("In Conversation", 0), badge_color="#8B5CF6"),
-        PipelineSnapshotItem(stage_key="follow_up", stage_label="Follow-up", count=stage_counts.get("Follow-up", 0), badge_color="#F59E0B"),
-        PipelineSnapshotItem(stage_key="prospects", stage_label="Prospects", count=stage_counts.get("Prospects", 0), badge_color="#10B981"),
-        # The legacy UI renders a second Prospects card; keep its count tied to
-        # the same real records rather than a fabricated reference number.
-        PipelineSnapshotItem(stage_key="prospects_pool", stage_label="Prospects", count=stage_counts.get("Prospects", 0), badge_color="#10B981"),
-        PipelineSnapshotItem(stage_key="future_prospects", stage_label="Future Prospects", count=stage_counts.get("Future Prospects", 0), badge_color="#06B6D4"),
-        PipelineSnapshotItem(stage_key="connection_pending", stage_label="Connection Pending", count=stage_counts.get("Connection Pending", 0), badge_color="#EC4899"),
-        PipelineSnapshotItem(stage_key="dnd", stage_label="DND", count=stage_counts.get("DND", 0), badge_color="#EF4444"),
-        PipelineSnapshotItem(stage_key="no_benefit", stage_label="No Benefit", count=stage_counts.get("No Benefit", 0), badge_color="#6B7280"),
+        PipelineSnapshotItem(
+            stage_key="total_leads",
+            stage_label="Total Leads",
+            count=total_leads,
+            badge_color="#6366F1",
+        ),
+        PipelineSnapshotItem(
+            stage_key="connected",
+            stage_label="Connected",
+            count=stage_counts.get("Connected", 0),
+            badge_color="#3B82F6",
+        ),
+        PipelineSnapshotItem(
+            stage_key="in_conversation",
+            stage_label="In Conversation",
+            count=stage_counts.get("In Conversation", 0),
+            badge_color="#8B5CF6",
+        ),
+        PipelineSnapshotItem(
+            stage_key="follow_up",
+            stage_label="Follow-up",
+            count=stage_counts.get("Follow-up", 0),
+            badge_color="#F59E0B",
+        ),
+        PipelineSnapshotItem(
+            stage_key="prospects",
+            stage_label="Prospects",
+            count=stage_counts.get("Prospects", 0),
+            badge_color="#10B981",
+        ),
+        PipelineSnapshotItem(
+            stage_key="future_prospects",
+            stage_label="Future Prospects",
+            count=stage_counts.get("Future Prospects", 0),
+            badge_color="#06B6D4",
+        ),
+        PipelineSnapshotItem(
+            stage_key="connection_pending",
+            stage_label="Connection Pending",
+            count=stage_counts.get("Connection Pending", 0),
+            badge_color="#EC4899",
+        ),
+        PipelineSnapshotItem(
+            stage_key="dnd",
+            stage_label="DND",
+            count=stage_counts.get("DND", 0),
+            badge_color="#EF4444",
+        ),
+        PipelineSnapshotItem(
+            stage_key="no_benefit",
+            stage_label="No Benefit",
+            count=stage_counts.get("No Benefit", 0),
+            badge_color="#6B7280",
+        ),
     ]
 
-    goal_outs = []
-    for goal in goals:
-        pct = (goal.current_value / goal.target_value * 100.0) if goal.target_value > 0 else 0.0
-        goal_outs.append(
-            GoalOut(
-                id=goal.id,
-                goal_key=goal.goal_key,
-                title=goal.title,
-                target_value=goal.target_value,
-                current_value=goal.current_value,
-                period=goal.period,
-                unit=goal.unit,
-                is_active=goal.is_active,
-                progress_percentage=round(pct, 1),
-                updated_at=goal.updated_at,
+    company_ids_with_leads = {
+        company_id
+        for (company_id,) in (
+            db.query(Lead.company_id)
+            .filter(
+                Lead.workspace_id == ctx.workspace.id,
+                Lead.deleted_at.is_(None),
             )
+            .distinct()
+            .all()
         )
-
-    research_accounts = (
+        if company_id is not None
+    }
+    companies = (
         scoped_query(db, Company, ctx)
-        .filter(Company.relationship_status.in_(["Prospect", "Nurturing"]))
-        .count()
+        .filter(Company.deleted_at.is_(None))
+        .all()
     )
+    accounts_without_decision_makers = len(
+        [company for company in companies if company.id not in company_ids_with_leads]
+    )
+
     action_items = [
-        ActionItemOut(id=1, title="Overdue Follow-ups", item_type="overdue_followup", count=len(overdue_follow_ups), priority="Urgent", target_route="#relationships", filter_param="follow_up"),
-        ActionItemOut(id=2, title="Replies Awaiting Response", item_type="replies_awaiting", count=stage_counts.get("In Conversation", 0), priority="High", target_route="#relationships", filter_param="in_conversation"),
-        ActionItemOut(id=3, title="Connection Requests", item_type="connection_requests", count=stage_counts.get("Connection Pending", 0), priority="Medium", target_route="#relationships", filter_param="connection_pending"),
-        ActionItemOut(id=4, title="Meetings to Prepare", item_type="meetings_to_prep", count=len(meetings_to_prepare), priority="High", target_route="#relationships", filter_param="in_conversation"),
-        ActionItemOut(id=5, title="Proposals Due", item_type="proposals_due", count=len(proposals_due), priority="Urgent", target_route="#accounts", filter_param="active"),
-        ActionItemOut(id=6, title="Accounts Needing Research", item_type="account_research", count=research_accounts, priority="Medium", target_route="#accounts", filter_param="all"),
+        ActionItemOut(
+            id=1,
+            title="Overdue Follow-ups",
+            item_type="overdue_followup",
+            count=len(overdue_follow_ups),
+            priority="Urgent",
+            target_route="#tasks",
+            filter_param="due=overdue",
+        ),
+        ActionItemOut(
+            id=2,
+            title="Tasks Due Today",
+            item_type="due_today",
+            count=len(due_today_tasks),
+            priority="High",
+            target_route="#tasks",
+            filter_param="due=due_today",
+        ),
+        ActionItemOut(
+            id=3,
+            title="Opportunities Closing in 14 Days",
+            item_type="closing_soon",
+            count=closing_soon,
+            priority="High",
+            target_route="#opportunities",
+            filter_param="status=Active",
+        ),
+        ActionItemOut(
+            id=4,
+            title="Inactive Opportunities",
+            item_type="inactive_opportunity",
+            count=inactive_opportunities,
+            priority="High",
+            target_route="#opportunities",
+            filter_param="status=Active",
+        ),
+        ActionItemOut(
+            id=5,
+            title="Proposals Sent in Period",
+            item_type="proposals",
+            count=proposals,
+            priority="Medium",
+            target_route="#opportunities",
+            filter_param="status=Active",
+        ),
+        ActionItemOut(
+            id=6,
+            title="Accounts Without Decision Makers",
+            item_type="account_research",
+            count=accounts_without_decision_makers,
+            priority="Medium",
+            target_route="#accounts",
+            filter_param="",
+        ),
     ]
 
-    prioritized_leads = sorted(
-        [lead for lead in leads if lead.next_follow_up_at is not None],
-        key=lambda lead: lead.next_follow_up_at,
-    )
-    top_lead = prioritized_leads[0] if prioritized_leads else (leads[0] if leads else None)
-    top_priority = {}
-    recommended_action = "Review the workspace pipeline for the next action."
-    if top_lead is not None:
-        top_company = (
-            top_lead.company
-            if top_lead.company and top_lead.company.workspace_id == ctx.workspace.id
-            else None
-        )
+    if priorities:
+        first = priorities[0]
         top_priority = {
-            "company_name": top_company.company_name if top_company else "",
-            "contact_name": top_lead.full_name,
-            "note": "Review the latest activity and next follow-up for this contact.",
-            "lead_id": top_lead.id,
+            "title": first["title"],
+            "note": first["reason"],
+            "entity_type": first["entity_type"],
+            "entity_id": first["entity_id"],
+            "action_route": first["action_route"],
+            "suggested_action": first["suggested_action"],
+            "severity": first["severity"],
+            "dedupe_key": first["dedupe_key"],
+            "evidence": first["evidence"],
         }
-        recommended_action = f"Review {top_lead.full_name} and the latest workspace activity."
-
-    if len(follow_ups) or len(proposals_due):
-        suggested_focus = ["Clear due follow-ups", "Review pending proposals"]
-    elif total_leads:
-        suggested_focus = ["Review active relationships", "Check the pipeline for stuck stages"]
+        recommended_action = first["suggested_action"]
     else:
-        suggested_focus = ["Add a target account or decision maker to begin"]
+        top_priority = {}
+        recommended_action = "Review the workspace pipeline for the next action."
+
+    suggested_focus = [
+        f"{item.title}: {item.count}"
+        for item in action_items
+        if item.count
+    ][:3]
+    if not suggested_focus:
+        suggested_focus = (
+            ["Review active relationships", "Check the pipeline for stuck stages"]
+            if total_leads
+            else ["Add a target account or decision maker to begin"]
+        )
 
     morning_brief = NovaMorningBrief(
         greeting=(
@@ -172,8 +278,9 @@ def get_dashboard_metrics(
             else "Good morning!"
         ),
         summary=(
-            f"You have {len(follow_ups)} follow-ups due and {new_replies} recent replies "
-            "in this workspace."
+            f"You have {len(overdue_tasks)} overdue task(s) and "
+            f"{len(due_today_tasks)} task(s) due today. "
+            f"{new_replies} reply activity(ies) are recorded in the selected period."
         ),
         top_priority=top_priority,
         suggested_focus=suggested_focus,
@@ -182,16 +289,21 @@ def get_dashboard_metrics(
 
     return DashboardResponse(
         today_mission=TodayMissionMetrics(
-            follow_ups_due=len(follow_ups),
+            follow_ups_due=len(follow_ups_due_today),
             new_replies=new_replies,
-            intro_calls_scheduled=len(meetings_to_prepare),
-            proposals_due=len(proposals_due),
+            intro_calls_scheduled=intro_meetings,
+            proposals_due=proposals,
             estimated_focus_time=estimated_focus_time,
         ),
         pipeline_snapshot=pipeline_snapshot,
         total_leads=total_leads,
-        business_goals=goal_outs,
+        business_goals=goals,
         action_items=action_items,
         morning_brief=morning_brief,
+        metrics=analytics["metrics"],
+        currency_values=analytics["currency_values"],
+        opportunity_analytics=analytics["opportunity_analytics"],
+        priorities=priorities,
+        period_info=analytics["period"],
         date_filter=period,
     )

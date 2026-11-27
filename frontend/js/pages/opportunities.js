@@ -419,6 +419,13 @@ class OpportunitiesPage {
     try {
       const detail = await ApiService.getOpportunityDetail(opportunityId);
       this.currentDetail = detail;
+      // A duplicate hash/render request can arrive after the user has already
+      // opened an edit or outcome modal. Do not replace that active modal.
+      const activeModal = document.getElementById('active-modal');
+      if (activeModal) {
+        if (!activeModal.dataset.detailId) return;
+        if (activeModal.dataset.detailId === String(opportunityId)) return;
+      }
       const canEdit = AppState.canEditRecord(detail);
       const closed = ['Won', 'Lost'].includes(detail.status);
       const history = (detail.stage_history || []).map((event) => `
@@ -497,6 +504,8 @@ class OpportunitiesPage {
           <div class="card" style="margin-top: 12px;"><div class="card-header"><h3 class="card-title">Linked Tasks</h3><a href="#tasks?opportunity_id=${detail.id}" style="font-size: 11px; font-weight: 700;">Open Tasks →</a></div><div class="card-body" style="display: flex; flex-direction: column; gap: 8px;">${tasks || '<p style="font-size: 12px; color: var(--text-muted);">No tasks linked to this opportunity.</p>'}</div></div>
         `,
       });
+      const opened = document.getElementById('active-modal');
+      if (opened) opened.dataset.detailId = String(opportunityId);
     } catch (error) {
       Toast.show(error.message || 'Unable to load opportunity details.', 'error');
     }

@@ -1,7 +1,10 @@
 // Page 1: Mission Control (Dashboard)
 class MissionControlPage {
+  static currentPeriod = 'This Week';
+
   static async render(container, params = {}) {
     NovaCopilotComponent.setContext('mission_control');
+    const period = params.period || this.currentPeriod;
 
     container.innerHTML = `
       <div style="padding: 40px; text-align: center; color: var(--text-muted);">
@@ -11,7 +14,8 @@ class MissionControlPage {
     `;
 
     try {
-      const data = await ApiService.getDashboard(params.period || 'This Week');
+      const data = await ApiService.getDashboard(period);
+      this.currentPeriod = period;
       this.renderContent(container, data);
     } catch (err) {
       container.innerHTML = `
@@ -24,6 +28,10 @@ class MissionControlPage {
     }
   }
 
+  static changePeriod(period) {
+    this.render(App.workspaceContainer(), { period });
+  }
+
   static renderContent(container, data) {
     const today = new Date().toLocaleDateString('en-US', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
     const greeting = data.morning_brief && data.morning_brief.greeting
@@ -32,9 +40,22 @@ class MissionControlPage {
     const goals = data.business_goals || [];
 
     container.innerHTML = `
-      <div class="page-header-block">
-        <h1 class="page-main-title">${escapeHtml(greeting)} 👋</h1>
-        <p class="page-subtitle">${escapeHtml(today)}</p>
+      ${AppState.currentWorkspace && AppState.currentWorkspace.is_demo
+        ? `<div class="card" style="padding: 10px 14px; margin-bottom: 14px; border-left: 4px solid #F59E0B; font-size: 11px; color: var(--text-muted);">
+             <strong>Sample data workspace.</strong> Metrics are calculated from the demonstration records in this workspace and are not live business performance.
+           </div>`
+        : ''}
+      <div class="page-header-block" style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px;">
+        <div>
+          <h1 class="page-main-title">${escapeHtml(greeting)} 👋</h1>
+          <p class="page-subtitle">${escapeHtml(today)} · ${escapeHtml(data.period_info ? data.period_info.label : this.currentPeriod)}</p>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <label style="font-size: 11px; color: var(--text-muted);">Period</label>
+          <select id="mission-period-select" class="form-select" style="width: 150px; font-size: 12px;" onchange="MissionControlPage.changePeriod(this.value)">
+            ${['Today', 'This Week', 'This Month', 'Last Month', 'This Quarter', 'This Year'].map((period) => `<option value="${period}" ${this.currentPeriod === period ? 'selected' : ''}>${period}</option>`).join('')}
+          </select>
+        </div>
       </div>
 
       <!-- Today's Mission Banner -->
@@ -47,7 +68,7 @@ class MissionControlPage {
             <div class="mission-kpi-data">
               <span class="mission-kpi-value">${data.today_mission.follow_ups_due}</span>
               <span class="mission-kpi-label">Follow-ups</span>
-              <span class="mission-kpi-sub">Due Today</span>
+              <span class="mission-kpi-sub">Due today</span>
             </div>
           </div>
 
@@ -56,9 +77,9 @@ class MissionControlPage {
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>
             </div>
             <div class="mission-kpi-data">
-              <span class="mission-kpi-value">${data.today_mission.new_replies}</span>
-              <span class="mission-kpi-label">New Replies</span>
-              <span class="mission-kpi-sub">Unread</span>
+              <span class="mission-kpi-value">${data.metrics.replies && data.metrics.replies.available !== false ? data.metrics.replies.actual : '—'}</span>
+              <span class="mission-kpi-label">Replies</span>
+              <span class="mission-kpi-sub">In selected period</span>
             </div>
           </div>
 
@@ -67,9 +88,9 @@ class MissionControlPage {
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
             </div>
             <div class="mission-kpi-data">
-              <span class="mission-kpi-value">${data.today_mission.intro_calls_scheduled}</span>
-              <span class="mission-kpi-label">Intro Call</span>
-              <span class="mission-kpi-sub">Scheduled</span>
+              <span class="mission-kpi-value">${data.metrics.intro_meetings && data.metrics.intro_meetings.available !== false ? data.metrics.intro_meetings.actual : '—'}</span>
+              <span class="mission-kpi-label">Meetings</span>
+              <span class="mission-kpi-sub">In selected period</span>
             </div>
           </div>
 
@@ -78,9 +99,9 @@ class MissionControlPage {
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
             </div>
             <div class="mission-kpi-data">
-              <span class="mission-kpi-value">${data.today_mission.proposals_due}</span>
-              <span class="mission-kpi-label">Proposal Due</span>
-              <span class="mission-kpi-sub">This Week</span>
+              <span class="mission-kpi-value">${data.metrics.proposals && data.metrics.proposals.available !== false ? data.metrics.proposals.actual : '—'}</span>
+              <span class="mission-kpi-label">Proposals</span>
+              <span class="mission-kpi-sub">Sent in period</span>
             </div>
           </div>
         </div>
@@ -97,6 +118,57 @@ class MissionControlPage {
         </div>
       </div>
 
+      <!-- Calculated KPI strip -->
+      <div class="mission-banner-card" style="margin-bottom: 16px;">
+        <div class="mission-kpis-wrap">
+          ${[
+            ['New Leads', 'new_leads', 'Created in period'],
+            ['Qualified Leads', 'qualified_leads', 'Qualifying history'],
+            ['Intro Meetings', 'intro_meetings', 'Meeting activities'],
+            ['Won Opportunities', 'won_opportunities', 'Won outcomes'],
+            ['Lost Opportunities', 'lost_opportunities', 'Lost outcomes'],
+          ].map(([label, key, sub]) => `
+            <div class="mission-kpi-item">
+              <div class="mission-kpi-data">
+                <span class="mission-kpi-value">${data.metrics[key] && data.metrics[key].available !== false ? data.metrics[key].actual : '—'}</span>
+                <span class="mission-kpi-label">${label}</span>
+                <span class="mission-kpi-sub">${sub}</span>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+        <div style="display: flex; gap: 14px; flex-wrap: wrap; margin-top: 12px; font-size: 11px; color: var(--text-muted);">
+          <span><strong>Pipeline:</strong> ${Object.entries(data.currency_values.pipeline_value || {}).map(([code, value]) => `${escapeHtml(code)} ${escapeHtml(formatDealValue(value, code))}`).join(' • ') || 'No recorded value'}</span>
+          <span><strong>Won value:</strong> ${Object.entries(data.currency_values.won_value || {}).map(([code, value]) => `${escapeHtml(code)} ${escapeHtml(formatDealValue(value, code))}`).join(' • ') || 'No recorded value'}</span>
+        </div>
+      </div>
+
+      ${(data.priorities || []).length
+        ? `<div class="card" style="margin-bottom: 16px;">
+             <div class="card-header">
+               <h3 class="card-title">Evidence-backed priorities</h3>
+               <span style="font-size: 11px; color: var(--text-muted);">Deterministic workspace rules</span>
+             </div>
+             <div class="card-body">
+               <div style="display: flex; flex-direction: column; gap: 8px;">
+                 ${data.priorities.slice(0, 5).map((priority) => `
+                   <div class="action-item-row" title="Dedupe key: ${escapeHtml(priority.dedupe_key || '')}"
+                        onclick="window.location.hash='${escapeHtml(String(priority.action_route || '#mission-control'))}'">
+                     <div class="action-item-left" style="align-items: flex-start;">
+                       <span class="badge ${priority.severity === 'urgent' ? 'badge-high-priority' : priority.severity === 'high' ? 'badge-medium-priority' : 'badge-active'}" style="font-size: 9px; text-transform: uppercase;">${escapeHtml(priority.severity || 'info')}</span>
+                       <div>
+                         <div class="action-item-title">${escapeHtml(priority.title || priority.signal_type || 'Workspace signal')}</div>
+                         <div style="font-size: 10px; color: var(--text-muted); line-height: 1.4;">${escapeHtml(priority.reason || '')}</div>
+                         <div style="font-size: 10px; color: var(--text-subtle); margin-top: 2px;">${escapeHtml(priority.suggested_action || '')}</div>
+                       </div>
+                     </div>
+                   </div>
+                 `).join('')}
+               </div>
+             </div>
+           </div>`
+        : ''}
+
       <!-- 3-Column Mission Grid -->
       <div class="dashboard-grid">
         <!-- 1. Pipeline Snapshot -->
@@ -106,12 +178,12 @@ class MissionControlPage {
               <span>PIPELINE SNAPSHOT</span>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--text-subtle)" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
             </h3>
-            <span style="font-size: 11px; color: var(--text-muted); font-weight: 600;">Trailing 7 days</span>
+            <span style="font-size: 11px; color: var(--text-muted); font-weight: 600;">Current snapshot</span>
           </div>
           <div class="card-body">
             <div class="pipeline-snapshot-grid">
               ${data.pipeline_snapshot.map(item => `
-                <div class="pipeline-pill-card" onclick="window.location.hash='#relationships?stage=${item.stage_key}'">
+                <div class="pipeline-pill-card" onclick="window.location.hash='${item.stage_key === 'total_leads' ? '#relationships' : `#relationships?stage=${item.stage_key}`}'">
                   <div class="pipeline-pill-label" title="${item.stage_label}">${item.stage_label}</div>
                   <div class="pipeline-pill-count">${item.count}</div>
                 </div>
@@ -161,8 +233,11 @@ class MissionControlPage {
           </div>
           <div class="card-body">
             <div class="action-items-list">
-              ${data.action_items.map(item => `
-                <div class="action-item-row" onclick="window.location.hash='${String(item.target_route || '#mission-control').startsWith('#') ? item.target_route : '#mission-control'}?stage=${encodeURIComponent(item.filter_param || '')}'">
+              ${data.action_items.map(item => {
+                const baseRoute = String(item.target_route || '#mission-control').startsWith('#') ? item.target_route : '#mission-control';
+                const target = `${baseRoute}${item.filter_param ? `?${item.filter_param}` : ''}`;
+                return `
+                <div class="action-item-row" onclick="window.location.hash='${escapeHtml(target)}'">
                   <div class="action-item-left">
                     <span class="action-item-icon">
                       ${item.item_type.includes('follow') ? '⏰' : item.item_type.includes('repl') ? '💬' : item.item_type.includes('conn') ? '👥' : item.item_type.includes('meet') ? '📅' : '📄'}
@@ -171,7 +246,8 @@ class MissionControlPage {
                   </div>
                   <span class="action-item-count-badge ${item.priority === 'Urgent' ? 'urgent' : ''}">${item.count}</span>
                 </div>
-              `).join('')}
+              `;
+              }).join('')}
             </div>
 
             <div style="margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border-light);">
@@ -187,29 +263,38 @@ class MissionControlPage {
   }
 
   static renderGoalRow(goal) {
-    const pctRaw = Number(goal.progress_percentage || 0);
-    const pct = Math.max(0, Math.min(100, pctRaw));
-    const isMoney = goal.unit === 'USD';
+    const currencyUnits = ['USD', 'GBP', 'EUR', 'CAD', 'AUD', 'AED', 'INR', 'JPY', 'NZD', 'SGD'];
+    const isCurrency = currencyUnits.includes(goal.unit);
     const isPercent = goal.unit === 'percent';
-    const currentText = isMoney
-      ? formatMoney(goal.current_value)
-      : `${goal.current_value}${isPercent ? '%' : ''}`;
-    const targetText = isMoney
-      ? formatMoney(goal.target_value)
-      : `${goal.target_value}${isPercent ? '%' : ''}`;
+    const actual = goal.actual_available ? goal.actual_value : null;
+    const pctRaw = goal.progress_percentage;
+    const pct = pctRaw === null || pctRaw === undefined ? 0 : Number(pctRaw);
+    const barPct = Math.max(0, Math.min(100, pct));
+    const complete = Boolean(goal.is_complete);
+    const currentText = actual === null
+      ? 'No data'
+      : isCurrency
+        ? formatDealValue(actual, goal.unit)
+        : `${actual}${isPercent ? '%' : ''}`;
+    const targetText = goal.target_value === null || goal.target_value === undefined
+      ? 'No target'
+      : isCurrency
+        ? formatDealValue(goal.target_value, goal.unit)
+        : `${goal.target_value}${isPercent ? '%' : ''}`;
     const icon = String(goal.goal_key || '').includes('revenue')
       ? '<line x1="12" y1="1" x2="12" y2="23"></line><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>'
       : String(goal.goal_key || '').includes('reply')
         ? '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>'
         : '<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon>';
-    const periodTag = goal.period ? `(${goal.period})` : '';
-    const complete = pct >= 100;
-    const sourceLabel = goal.current_value_source === 'user_entered'
-      ? 'Manual progress'
-      : 'Stored progress';
+    const periodTag = goal.calculation_period
+      ? `${goal.calculation_period.start_date} to ${goal.calculation_period.end_date}`
+      : (goal.period || 'Period not recorded');
+    const sourceLabel = goal.actual_source || 'Calculation source not recorded';
+    const statusLabel = goal.status === 'completed' ? 'Complete' : goal.status === 'archived' ? 'Archived' : 'Active';
+    const ownerLabel = goal.owner_name ? ` · ${goal.owner_name}` : ' · Workspace goal';
 
     return `
-      <div class="goal-item-row" title="Progress is the stored goal value, not a live calculation from CRM records.">
+      <div class="goal-item-row" title="${escapeHtml(goal.actual_note || sourceLabel)}">
         <div class="goal-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">${icon}</svg></div>
         <div class="goal-info">
           <div class="goal-top-line">
@@ -219,9 +304,11 @@ class MissionControlPage {
             </span>
           </div>
           <div class="progress-bar-container">
-            <div class="progress-bar-fill ${complete ? 'progress-bar-success' : ''}" style="width: ${pct}%;"></div>
+            <div class="progress-bar-fill ${complete ? 'progress-bar-success' : ''}" style="width: ${barPct}%;"></div>
           </div>
-          <div style="font-size: 9px; color: var(--text-subtle); margin-top: 3px;">${sourceLabel}</div>
+          <div style="font-size: 9px; color: var(--text-subtle); margin-top: 3px;">
+            ${escapeHtml(statusLabel)}${escapeHtml(ownerLabel)} · ${escapeHtml(sourceLabel)}
+          </div>
         </div>
         <div class="goal-check-circle ${complete ? 'completed' : ''}">${complete ? '✓' : ''}</div>
       </div>

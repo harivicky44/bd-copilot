@@ -11,6 +11,8 @@ from backend.app.crm_constants import (
     COMPANY_TARGET_TIERS,
     GOAL_PERIODS,
     GOAL_UNITS,
+    canonical_goal_metric,
+    validate_goal_metric_unit,
     LEAD_PRIORITIES,
     LEAD_STAGES,
     OPPORTUNITY_CONFIDENCES,
@@ -982,13 +984,40 @@ class SignalOut(SignalBase):
 class GoalBase(BaseModel):
     goal_key: str
     title: str
-    target_value: float
-    current_value: float
-    period: str = "Monthly"
-    unit: str = "count"
+    description: Optional[str] = None
+    target_value: Optional[float] = None
+    current_value: Optional[float] = 0.0
+    period: Optional[str] = None
+    start_date: Optional[datetime] = None
+    end_date: Optional[datetime] = None
+    unit: Optional[str] = None
+    owner_user_id: Optional[int] = None
     is_active: bool = True
 
-    @field_validator("target_value", "current_value")
+
+class GoalCreate(GoalBase):
+    target_value: float
+    current_value: float = 0.0
+    period: str = "Monthly"
+    unit: str = "count"
+
+    @field_validator("goal_key")
+    @classmethod
+    def validate_goal_key(cls, value: str) -> str:
+        if canonical_goal_metric(value) is None:
+            raise ValueError(
+                "Unsupported goal metric. Choose a metric with a documented CRM source."
+            )
+        return value
+
+    @field_validator("target_value")
+    @classmethod
+    def validate_target(cls, value: float) -> float:
+        if value <= 0:
+            raise ValueError("Goal target must be greater than zero.")
+        return value
+
+    @field_validator("current_value")
     @classmethod
     def validate_non_negative(cls, value: float) -> float:
         if value < 0:
@@ -1009,13 +1038,43 @@ class GoalBase(BaseModel):
             raise ValueError("Unsupported goal unit.")
         return value
 
+    @model_validator(mode="after")
+    def validate_definition(self):
+        if self.period == "Custom" and (self.start_date is None or self.end_date is None):
+            raise ValueError("Custom goals require both start_date and end_date.")
+        if self.start_date is not None and self.end_date is not None and self.end_date < self.start_date:
+            raise ValueError("Goal end_date must be on or after start_date.")
+        validate_goal_metric_unit(self.goal_key, self.unit)
+        return self
+
+
 class GoalUpdate(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
     target_value: Optional[float] = None
     current_value: Optional[float] = None
     period: Optional[str] = None
+    start_date: Optional[datetime] = None
+    end_date: Optional[datetime] = None
+    unit: Optional[str] = None
+    owner_user_id: Optional[int] = None
     is_active: Optional[bool] = None
 
-    @field_validator("target_value", "current_value")
+    @field_validator("title")
+    @classmethod
+    def validate_title(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and not value.strip():
+            raise ValueError("Goal title cannot be empty.")
+        return value.strip() if value is not None else value
+
+    @field_validator("target_value")
+    @classmethod
+    def validate_target(cls, value: Optional[float]) -> Optional[float]:
+        if value is not None and value <= 0:
+            raise ValueError("Goal target must be greater than zero.")
+        return value
+
+    @field_validator("current_value")
     @classmethod
     def validate_non_negative(cls, value: Optional[float]) -> Optional[float]:
         if value is not None and value < 0:
@@ -1029,12 +1088,41 @@ class GoalUpdate(BaseModel):
             raise ValueError("Unsupported goal period.")
         return value
 
+    @field_validator("unit")
+    @classmethod
+    def validate_unit(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and value not in GOAL_UNITS:
+            raise ValueError("Unsupported goal unit.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_custom_period(self):
+        if self.period == "Custom" and (self.start_date is None or self.end_date is None):
+            raise ValueError("Custom goals require both start_date and end_date.")
+        if self.start_date is not None and self.end_date is not None and self.end_date < self.start_date:
+            raise ValueError("Goal end_date must be on or after start_date.")
+        return self
+
+
 class GoalOut(GoalBase):
     id: int
-    progress_percentage: float = 0.0
+    metric_key: Optional[str] = None
+    actual_value: Optional[float] = None
+    actual_currency: Optional[str] = None
+    actual_source: Optional[str] = None
+    actual_available: bool = False
+    actual_note: Optional[str] = None
+    progress_percentage: Optional[float] = None
+    calculation_period: Optional[Dict[str, Any]] = None
     current_value_source: Optional[str] = None
+    current_value_note: Optional[str] = None
+    owner_name: Optional[str] = None
+    is_complete: bool = False
+    status: str = "active"
+    archived_at: Optional[datetime] = None
     provenance: Dict[str, str] = Field(default_factory=dict)
-    updated_at: datetime
+    audit_events: List[AuditEventOut] = Field(default_factory=list)
+    updated_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -1075,6 +1163,11 @@ class DashboardResponse(BaseModel):
     business_goals: List[GoalOut]
     action_items: List[ActionItemOut]
     morning_brief: NovaMorningBrief
+    metrics: Dict[str, Any] = Field(default_factory=dict)
+    currency_values: Dict[str, Any] = Field(default_factory=dict)
+    opportunity_analytics: Dict[str, Any] = Field(default_factory=dict)
+    priorities: List[Dict[str, Any]] = Field(default_factory=list)
+    period_info: Optional[Dict[str, Any]] = None
     date_filter: str = "This Week"
 
 # --- NOVA INTELLIGENCE SCHEMAS ---
@@ -1088,6 +1181,10 @@ class OpportunityRadarItem(BaseModel):
     recent_signal: str
     signal_days_ago: Optional[int] = None
     outreach_recommendation: str
+    priority_reason: Optional[str] = None
+    evidence: Optional[Dict[str, Any]] = None
+    last_activity_at: Optional[datetime] = None
+    next_action: Optional[str] = None
 
 class IntelligenceCenterResponse(BaseModel):
     today_summary: str
@@ -1096,31 +1193,38 @@ class IntelligenceCenterResponse(BaseModel):
     linkedin_signals: List[SignalOut]
     smart_recommendations: List[Dict[str, Any]]
     market_stats: Dict[str, Any]
+    intelligence_items: List[Dict[str, Any]] = []
+    active_signals: List[Dict[str, Any]] = []
+    resolved_signals: List[Dict[str, Any]] = []
+    rule_based: bool = True
 
 # --- REPORTS SCHEMAS ---
 class MonthOverviewKPI(BaseModel):
-    revenue_current: float
-    revenue_target: float
-    revenue_percentage: float
+    revenue_current: Optional[float] = None
+    revenue_target: Optional[float] = None
+    revenue_currency: Optional[str] = None
+    revenue_percentage: Optional[float] = None
     revenue_source: str = "No goal configured"
-    intro_calls_current: int
-    intro_calls_target: int
-    intro_calls_percentage: float
+    intro_calls_current: int = 0
+    intro_calls_target: Optional[float] = None
+    intro_calls_percentage: Optional[float] = None
     intro_calls_source: str = "No goal configured"
-    pilot_projects_current: int
-    pilot_projects_target: int
-    pilot_projects_percentage: float
+    pilot_projects_current: int = 0
+    pilot_projects_target: Optional[float] = None
+    pilot_projects_percentage: Optional[float] = None
     pilot_projects_source: str = "No goal configured"
-    new_clients_current: int
-    new_clients_target: int
-    new_clients_percentage: float
+    new_clients_current: int = 0
+    new_clients_target: Optional[float] = None
+    new_clients_percentage: Optional[float] = None
     new_clients_source: str = "No goal configured"
-    reply_rate_current: float
-    reply_rate_change: str
+    reply_rate_current: Optional[float] = None
+    reply_rate_target: Optional[float] = None
+    reply_rate_percentage: Optional[float] = None
+    reply_rate_change: str = "No prior-period comparison calculated"
     reply_rate_source: str = "No goal configured"
     bd_health_score: Optional[int] = None
-    bd_health_label: str = "No data"
-    health_source: str = "No account health scores recorded"
+    bd_health_label: str = "Not calculated"
+    health_source: str = "Account health is not calculated in Phase 2E"
 
 class FunnelStage(BaseModel):
     stage_name: str
@@ -1146,12 +1250,13 @@ class ServicePerformance(BaseModel):
     win_rate: float
 
 class OutreachSummary(BaseModel):
-    outreach_target: int
-    completed: int
-    completed_percentage: float
-    follow_ups_pending: int
-    overdue_follow_ups: int
-    new_connections: int
+    outreach_target: int = 0
+    outreach_target_configured: bool = False
+    completed: int = 0
+    completed_percentage: Optional[float] = None
+    follow_ups_pending: int = 0
+    overdue_follow_ups: int = 0
+    new_connections: int = 0
 
 class MonthlyTrendPoint(BaseModel):
     month: str
@@ -1163,7 +1268,12 @@ class MonthlyTrendPoint(BaseModel):
 
 class ReportsResponse(BaseModel):
     period: str
+    period_info: Optional[Dict[str, Any]] = None
     month_overview: MonthOverviewKPI
+    metrics: Dict[str, Any] = Field(default_factory=dict)
+    goals: List[GoalOut] = Field(default_factory=list)
+    currency_values: Dict[str, Any] = Field(default_factory=dict)
+    opportunity_analytics: Dict[str, Any] = Field(default_factory=dict)
     pipeline_funnel: List[FunnelStage]
     engagement: EngagementOverview
     top_regions: List[RegionPerformance]
@@ -1172,6 +1282,7 @@ class ReportsResponse(BaseModel):
     outreach_summary: OutreachSummary
     nova_analysis: List[str]
     recommendations: List[str]
+    data_notes: Dict[str, Any] = Field(default_factory=dict)
 
 # --- SETTINGS SCHEMAS ---
 class SettingsPayload(BaseModel):

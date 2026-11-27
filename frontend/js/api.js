@@ -210,8 +210,14 @@ class ApiService {
   }
 
   // Dashboard
-  static getDashboard(period = 'This Week') {
-    return this.request(`/dashboard?period=${encodeURIComponent(period)}`);
+  static getDashboard(period = 'This Week', startDate = null, endDate = null) {
+    const query = new URLSearchParams();
+    query.set('period', period);
+    if (startDate && endDate) {
+      query.set('start_date', startDate);
+      query.set('end_date', endDate);
+    }
+    return this.request(`/dashboard?${query.toString()}`);
   }
 
   // Leads & Relationships
@@ -378,12 +384,25 @@ class ApiService {
   }
 
   // Goals
-  static getGoals() {
-    return this.request('/goals');
+  static getGoals(params = {}) {
+    const query = new URLSearchParams(params).toString();
+    return this.request(`/goals${query ? `?${query}` : ''}`);
+  }
+
+  static createGoal(data) {
+    return this.request('/goals', { method: 'POST', body: JSON.stringify(data) });
+  }
+
+  static getGoalDetail(goalId) {
+    return this.request(`/goals/${goalId}`);
   }
 
   static updateGoal(goalId, data) {
     return this.request(`/goals/${goalId}`, { method: 'PUT', body: JSON.stringify(data) });
+  }
+
+  static archiveGoal(goalId) {
+    return this.request(`/goals/${goalId}`, { method: 'DELETE' });
   }
 
   // Nova Intelligence
@@ -396,8 +415,14 @@ class ApiService {
   }
 
   // Reports
-  static getReports(period = 'This Month') {
-    return this.request(`/reports?period=${encodeURIComponent(period)}`);
+  static getReports(period = 'This Month', startDate = null, endDate = null) {
+    const query = new URLSearchParams();
+    query.set('period', period);
+    if (startDate && endDate) {
+      query.set('start_date', startDate);
+      query.set('end_date', endDate);
+    }
+    return this.request(`/reports?${query.toString()}`);
   }
 
   // Settings
