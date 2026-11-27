@@ -56,7 +56,7 @@ test.describe('Nova and integration honesty', () => {
     await expect(page.locator('#active-drawer')).toContainText('External model provider');
     await expect(page.locator('#active-drawer')).toContainText('Not connected');
     await expect(page.locator('#active-drawer')).toContainText('Provider / model selection');
-    await expect(page.locator('#active-drawer')).toContainText('Unavailable');
+    await expect(page.locator('#active-drawer')).toContainText('Phase 3A stores encrypted workspace credentials only');
     await page.evaluate(() => DrawerManager.close());
 
     await page.locator('.settings-card', { hasText: 'Integrations' }).click();

@@ -5,6 +5,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import inspect
 from sqlalchemy.orm.exc import StaleDataError
+from backend.app.ai.credentials import CredentialEncryptionUnavailable
 from backend.app.auth.dependencies import get_current_workspace
 from backend.app.auth.permissions import require_permission
 from backend.app.auth.roles import AI_USE
@@ -31,6 +32,7 @@ from backend.app.routes import (
     workspaces,
     invitations,
     audit,
+    ai_providers,
 )
 
 # Initialize database schema
@@ -57,6 +59,9 @@ def _ensure_database_schema() -> None:
         "goals",
         "signals",
         "settings",
+        "ai_provider_credentials",
+        "ai_usage_records",
+        "ai_usage_policies",
     }
     missing_tables = required_tables - tables
     if missing_tables:
@@ -77,6 +82,22 @@ def _ensure_database_schema() -> None:
         "goals": {"workspace_id", "created_by_user_id", "version"},
         "signals": {"workspace_id", "created_by_user_id"},
         "settings": {"workspace_id", "updated_by_user_id"},
+        "ai_provider_credentials": {
+            "workspace_id",
+            "provider_key",
+            "encrypted_secret",
+            "is_enabled",
+        },
+        "ai_usage_records": {
+            "workspace_id",
+            "user_id",
+            "provider_key",
+            "model_id",
+        },
+        "ai_usage_policies": {
+            "workspace_id",
+            "monthly_spending_limit_usd",
+        },
     }
     for table_name, expected_columns in required_columns.items():
         existing_columns = {column["name"] for column in inspector.get_columns(table_name)}
@@ -118,6 +139,22 @@ async def stale_data_handler(request: Request, exc: StaleDataError):
         },
     )
 
+
+@app.exception_handler(CredentialEncryptionUnavailable)
+async def credential_encryption_unavailable_handler(
+    request: Request,
+    exc: CredentialEncryptionUnavailable,
+):
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": {
+                "code": "credential_encryption_unavailable",
+                "message": str(exc),
+            }
+        },
+    )
+
 # Setup CORS
 app.add_middleware(
     CORSMiddleware,
@@ -147,6 +184,7 @@ for router_module in (
     search,
     import_export,
     audit,
+    ai_providers,
 ):
     app.include_router(
         router_module.router,

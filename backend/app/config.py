@@ -1,5 +1,3 @@
-from typing import Optional
-
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -12,8 +10,13 @@ class Settings(BaseSettings):
     # No fixed fallback secret. Generate a local value for each environment.
     SECRET_KEY: str = ""
     DATABASE_URL: str = "sqlite:///./bd_copilot.db"
-    GEMINI_API_KEY: Optional[str] = None
     ENVIRONMENT: str = "development"
+
+    # Workspace AI credentials are encrypted with this environment key ring.
+    # Format: ``version:base64-32-byte-key`` entries, comma/newline separated.
+    # There is deliberately no fallback key.
+    AI_CREDENTIAL_ENCRYPTION_KEYS: str = ""
+    AI_CREDENTIAL_ENCRYPTION_ACTIVE_KEY_VERSION: int = 1
 
     CORS_ORIGINS: str = "http://localhost:8000,http://127.0.0.1:8000"
 

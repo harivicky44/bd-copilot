@@ -515,7 +515,7 @@ class TeamPage {
               <label class="form-label">Entity</label>
               <select id="audit-filter-entity" class="form-select">
                 <option value="">All entities</option>
-                ${['company', 'lead', 'opportunity', 'task', 'activity', 'goal', 'signal', 'setting', 'workspace', 'membership', 'invitation'].map((value) => `<option value="${value}" ${filters.entity_type === value ? 'selected' : ''}>${value}</option>`).join('')}
+                ${['company', 'lead', 'opportunity', 'task', 'activity', 'goal', 'signal', 'setting', 'ai_provider', 'ai_usage_policy', 'workspace', 'membership', 'invitation'].map((value) => `<option value="${value}" ${filters.entity_type === value ? 'selected' : ''}>${value.replace(/_/g, ' ')}</option>`).join('')}
               </select>
             </div>
             <div class="form-group" style="min-width: 170px; margin: 0;">

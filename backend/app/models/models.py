@@ -894,3 +894,139 @@ class Setting(Base):
 
     workspace = relationship("Workspace", foreign_keys=[workspace_id])
     updated_by = relationship("User", foreign_keys=[updated_by_user_id])
+
+
+class AIProviderCredential(Base):
+    """Workspace-scoped provider policy and encrypted credential.
+
+    Only ``encrypted_secret`` contains credential material. The plaintext is
+    never serialized, logged or returned by an API. Removing a credential clears
+    the secret and always disables the provider.
+    """
+
+    __tablename__ = "ai_provider_credentials"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "provider_key",
+            name="uq_ai_provider_credentials_workspace_provider",
+        ),
+        Index(
+            "ix_ai_provider_credentials_workspace_enabled",
+            "workspace_id",
+            "is_enabled",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    workspace_id = Column(
+        Integer,
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    provider_key = Column(String(40), nullable=False)
+    encrypted_secret = Column(Text, nullable=True)
+    encryption_key_version = Column(Integer, nullable=True)
+    is_enabled = Column(Boolean, default=False, nullable=False)
+    allowed_models_json = Column(Text, nullable=False, default="[]")
+    created_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    updated_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+    workspace = relationship("Workspace", foreign_keys=[workspace_id])
+    created_by = relationship("User", foreign_keys=[created_by_user_id])
+    updated_by = relationship("User", foreign_keys=[updated_by_user_id])
+
+
+class AIUsageRecord(Base):
+    """Provider-usage attribution for future Nova calls.
+
+    Phase 3A stores the contract and summary queries only; no provider request
+    creates one of these rows yet.
+    """
+
+    __tablename__ = "ai_usage_records"
+    __table_args__ = (
+        Index("ix_ai_usage_records_workspace_created", "workspace_id", "created_at"),
+        Index(
+            "ix_ai_usage_records_workspace_provider_created",
+            "workspace_id",
+            "provider_key",
+            "created_at",
+        ),
+        Index(
+            "ix_ai_usage_records_workspace_user_created",
+            "workspace_id",
+            "user_id",
+            "created_at",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    workspace_id = Column(
+        Integer,
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    provider_key = Column(String(40), nullable=False)
+    model_id = Column(String(120), nullable=False)
+    request_source = Column(String(80), default="nova", nullable=False)
+    input_tokens = Column(Integer, default=0, nullable=False)
+    output_tokens = Column(Integer, default=0, nullable=False)
+    cached_input_tokens = Column(Integer, default=0, nullable=False)
+    total_tokens = Column(Integer, default=0, nullable=False)
+    estimated_cost_usd = Column(Float, nullable=True)
+    status = Column(String(30), default="success", nullable=False)
+    provider_request_id = Column(String(255), nullable=True)
+    usage_metadata_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+
+    workspace = relationship("Workspace", foreign_keys=[workspace_id])
+    user = relationship("User", foreign_keys=[user_id])
+
+
+class AIUsagePolicy(Base):
+    """Workspace spending policy. Enforcement is deferred to Phase 3F."""
+
+    __tablename__ = "ai_usage_policies"
+
+    id = Column(Integer, primary_key=True, index=True)
+    workspace_id = Column(
+        Integer,
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+    )
+    monthly_spending_limit_usd = Column(Float, nullable=True)
+    currency = Column(String(3), default="USD", nullable=False)
+    hard_limit_enabled = Column(Boolean, default=False, nullable=False)
+    created_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    updated_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+    workspace = relationship("Workspace", foreign_keys=[workspace_id])
+    created_by = relationship("User", foreign_keys=[created_by_user_id])
+    updated_by = relationship("User", foreign_keys=[updated_by_user_id])

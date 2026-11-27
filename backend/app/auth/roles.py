@@ -24,6 +24,7 @@ GOALS_MANAGE = "goals.manage"
 SETTINGS_MANAGE = "settings.manage"
 SETTINGS_PIPELINE = "settings.pipeline"
 AI_USE = "ai.use"
+AI_PROVIDERS_MANAGE = "ai.providers.manage"
 MEMBERS_MANAGE = "members.manage"
 AUDIT_READ = "audit.read"
 WORKSPACE_ARCHIVE = "workspace.archive"
@@ -42,6 +43,7 @@ _OWNER_ADMIN_BASE = frozenset(
         SETTINGS_MANAGE,
         SETTINGS_PIPELINE,
         AI_USE,
+        AI_PROVIDERS_MANAGE,
         MEMBERS_MANAGE,
         AUDIT_READ,
     }

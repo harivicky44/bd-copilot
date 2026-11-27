@@ -1,8 +1,10 @@
 #!/usr/bin/env python
 """Start the FastAPI app against a disposable, fully migrated E2E database."""
 
+import base64
 import json
 import os
+import secrets
 import sys
 from pathlib import Path
 
@@ -26,6 +28,10 @@ os.environ["SECRET_KEY"] = "e2e-only-secret-not-for-production-0123456789"
 os.environ["CORS_ORIGINS"] = f"http://127.0.0.1:{PORT}"
 os.environ["LOGIN_THROTTLE_ATTEMPTS"] = "500"
 os.environ["INVITATION_EXPIRY_DAYS"] = "7"
+os.environ["AI_CREDENTIAL_ENCRYPTION_KEYS"] = (
+    "1:" + base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+)
+os.environ["AI_CREDENTIAL_ENCRYPTION_ACTIVE_KEY_VERSION"] = "1"
 
 if not DATABASE.exists():
     from alembic import command

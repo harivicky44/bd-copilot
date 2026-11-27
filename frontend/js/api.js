@@ -496,6 +496,47 @@ class ApiService {
     return this.request('/ai/company', { method: 'POST', body: JSON.stringify(payload) });
   }
 
+  static getAIProviders() {
+    return this.request('/ai/providers');
+  }
+
+  static updateAIProvider(providerKey, payload) {
+    return this.request(`/ai/providers/${encodeURIComponent(providerKey)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  static deleteAIProviderCredential(providerKey) {
+    return this.request(`/ai/providers/${encodeURIComponent(providerKey)}/credential`, {
+      method: 'DELETE',
+    });
+  }
+
+  static verifyAIProvider(providerKey) {
+    return this.request(`/ai/providers/${encodeURIComponent(providerKey)}/verify`, {
+      method: 'POST',
+    });
+  }
+
+  static validateAISelection(payload) {
+    return this.request('/ai/selection/validate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  static getAIUsage() {
+    return this.request('/ai/usage');
+  }
+
+  static updateAIUsagePolicy(payload) {
+    return this.request('/ai/usage-policy', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  }
+
   // Global Search
   static search(query) {
     return this.request(`/search?q=${encodeURIComponent(query)}`);

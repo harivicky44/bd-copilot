@@ -5,7 +5,9 @@ before ``backend.app.main`` is imported, so imports triggered by test modules
 use the isolated database rather than the developer's real ``bd_copilot.db``.
 """
 
+import base64
 import os
+import secrets
 import shutil
 import tempfile
 from pathlib import Path
@@ -23,6 +25,11 @@ os.environ["ENVIRONMENT"] = "test"
 os.environ["SESSION_COOKIE_SECURE"] = "false"
 os.environ["SESSION_COOKIE_SAMESITE"] = "lax"
 os.environ["DEV_OUTBOX_DIR"] = str(TEST_DB_DIR / "dev_outbox")
+# Generated per test run; never a hardcoded credential-encryption key.
+os.environ["AI_CREDENTIAL_ENCRYPTION_KEYS"] = (
+    "1:" + base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+)
+os.environ["AI_CREDENTIAL_ENCRYPTION_ACTIVE_KEY_VERSION"] = "1"
 
 # The app refuses to start on an unmigrated schema. Run the real migrations
 # against the isolated test database before test modules import the app.

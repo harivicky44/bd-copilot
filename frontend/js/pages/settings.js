@@ -50,6 +50,8 @@ class SettingsPage {
     const canManagePipeline = AppState.can('settings.pipeline');
     const canImport = AppState.can('crm.import');
     const canExport = AppState.can('crm.export');
+    const canUseAI = AppState.can('ai.use');
+    const canManageAI = AppState.can('ai.providers.manage');
 
     const cards = [
       this.settingsCard({
@@ -101,6 +103,15 @@ class SettingsPage {
         action: 'View Nova status',
         onclick: 'SettingsPage.openNovaAIDrawer()',
       }),
+      ...(canUseAI ? [this.settingsCard({
+        icon: '🔐',
+        title: 'AI Providers',
+        description: canManageAI
+          ? 'Configure encrypted workspace credentials, enabled models and spending limits.'
+          : 'Review the AI providers and models enabled for this workspace.',
+        action: canManageAI ? 'Manage providers' : 'View providers',
+        onclick: 'SettingsPage.openAIProvidersDrawer()',
+      })] : []),
       this.settingsCard({
         icon: '🔌',
         title: 'Integrations',
@@ -388,6 +399,283 @@ class SettingsPage {
     });
   }
 
+  static aiProviderState = null;
+
+  static aiProviderStatusMeta(status) {
+    return {
+      not_configured: { label: 'Not configured', color: '#475569', background: '#F1F5F9' },
+      disabled: { label: 'Configured · disabled', color: '#92400E', background: '#FFFBEB' },
+      configured_unverified: { label: 'Configured · unverified', color: '#1D4ED8', background: '#EFF6FF' },
+      connected: { label: 'Connected', color: '#047857', background: '#ECFDF5' },
+    }[status] || { label: status || 'Unknown', color: '#475569', background: '#F1F5F9' };
+  }
+
+  static async openAIProvidersDrawer() {
+    if (!AppState.can('ai.use')) {
+      Toast.show('Your role does not have AI provider access.', 'error');
+      return;
+    }
+    DrawerManager.open({
+      title: 'AI Providers',
+      contentHtml: `
+        <div id="ai-providers-body">
+          <p style="font-size: 12px; color: var(--text-muted);">Loading provider configuration...</p>
+        </div>
+      `,
+    });
+    await SettingsPage.loadAIProviders();
+  }
+
+  static async loadAIProviders() {
+    const box = document.getElementById('ai-providers-body');
+    if (!box) return;
+    box.innerHTML = '<p style="font-size: 12px; color: var(--text-muted);">Loading provider configuration...</p>';
+    try {
+      const data = await ApiService.getAIProviders();
+      let usage = null;
+      if (AppState.can('ai.providers.manage')) {
+        try {
+          usage = await ApiService.getAIUsage();
+        } catch (error) {
+          usage = { error: error.message || 'Usage summary unavailable.' };
+        }
+      }
+      SettingsPage.aiProviderState = data;
+      SettingsPage.renderAIProviders(data, usage);
+    } catch (error) {
+      box.innerHTML = `<p style="font-size: 12px; color: #DC2626;">${escapeHtml(error.message || 'Unable to load AI providers.')}</p>`;
+    }
+  }
+
+  static renderAIProviders(data, usage) {
+    const box = document.getElementById('ai-providers-body');
+    if (!box) return;
+    const canManage = AppState.can('ai.providers.manage');
+    const encryption = data.encryption || {};
+    const encryptionBanner = encryption.configured
+      ? `<div style="padding: 10px 12px; background: #ECFDF5; border-left: 4px solid #10B981; font-size: 11px; color: #065F46; margin-bottom: 12px;">
+          Credentials are encrypted at rest with authenticated encryption. Key version ${escapeHtml(String(encryption.active_key_version || ''))}.
+        </div>`
+      : `<div style="padding: 10px 12px; background: #FFFBEB; border-left: 4px solid #F59E0B; font-size: 11px; color: #92400E; margin-bottom: 12px;">
+          ${escapeHtml(encryption.message || 'Credential encryption is not configured on this server.')}
+          Provider credentials cannot be saved until the server key ring is configured.
+        </div>`;
+
+    const providerCards = (data.providers || []).map((provider) => (
+      SettingsPage.renderAIProviderCard(provider, canManage, encryption.configured)
+    )).join('');
+
+    box.innerHTML = `
+      ${encryptionBanner}
+      <p style="font-size: 11px; color: var(--text-muted); line-height: 1.6; margin-bottom: 14px;">
+        ${escapeHtml(data.notice || '')}
+      </p>
+      <div style="display: flex; flex-direction: column; gap: 12px;">${providerCards}</div>
+      ${canManage ? SettingsPage.renderAIUsagePanel(usage) : ''}
+    `;
+  }
+
+  static renderAIProviderCard(provider, canManage, encryptionConfigured) {
+    const status = SettingsPage.aiProviderStatusMeta(provider.status);
+    const models = provider.available_models || [];
+    const allowed = new Set(provider.allowed_models || []);
+    const visibleModels = canManage
+      ? models
+      : models.filter((model) => allowed.has(model.model_id));
+    const modelRows = visibleModels.map((model, index) => {
+      const inputId = `ai-model-${provider.provider_key}-${index}`;
+      const capabilityText = [
+        `${Number(model.max_context_tokens || 0).toLocaleString()} context`,
+        `${Number(model.max_output_tokens || 0).toLocaleString()} output`,
+        model.supports_streaming ? 'streaming' : null,
+        model.supports_tools ? 'tools' : null,
+        model.supports_json_schema ? 'JSON schema' : null,
+        model.supports_vision ? 'vision' : null,
+      ].filter(Boolean).map((item) => escapeHtml(item)).join(' · ');
+      return `
+        <label for="${inputId}" style="display: flex; gap: 8px; align-items: flex-start; padding: 8px 0; border-top: 1px solid var(--border-light); cursor: ${canManage ? 'pointer' : 'default'};">
+          ${canManage
+            ? `<input id="${inputId}" type="checkbox" data-ai-provider="${escapeHtml(provider.provider_key)}" value="${escapeHtml(model.model_id)}" ${allowed.has(model.model_id) ? 'checked' : ''} style="margin-top: 3px;" />`
+            : `<span style="font-size: 10px; color: ${allowed.has(model.model_id) ? '#047857' : '#94A3B8'}; margin-top: 3px;">${allowed.has(model.model_id) ? '●' : '○'}</span>`}
+          <span style="display: flex; flex-direction: column; gap: 2px;">
+            <span style="font-size: 12px; font-weight: 600;">${escapeHtml(model.display_name)}${model.is_preview ? ' <span style="font-size: 9px; font-weight: 500; color: #92400E;">preview</span>' : ''}</span>
+            <span style="font-size: 10px; color: var(--text-muted);">${escapeHtml(model.description || '')}</span>
+            <span style="font-size: 9px; color: var(--text-subtle);">${capabilityText}</span>
+          </span>
+        </label>
+      `;
+    }).join('');
+
+    const management = canManage
+      ? `
+        <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border-light);">
+          <div class="form-group" style="margin: 0;">
+            <label class="form-label" for="ai-key-${escapeHtml(provider.provider_key)}">${provider.configured ? 'Replace API credential' : 'API credential'}</label>
+            <input id="ai-key-${escapeHtml(provider.provider_key)}" class="form-input" type="password" autocomplete="new-password"
+              placeholder="${provider.configured ? 'Enter a new key to replace the stored credential' : escapeHtml(provider.credential_format_hint || 'Paste provider API key')}"
+              ${encryptionConfigured ? '' : 'disabled'} />
+            <p style="font-size: 10px; color: var(--text-muted); margin-top: 4px;">The credential is sent only to this server and is never displayed again.</p>
+          </div>
+          <label style="display: flex; align-items: center; gap: 6px; font-size: 11px;">
+            <input id="ai-enabled-${escapeHtml(provider.provider_key)}" type="checkbox" ${provider.enabled ? 'checked' : ''} />
+            Enable this provider for workspace members
+          </label>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+            <button class="btn btn-primary btn-sm" type="button" ${encryptionConfigured ? '' : 'disabled'} onclick="SettingsPage.saveAIProvider('${escapeHtml(provider.provider_key)}')">Save provider</button>
+            ${provider.configured ? `<button class="btn btn-secondary btn-sm" type="button" onclick="SettingsPage.confirmRemoveAIProviderCredential('${escapeHtml(provider.provider_key)}')">Remove credential</button>` : ''}
+            <button class="btn btn-secondary btn-sm" type="button" disabled title="${escapeHtml(provider.verification_note || 'Verification unavailable.')}">Verify connection</button>
+          </div>
+          <p style="font-size: 10px; color: var(--text-muted);">${escapeHtml(provider.verification_note || '')}</p>
+        </div>
+      `
+      : `
+        <p style="font-size: 10px; color: var(--text-muted); margin-top: 10px;">
+          ${provider.can_use ? 'Workspace members can use the enabled models shown above.' : 'AI access is not available for your role.'}
+          Provider credentials are managed by the Owner or Admin.
+        </p>
+      `;
+
+    return `
+      <div class="card" style="margin: 0;">
+        <div class="card-header" style="display: flex; justify-content: space-between; gap: 10px; align-items: flex-start;">
+          <div>
+            <h3 class="card-title" style="margin-bottom: 3px;">${escapeHtml(provider.display_name)}</h3>
+            <p style="font-size: 10px; color: var(--text-muted);">${escapeHtml(provider.description || '')}</p>
+          </div>
+          <span style="font-size: 9px; font-weight: 700; padding: 4px 7px; border-radius: 999px; color: ${status.color}; background: ${status.background}; white-space: nowrap;">${escapeHtml(status.label)}</span>
+        </div>
+        <div class="card-body" style="padding-top: 10px;">
+          <div style="display: flex; gap: 16px; flex-wrap: wrap; font-size: 10px; color: var(--text-muted); margin-bottom: 8px;">
+            <span>Credential: <strong>${provider.configured ? 'stored encrypted' : 'not configured'}</strong></span>
+            <span>Workspace use: <strong>${provider.enabled ? 'enabled' : 'disabled'}</strong></span>
+            <span>Permissions: <strong>${provider.can_manage ? 'Owner/Admin management' : 'Member use only'}</strong></span>
+            <span>Verification: <strong>unavailable until Phase 3B</strong></span>
+            ${provider.credential_updated_at ? `<span>Updated: ${escapeHtml(formatDateTime(provider.credential_updated_at))}</span>` : ''}
+          </div>
+          <div style="font-size: 10px; font-weight: 700; color: var(--text-subtle); text-transform: uppercase; letter-spacing: 0.04em; margin-top: 8px;">Models</div>
+          ${modelRows || '<p style="font-size: 11px; color: var(--text-muted);">No models in this catalog.</p>'}
+          ${management}
+        </div>
+      </div>
+    `;
+  }
+
+  static renderAIUsagePanel(usage) {
+    if (!usage || usage.error) {
+      return `<div class="card" style="margin-top: 12px;"><div class="card-body"><p style="font-size: 11px; color: #DC2626;">${escapeHtml(usage && usage.error ? usage.error : 'Usage summary unavailable.')}</p></div></div>`;
+    }
+    const totals = usage.totals || {};
+    const providers = usage.providers || [];
+    const rows = providers.map((provider) => `
+      <tr>
+        <td>${escapeHtml(provider.label || provider.key)}</td>
+        <td style="text-align: right;">${Number(provider.request_count || 0).toLocaleString()}</td>
+        <td style="text-align: right;">${Number(provider.total_tokens || 0).toLocaleString()}</td>
+        <td style="text-align: right;">${provider.estimated_cost_usd === null || provider.estimated_cost_usd === undefined ? '—' : `$${Number(provider.estimated_cost_usd).toFixed(4)}`}</td>
+      </tr>
+    `).join('');
+    const limit = usage.spending_policy && usage.spending_policy.monthly_spending_limit_usd;
+    return `
+      <div class="card" style="margin-top: 12px;">
+        <div class="card-header" style="display: flex; justify-content: space-between; gap: 10px;">
+          <h3 class="card-title">AI Usage This Month</h3>
+          <span class="badge badge-no_benefit" style="font-size: 9px;">Not enforced</span>
+        </div>
+        <div class="card-body" style="display: flex; flex-direction: column; gap: 10px;">
+          <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;">
+            <div style="padding: 9px; background: #F8FAFC; border-radius: 6px;"><div style="font-size: 10px; color: var(--text-muted);">Requests</div><strong>${Number(totals.request_count || 0).toLocaleString()}</strong></div>
+            <div style="padding: 9px; background: #F8FAFC; border-radius: 6px;"><div style="font-size: 10px; color: var(--text-muted);">Tokens</div><strong>${Number(totals.total_tokens || 0).toLocaleString()}</strong></div>
+            <div style="padding: 9px; background: #F8FAFC; border-radius: 6px;"><div style="font-size: 10px; color: var(--text-muted);">Estimated cost</div><strong>${totals.estimated_cost_usd === null || totals.estimated_cost_usd === undefined ? '—' : `$${Number(totals.estimated_cost_usd).toFixed(4)}`}</strong></div>
+          </div>
+          <div class="form-group" style="margin: 0; max-width: 280px;">
+            <label class="form-label" for="ai-spending-limit">Monthly spending limit (USD)</label>
+            <div style="display: flex; gap: 8px;">
+              <input id="ai-spending-limit" class="form-input" type="number" min="0" step="0.01" value="${limit === null || limit === undefined ? '' : escapeHtml(String(limit))}" placeholder="No limit configured" />
+              <button class="btn btn-secondary btn-sm" type="button" onclick="SettingsPage.saveAIUsagePolicy()">Save</button>
+            </div>
+            <p style="font-size: 10px; color: var(--text-muted); margin-top: 4px;">${escapeHtml(usage.notice || 'Limits are stored but not enforced in Phase 3A.')}</p>
+          </div>
+          <table class="data-table">
+            <thead><tr><th>Provider</th><th style="text-align: right;">Requests</th><th style="text-align: right;">Tokens</th><th style="text-align: right;">Estimated cost</th></tr></thead>
+            <tbody>${rows || '<tr><td colspan="4" style="text-align: center; color: var(--text-muted);">No provider usage recorded. Phase 3A makes no external calls.</td></tr>'}</tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  }
+
+  static async saveAIProvider(providerKey) {
+    const models = Array.from(
+      document.querySelectorAll(`input[data-ai-provider="${providerKey}"]:checked`)
+    ).map((input) => input.value);
+    const keyInput = document.getElementById(`ai-key-${providerKey}`);
+    const enabledInput = document.getElementById(`ai-enabled-${providerKey}`);
+    const apiKey = keyInput ? keyInput.value.trim() : '';
+    const payload = {
+      allowed_models: models,
+      is_enabled: Boolean(enabledInput && enabledInput.checked),
+    };
+    if (apiKey) payload.api_key = apiKey;
+    try {
+      await ApiService.updateAIProvider(providerKey, payload);
+      Toast.show('Provider settings saved.', 'success');
+      await SettingsPage.loadAIProviders();
+    } catch (error) {
+      Toast.show(error.message || 'Unable to save provider settings.', 'error');
+    }
+  }
+
+  static confirmRemoveAIProviderCredential(providerKey) {
+    const provider = (SettingsPage.aiProviderState?.providers || []).find(
+      (item) => item.provider_key === providerKey
+    );
+    ModalManager.open({
+      title: 'Remove provider credential',
+      contentHtml: `
+        <p style="font-size: 12px; color: var(--text-muted); line-height: 1.5;">
+          Remove the stored credential for ${escapeHtml(provider?.display_name || providerKey)}?
+          The provider will be disabled immediately. This does not delete CRM records or audit history.
+        </p>
+        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px;">
+          <button class="btn btn-secondary" type="button" onclick="ModalManager.close()">Cancel</button>
+          <button class="btn btn-primary" type="button" onclick="SettingsPage.removeAIProviderCredential('${escapeHtml(providerKey)}')">Remove credential</button>
+        </div>
+      `,
+    });
+  }
+
+  static async removeAIProviderCredential(providerKey) {
+    try {
+      await ApiService.deleteAIProviderCredential(providerKey);
+      ModalManager.close();
+      Toast.show('Provider credential removed.', 'success');
+      await SettingsPage.loadAIProviders();
+    } catch (error) {
+      Toast.show(error.message || 'Unable to remove the credential.', 'error');
+    }
+  }
+
+  static async saveAIUsagePolicy() {
+    const input = document.getElementById('ai-spending-limit');
+    if (!input) return;
+    const raw = String(input.value || '').trim();
+    let limit = null;
+    if (raw) {
+      limit = Number(raw);
+      if (!Number.isFinite(limit) || limit < 0) {
+        Toast.show('Spending limit must be a non-negative number.', 'error');
+        return;
+      }
+    }
+    try {
+      await ApiService.updateAIUsagePolicy({ monthly_spending_limit_usd: limit });
+      Toast.show('Spending limit saved. Enforcement remains unavailable in Phase 3A.', 'success');
+      await SettingsPage.loadAIProviders();
+    } catch (error) {
+      Toast.show(error.message || 'Unable to save the spending limit.', 'error');
+    }
+  }
+
   static openNovaAIDrawer() {
     DrawerManager.open({
       title: 'Nova AI Status',
@@ -403,16 +691,16 @@ class SettingsPage {
           <div class="service-check-row">
             <div>
               <strong>External model provider</strong>
-              <div style="font-size: 11px; color: var(--text-muted);">OpenAI, Anthropic and Gemini adapters are not configured</div>
+              <div style="font-size: 11px; color: var(--text-muted);">No provider is connected. Phase 3A stores encrypted workspace credentials only; provider calls begin in Phase 3B.</div>
             </div>
             <span class="badge badge-dnd">Not connected</span>
           </div>
           <div class="service-check-row">
             <div>
               <strong>Provider / model selection</strong>
-              <div style="font-size: 11px; color: var(--text-muted);">Workspace AI settings are not implemented in this slice</div>
+              <div style="font-size: 11px; color: var(--text-muted);">Workspace allowlists are managed in AI Providers. Credentials are configured but unverified.</div>
             </div>
-            <span class="badge badge-no_benefit">Unavailable</span>
+            <span class="badge badge-no_benefit">Not connected</span>
           </div>
           <div class="service-check-row">
             <div>
@@ -425,6 +713,7 @@ class SettingsPage {
         <p class="team-muted-paragraph" style="margin-top: 14px;">
           Nova output is untrusted plain text. Missing CRM data is reported as missing rather than invented.
         </p>
+        ${AppState.can('ai.use') ? `<button class="btn btn-secondary" type="button" style="margin-top: 10px;" onclick="DrawerManager.close(); SettingsPage.openAIProvidersDrawer()">Open AI Providers</button>` : ''}
       `,
     });
   }
