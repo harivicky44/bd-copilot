@@ -209,6 +209,11 @@ def test_provider_registry_excludes_local_inference_and_exposes_capabilities():
         get_adapter("ollama")
 
     adapter = get_adapter("openai")
+    assert adapter.generation_available is True
+    assert adapter.verification_available is True
+    assert adapter.capabilities(adapter.models[0].model_id).reasoning is True
+
+    adapter = get_adapter("anthropic")
     request = AIRequest(
         model=adapter.models[0].model_id,
         messages=[AIMessage(role="user", content="hello")],
@@ -232,7 +237,7 @@ def test_owner_configures_replaces_and_removes_encrypted_credential():
     assert gemini["status"] == "not_configured"
     assert gemini["can_manage"] is True
     assert gemini["verification_available"] is True
-    assert "no provider is connected" in payload["notice"].lower()
+    assert "no automatic provider fallback" in payload["notice"].lower()
 
     configured = _configure_gemini(client, models=[GEMINI_MODEL])
     assert configured.status_code == 200
@@ -456,7 +461,7 @@ def test_provider_management_permissions_and_member_visibility():
 
     assert workspace["client"].get("/api/ai/usage").status_code == 200
     assert workspace["client"].post(
-        "/api/ai/providers/openai/verify"
+        "/api/ai/providers/anthropic/verify"
     ).status_code == 501
 
 

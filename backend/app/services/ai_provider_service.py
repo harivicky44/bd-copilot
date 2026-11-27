@@ -18,6 +18,7 @@ from backend.app.ai.credentials import (
     encryption_status,
 )
 from backend.app.ai.errors import AIProviderError, AIUnsupportedProviderError
+from backend.app.ai.openai_pricing import estimate_cost_usd as estimate_openai_cost
 from backend.app.ai.pricing import estimate_cost_usd
 from backend.app.ai.registry import get_adapter, list_adapters
 from backend.app.models.models import (
@@ -38,16 +39,12 @@ PROVIDER_CONNECTED = "connected"
 
 USAGE_NOT_ENFORCED = "not_enforced"
 USAGE_NOTICE = (
-    "Spending limits are stored for Phase 3F. They are not enforced and no "
-    "provider request is blocked in Phase 3B."
+    "Spending limits are stored for Phase 3F. They are not enforced, and no "
+    "provider request is blocked."
 )
 VERIFICATION_NOTE = (
     "Connection verification is unavailable until the corresponding provider "
     "adapter is implemented."
-)
-GEMINI_VERIFICATION_NOTE = (
-    "Verification performs one minimal Gemini generation request. It may consume "
-    "a small amount of API quota. No CRM data is sent."
 )
 _SENSITIVE_USAGE_KEYS = (
     "password",
@@ -123,6 +120,7 @@ def _model_payload(adapter) -> list[dict[str, Any]]:
             "supports_json_schema": model.capabilities.json_schema,
             "supports_structured_output": model.capabilities.json_schema,
             "supports_function_calling": model.capabilities.tools,
+            "supports_reasoning": model.capabilities.reasoning,
             "supports_vision": model.capabilities.vision,
             "max_context_tokens": model.capabilities.max_context_tokens,
             "max_output_tokens": model.capabilities.max_output_tokens,
@@ -188,10 +186,15 @@ def provider_payload(
         "can_use": can_use,
         "recommended_default_model": adapter.recommended_default_model,
         "verification_available": bool(adapter.verification_available),
+        "generation_available": bool(adapter.generation_available),
         "verification_status": (
             record.verification_status
             if configured and record is not None
-            else "unavailable"
+            else (
+                "not_configured"
+                if adapter.verification_available
+                else "unavailable"
+            )
         ),
         "verification_checked_at": (
             record.verification_checked_at.replace(tzinfo=datetime.timezone.utc)
@@ -199,6 +202,9 @@ def provider_payload(
             else None
         ),
         "verification_model": record.verification_model if configured else None,
+        "verification_request_id": (
+            record.verification_request_id if configured else None
+        ),
         "verification_error_code": (
             record.verification_error_code if configured else None
         ),
@@ -206,7 +212,7 @@ def provider_payload(
             record.verification_error_message if configured else None
         ),
         "verification_note": (
-            GEMINI_VERIFICATION_NOTE
+            adapter.verification_note
             if adapter.verification_available
             else VERIFICATION_NOTE
         ),
@@ -259,9 +265,11 @@ def build_providers_response(
         "providers": providers,
         "spending_policy": serialize_policy(get_usage_policy(db, workspace_id)),
         "notice": (
-            "Phase 3A stores workspace credentials and allowlists only. No provider "
-            "is connected, no external AI request is made, and no CRM data leaves "
-            "this application."
+            "Workspace credentials are encrypted at rest. A provider is contacted "
+            "only for an explicit verification or Nova provider request. Gemini and "
+            "OpenAI are implemented for explicit-text generation; Anthropic remains "
+            "unavailable. There is no automatic provider fallback, and provider "
+            "requests attach no CRM records in Phase 3C."
         ),
     }
 
@@ -585,7 +593,10 @@ def verify_provider(
             status_code=409,
             detail={
                 "code": "no_models_enabled",
-                "message": "Enable at least one Gemini model before verifying the connection.",
+                "message": (
+                    f"Enable at least one {adapter.display_name} model before "
+                    "verifying the connection."
+                ),
             },
         )
     if adapter.get_model(selected) is None:
@@ -593,7 +604,7 @@ def verify_provider(
             status_code=422,
             detail={
                 "code": "unsupported_model",
-                "message": "The selected model is not in the Gemini catalog.",
+                "message": "The selected model is not in this provider catalog.",
             },
         )
     if selected not in allowed:
@@ -660,7 +671,7 @@ def verify_provider(
         record.verification_model = selected
         record.verification_error_code = "provider_error"
         record.verification_error_message = (
-            "Gemini verification failed safely."
+            f"{adapter.display_name} verification failed safely."
         )
         record.updated_by_user_id = actor_user_id
         record.updated_at = utcnow()
@@ -684,7 +695,7 @@ def verify_provider(
             status_code=502,
             detail={
                 "code": "provider_verification_failed",
-                "message": "Gemini verification failed safely.",
+                "message": f"{adapter.display_name} verification failed safely.",
             },
         ) from exc
 
@@ -726,6 +737,7 @@ def verify_provider(
             input_tokens=result.usage.input_tokens,
             output_tokens=result.usage.output_tokens,
             cached_input_tokens=result.usage.cached_input_tokens,
+            reasoning_tokens=result.usage.reasoning_tokens,
             total_tokens=result.usage.total_tokens,
             request_source="verification",
             status="success",
@@ -745,8 +757,11 @@ def verify_provider(
         "checked_at": checked_at,
         "usage_recorded": usage_recorded,
         "message": (
-            "Gemini responded successfully to a minimal verification request. "
-            "The request may have consumed a small amount of API quota."
+            adapter.verification_success_message
+            or (
+                f"{adapter.display_name} responded successfully to a minimal "
+                "verification request. The request may have incurred API usage charges."
+            )
         ),
     }
 
@@ -759,6 +774,17 @@ def resolve_selection(
     model_id: str,
 ) -> dict[str, Any]:
     adapter = _adapter_or_422(provider_key)
+    if not adapter.generation_available:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "provider_generation_unavailable",
+                "message": (
+                    f"{adapter.display_name} generation is not implemented. "
+                    "Gemini and OpenAI are available in Phase 3C."
+                ),
+            },
+        )
     selected_model = adapter.get_model(str(model_id or "").strip())
     if selected_model is None:
         raise HTTPException(
@@ -847,6 +873,7 @@ def record_usage(
     input_tokens: Optional[int],
     output_tokens: Optional[int],
     cached_input_tokens: Optional[int] = None,
+    reasoning_tokens: Optional[int] = None,
     total_tokens: Optional[int] = None,
     estimated_cost_usd: Optional[float] = None,
     request_source: str = "nova",
@@ -865,6 +892,7 @@ def record_usage(
         (input_tokens, "input_tokens"),
         (output_tokens, "output_tokens"),
         (cached_input_tokens, "cached_input_tokens"),
+        (reasoning_tokens, "reasoning_tokens"),
         (total_tokens, "total_tokens"),
     ):
         if value is not None and int(value) < 0:
@@ -884,11 +912,20 @@ def record_usage(
             detail="estimated_cost_usd cannot be negative.",
         )
     safe_metadata = _safe_usage_metadata(usage_metadata) or {}
-    pricing = estimate_cost_usd(
-        model_id,
-        input_tokens=input_tokens,
-        output_tokens=output_tokens,
-        cached_input_tokens=cached_input_tokens,
+    pricing = (
+        estimate_openai_cost(
+            model_id,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_input_tokens=cached_input_tokens,
+        )
+        if adapter.provider_key == "openai"
+        else estimate_cost_usd(
+            model_id,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cached_input_tokens=cached_input_tokens,
+        )
     )
     if estimated_cost_usd is None and pricing is not None:
         estimated_cost_usd = pricing["estimated_cost_usd"]
@@ -909,6 +946,9 @@ def record_usage(
         output_tokens=int(output_tokens) if output_tokens is not None else None,
         cached_input_tokens=(
             int(cached_input_tokens) if cached_input_tokens is not None else None
+        ),
+        reasoning_tokens=(
+            int(reasoning_tokens) if reasoning_tokens is not None else None
         ),
         total_tokens=int(total_tokens) if total_tokens is not None else None,
         estimated_cost_usd=estimated_cost_usd,
@@ -943,6 +983,7 @@ def _usage_totals(query) -> dict[str, Any]:
         func.coalesce(func.sum(AIUsageRecord.input_tokens), 0),
         func.coalesce(func.sum(AIUsageRecord.output_tokens), 0),
         func.coalesce(func.sum(AIUsageRecord.cached_input_tokens), 0),
+        func.coalesce(func.sum(AIUsageRecord.reasoning_tokens), 0),
         func.coalesce(func.sum(AIUsageRecord.total_tokens), 0),
         func.sum(AIUsageRecord.estimated_cost_usd),
     ).one()
@@ -951,8 +992,9 @@ def _usage_totals(query) -> dict[str, Any]:
         "input_tokens": int(row[1] or 0),
         "output_tokens": int(row[2] or 0),
         "cached_input_tokens": int(row[3] or 0),
-        "total_tokens": int(row[4] or 0),
-        "estimated_cost_usd": float(row[5]) if row[5] is not None else None,
+        "reasoning_tokens": int(row[4] or 0),
+        "total_tokens": int(row[5] or 0),
+        "estimated_cost_usd": float(row[6]) if row[6] is not None else None,
     }
 
 
@@ -969,6 +1011,7 @@ def _usage_breakdown(
             func.coalesce(func.sum(AIUsageRecord.input_tokens), 0),
             func.coalesce(func.sum(AIUsageRecord.output_tokens), 0),
             func.coalesce(func.sum(AIUsageRecord.cached_input_tokens), 0),
+            func.coalesce(func.sum(AIUsageRecord.reasoning_tokens), 0),
             func.coalesce(func.sum(AIUsageRecord.total_tokens), 0),
             func.sum(AIUsageRecord.estimated_cost_usd),
         )
@@ -987,9 +1030,10 @@ def _usage_breakdown(
                 "input_tokens": int(row[2] or 0),
                 "output_tokens": int(row[3] or 0),
                 "cached_input_tokens": int(row[4] or 0),
-                "total_tokens": int(row[5] or 0),
+                "reasoning_tokens": int(row[5] or 0),
+                "total_tokens": int(row[6] or 0),
                 "estimated_cost_usd": (
-                    float(row[6]) if row[6] is not None else None
+                    float(row[7]) if row[7] is not None else None
                 ),
             }
         )

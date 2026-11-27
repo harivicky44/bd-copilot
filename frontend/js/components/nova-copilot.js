@@ -98,10 +98,17 @@ class NovaCopilotComponent {
   }
 
   static modeControls() {
-    const gemini = this.geminiProvider();
-    const available = Boolean(gemini && gemini.enabled && (gemini.allowed_models || []).length);
-    const modelOptions = (gemini?.allowed_models || []).map((modelId) => {
-      const descriptor = (gemini.available_models || []).find((model) => model.model_id === modelId);
+    const providerOptions = this.providerKeys().map((key) => {
+      const provider = this.providerByKey(key);
+      const available = this.providerAvailable(key);
+      const label = provider ? provider.display_name : key;
+      return `<option id="nova-mode-${key}-option" value="${key}" ${this.mode === key ? 'selected' : ''} ${available ? '' : 'disabled'}>
+        ${escapeHtml(label)} (external, explicit text only)${available ? '' : ' — configure in Settings'}
+      </option>`;
+    }).join('');
+    const provider = this.selectedProvider();
+    const modelOptions = (provider?.allowed_models || []).map((modelId) => {
+      const descriptor = (provider.available_models || []).find((model) => model.model_id === modelId);
       const label = descriptor ? descriptor.display_name : modelId;
       return `<option value="${escapeHtml(modelId)}" ${this.modelId === modelId ? 'selected' : ''}>${escapeHtml(label)}${descriptor?.is_preview ? ' (preview)' : ''}</option>`;
     }).join('');
@@ -111,13 +118,11 @@ class NovaCopilotComponent {
         <div class="form-group" style="margin: 0 0 8px 0;">
           <select id="nova-mode-select" class="form-select" onchange="NovaCopilotComponent.changeMode(this.value)">
             <option value="template" ${this.mode === 'template' ? 'selected' : ''}>Template (local, CRM-aware)</option>
-            <option id="nova-mode-gemini-option" value="gemini" ${this.mode === 'gemini' ? 'selected' : ''} ${available ? '' : 'disabled'}>
-              Gemini (external, explicit text only)${available ? '' : ' — configure in Settings'}
-            </option>
+            ${providerOptions}
           </select>
         </div>
         <div id="nova-mode-note" style="font-size: 10px; color: var(--text-muted); line-height: 1.5;">${escapeHtml(this.modeNote())}</div>
-        <div id="nova-gemini-controls" style="display: ${this.mode === 'gemini' ? 'block' : 'none'}; margin-top: 9px;">
+        <div id="nova-provider-controls" style="display: ${this.mode === 'template' ? 'none' : 'block'}; margin-top: 9px;">
           <div class="form-group" style="margin: 0 0 7px 0;">
             <label class="form-label" for="nova-model-select">Approved model</label>
             <select id="nova-model-select" class="form-select" onchange="NovaCopilotComponent.changeModel(this.value)">
@@ -126,31 +131,59 @@ class NovaCopilotComponent {
           </div>
           <div class="form-group" style="margin: 0;">
             <label class="form-label" for="nova-source-text">Source text (optional unless requesting a record summary)</label>
-            <textarea id="nova-source-text" class="form-input" rows="4" placeholder="Paste synthetic or manually entered notes. Nova will not read CRM records in Gemini mode." oninput="NovaCopilotComponent.updateSourceText(this.value)">${escapeHtml(this.sourceText)}</textarea>
+            <textarea id="nova-source-text" class="form-input" rows="4" placeholder="Paste synthetic or manually entered notes. Nova will not read CRM records in provider mode." oninput="NovaCopilotComponent.updateSourceText(this.value)">${escapeHtml(this.sourceText)}</textarea>
           </div>
-          <p style="font-size: 9.5px; color: #92400E; line-height: 1.45; margin-top: 6px;">
-            Gemini mode sends only the text in this panel. Google's free tier may use content to improve its products; do not paste confidential client CRM content unless your workspace has approved the paid-tier data policy.
-          </p>
+          <p id="nova-provider-privacy-note" style="font-size: 9.5px; color: #92400E; line-height: 1.45; margin-top: 6px;">${escapeHtml(this.providerPrivacyNote())}</p>
         </div>
       </div>
     `;
   }
 
-  static geminiProvider() {
-    return (this.providerState?.providers || []).find((provider) => provider.provider_key === 'gemini') || null;
+  static providerKeys() {
+    return ['gemini', 'openai'];
+  }
+
+  static providerByKey(providerKey) {
+    return (this.providerState?.providers || []).find((provider) => provider.provider_key === providerKey) || null;
+  }
+
+  static selectedProvider() {
+    if (this.mode === 'template') return null;
+    return this.providerByKey(this.mode);
+  }
+
+  static providerAvailable(providerKey) {
+    const provider = this.providerByKey(providerKey);
+    return Boolean(
+      provider
+      && provider.enabled
+      && provider.generation_available !== false
+      && (provider.allowed_models || []).length
+    );
   }
 
   static modeNote() {
     if (this.mode === 'template') {
       return 'Template mode uses local deterministic drafts from workspace CRM records. It makes no external AI request.';
     }
-    const provider = this.geminiProvider();
-    if (!provider) return 'Checking Gemini availability...';
-    if (!provider.configured) return 'Gemini is not configured. Ask a workspace Owner or Admin to configure it.';
-    if (!provider.enabled) return 'Gemini is disabled for this workspace.';
-    if (!(provider.allowed_models || []).length) return 'No Gemini model is enabled for this workspace.';
+    const provider = this.selectedProvider();
+    if (!provider) return `Checking ${this.mode} availability...`;
+    if (!provider.configured) return `${provider.display_name} is not configured. Ask a workspace Owner or Admin to configure it.`;
+    if (!provider.enabled) return `${provider.display_name} is disabled for this workspace.`;
+    if (!(provider.allowed_models || []).length) return `No ${provider.display_name} model is enabled for this workspace.`;
+    if (provider.generation_available === false) return `${provider.display_name} generation is not implemented.`;
     const status = String(provider.status || 'configured').replace(/_/g, ' ');
-    return `Gemini is ${status}. Only the text in this panel is sent.`;
+    return `${provider.display_name} is ${status}. Only the text in this panel is sent; no CRM records are read.`;
+  }
+
+  static providerPrivacyNote() {
+    if (this.mode === 'openai') {
+      return 'OpenAI mode sends only the text in this panel. API content is not used for training by default, but abuse-monitoring logs may be retained for up to 30 days. store=false avoids application-state storage but is not a zero-retention guarantee.';
+    }
+    if (this.mode === 'gemini') {
+      return "Gemini mode sends only the text in this panel. Google's free tier may use content to improve its products; do not paste confidential client CRM content unless your workspace has approved the paid-tier data policy.";
+    }
+    return 'Provider mode sends only the explicit text in this panel. No CRM records are read automatically.';
   }
 
   static async loadProviderOptions() {
@@ -158,43 +191,50 @@ class NovaCopilotComponent {
     try {
       const state = await ApiService.getAIProviders();
       this.providerState = state;
-      const gemini = this.geminiProvider();
-      if (gemini && (gemini.allowed_models || []).length) {
-        if (!gemini.allowed_models.includes(this.modelId)) {
-          this.modelId = gemini.allowed_models[0];
-        }
-      } else {
+      if (this.mode !== 'template' && !this.providerAvailable(this.mode)) {
+        this.mode = 'template';
+      }
+      if (this.mode === 'template') {
         this.modelId = null;
-        if (this.mode === 'gemini') this.mode = 'template';
+      } else {
+        const provider = this.selectedProvider();
+        if (!provider?.allowed_models?.includes(this.modelId)) {
+          this.modelId = provider?.allowed_models?.[0] || null;
+        }
+        this.providerKey = this.mode;
       }
       this.updateModeControls();
     } catch (error) {
       this.providerState = null;
-      if (this.mode === 'gemini') this.mode = 'template';
+      this.mode = 'template';
+      this.modelId = null;
       this.updateModeControls();
     }
   }
 
   static updateModeControls() {
     const select = document.getElementById('nova-mode-select');
-    const option = document.getElementById('nova-mode-gemini-option');
-    const controls = document.getElementById('nova-gemini-controls');
+    const controls = document.getElementById('nova-provider-controls');
     const note = document.getElementById('nova-mode-note');
+    const privacyNote = document.getElementById('nova-provider-privacy-note');
     const modelSelect = document.getElementById('nova-model-select');
-    const gemini = this.geminiProvider();
-    const available = Boolean(
-      gemini && gemini.enabled && (gemini.allowed_models || []).length
-    );
-    if (select) select.value = this.mode;
-    if (option) {
+    this.providerKeys().forEach((key) => {
+      const option = document.getElementById(`nova-mode-${key}-option`);
+      if (!option) return;
+      const provider = this.providerByKey(key);
+      const available = this.providerAvailable(key);
+      const label = provider ? provider.display_name : key;
       option.disabled = !available;
-      option.textContent = `Gemini (external, explicit text only)${available ? '' : ' — configure in Settings'}`;
-    }
-    if (controls) controls.style.display = this.mode === 'gemini' ? 'block' : 'none';
+      option.textContent = `${label} (external, explicit text only)${available ? '' : ' — configure in Settings'}`;
+    });
+    if (select) select.value = this.mode;
+    if (controls) controls.style.display = this.mode === 'template' ? 'none' : 'block';
     if (note) note.textContent = this.modeNote();
-    if (modelSelect && gemini) {
-      const options = (gemini.allowed_models || []).map((modelId) => {
-        const descriptor = (gemini.available_models || []).find((model) => model.model_id === modelId);
+    if (privacyNote) privacyNote.textContent = this.providerPrivacyNote();
+    const provider = this.selectedProvider();
+    if (modelSelect) {
+      const options = (provider?.allowed_models || []).map((modelId) => {
+        const descriptor = (provider.available_models || []).find((model) => model.model_id === modelId);
         const label = descriptor ? descriptor.display_name : modelId;
         return `<option value="${escapeHtml(modelId)}" ${this.modelId === modelId ? 'selected' : ''}>${escapeHtml(label)}${descriptor?.is_preview ? ' (preview)' : ''}</option>`;
       });
@@ -205,20 +245,31 @@ class NovaCopilotComponent {
   }
 
   static changeMode(value) {
-    if (value === 'gemini') {
-      const provider = this.geminiProvider();
-      if (!provider || !provider.enabled || !(provider.allowed_models || []).length) {
-        Toast.show('Gemini is not enabled for this workspace. Configure it in Settings.', 'error');
-        this.mode = 'template';
-        this.updateModeControls();
-        return;
-      }
-      this.mode = 'gemini';
-      if (!this.modelId || !provider.allowed_models.includes(this.modelId)) {
-        this.modelId = provider.allowed_models[0];
-      }
-    } else {
+    if (value === 'template') {
       this.mode = 'template';
+      this.providerKey = 'gemini';
+      this.modelId = null;
+      this.updateModeControls();
+      return;
+    }
+    if (!this.providerKeys().includes(value)) {
+      this.mode = 'template';
+      this.modelId = null;
+      this.updateModeControls();
+      return;
+    }
+    const provider = this.providerByKey(value);
+    if (!this.providerAvailable(value)) {
+      Toast.show(`${provider?.display_name || value} is not enabled for this workspace. Configure it in Settings.`, 'error');
+      this.mode = 'template';
+      this.modelId = null;
+      this.updateModeControls();
+      return;
+    }
+    this.mode = value;
+    this.providerKey = value;
+    if (!this.modelId || !(provider.allowed_models || []).includes(this.modelId)) {
+      this.modelId = provider.allowed_models[0];
     }
     this.updateModeControls();
   }
@@ -303,10 +354,10 @@ class NovaCopilotComponent {
       <div class="copilot-card">
         <div class="copilot-card-title"><span>How Nova works here</span></div>
         <p style="font-size: 11.5px; color: var(--text-muted); line-height: 1.55;">
-          Template mode uses local deterministic drafts from workspace CRM records. Gemini mode sends
-          only the text you explicitly paste into the source box and does not read CRM records. Nova
-          cannot access LinkedIn, email or calendars, and it never sends messages. Treat every draft as
-          unverified text and review it before use.
+          Template mode uses local deterministic drafts from workspace CRM records. Gemini and OpenAI
+          provider modes send only the text you explicitly paste into the source box and do not read CRM
+          records. Nova cannot access LinkedIn, email or calendars, and it never sends messages. Treat
+          every draft as unverified text and review it before use.
         </p>
       </div>
       <div id="copilot-response-target"></div>
@@ -334,17 +385,21 @@ class NovaCopilotComponent {
   }
 
   static providerReady(requireSource = false) {
-    const provider = this.geminiProvider();
+    const provider = this.selectedProvider();
     if (!provider || !provider.enabled) {
-      Toast.show('Gemini is not enabled for this workspace.', 'error');
+      Toast.show('The selected AI provider is not enabled for this workspace.', 'error');
+      return false;
+    }
+    if (provider.generation_available === false) {
+      Toast.show(`${provider.display_name} generation is not implemented.`, 'error');
       return false;
     }
     if (!this.modelId || !(provider.allowed_models || []).includes(this.modelId)) {
-      Toast.show('Select an approved Gemini model.', 'error');
+      Toast.show('Select an approved model.', 'error');
       return false;
     }
     if (requireSource && !(this.sourceText || '').trim()) {
-      Toast.show('Paste source text for Gemini mode. CRM records are not read automatically.', 'error');
+      Toast.show('Paste source text for provider mode. CRM records are not read automatically.', 'error');
       return false;
     }
     return true;
@@ -368,12 +423,12 @@ class NovaCopilotComponent {
       return;
     }
     if (this.isGenerating) return;
-    if ((this.currentPage === 'relationships' || this.currentPage === 'accounts') && !this.currentEntityId && this.mode !== 'gemini') {
+    if ((this.currentPage === 'relationships' || this.currentPage === 'accounts') && !this.currentEntityId && this.mode === 'template') {
       Toast.show('Select a record before asking Nova.', 'error');
       return;
     }
 
-    if (this.mode === 'gemini') {
+    if (this.mode !== 'template') {
       if (!this.providerReady(true)) return;
       const title = actionType.replace(/_/g, ' ');
       await this.startStream(
@@ -408,12 +463,12 @@ class NovaCopilotComponent {
     const msg = input.value.trim();
     if (!msg) return;
 
-    if (this.mode === 'gemini') {
+    if (this.mode !== 'template') {
       if (!this.providerReady(false)) return;
       input.value = '';
       await this.startStream(
         this.providerPayload({ custom_message: msg }),
-        'Nova Gemini draft',
+        `Nova ${this.selectedProvider()?.display_name || 'provider'} draft`,
       );
       return;
     }
@@ -456,7 +511,7 @@ class NovaCopilotComponent {
       </div>
     `;
     const heading = target.querySelector('.copilot-response-heading');
-    if (heading) heading.textContent = title || 'Nova Gemini draft';
+    if (heading) heading.textContent = title || 'Nova provider draft';
     this.streamBody = target.querySelector('.copilot-response-body');
     target.scrollIntoView({ behavior: 'smooth' });
   }
@@ -482,7 +537,7 @@ class NovaCopilotComponent {
         this.appendStreamText('\n\n[Generation cancelled]');
         this.setStreamWarning('Generation cancelled. No further provider output will be shown.');
       } else {
-        this.setStreamError(error.message || 'Gemini generation failed.');
+        this.setStreamError(error.message || 'Provider generation failed.');
       }
     } finally {
       this.isGenerating = false;
@@ -499,7 +554,7 @@ class NovaCopilotComponent {
       this.appendStreamText(event.delta || '');
     } else if (event.type === 'error') {
       this.streamMeta = { ...(this.streamMeta || {}), failed: true };
-      this.setStreamError(event.error?.message || 'Gemini refused or failed the request.');
+      this.setStreamError(event.error?.message || 'The provider refused or failed the request.');
     } else if (event.type === 'done') {
       this.streamMeta = { ...(this.streamMeta || {}), completed: true };
       if (event.usage_recorded === false) {
@@ -525,7 +580,7 @@ class NovaCopilotComponent {
   static setStreamError(message) {
     const box = document.getElementById('nova-stream-error');
     if (box) {
-      box.textContent = message || 'Gemini generation failed.';
+      box.textContent = message || 'Provider generation failed.';
       box.style.display = 'block';
     }
   }

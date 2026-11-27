@@ -1,6 +1,6 @@
 """Provider-backed Nova generation.
 
-Phase 3B deliberately uses only the text explicitly supplied in the request.
+Phase 3C deliberately uses only the text explicitly supplied in the request.
 It does not read leads, companies, activities, opportunities, tasks, goals or
 signals from the database and never creates or updates CRM records.
 """
@@ -32,6 +32,7 @@ from backend.app.services.ai_provider_service import (
 
 
 DEFAULT_MAX_OUTPUT_TOKENS = 900
+OPENAI_MAX_OUTPUT_TOKENS = 4_096
 DEFAULT_THINKING_LEVEL = "low"
 
 _ACTION_INSTRUCTIONS = {
@@ -92,14 +93,19 @@ def _request_texts(req: NovaChatRequest) -> tuple[str, str]:
         raise HTTPException(
             status_code=422,
             detail=(
-                "Gemini mode requires source text or a message supplied in this "
-                "request. Nova does not retrieve CRM records in Phase 3B."
+                "Provider mode requires source text or a message supplied in this "
+                "request. Nova does not retrieve CRM records in Phase 3C."
             ),
         )
     return source_text, custom_message
 
 
-def build_nova_request(req: NovaChatRequest, *, model_id: str) -> AIRequest:
+def build_nova_request(
+    req: NovaChatRequest,
+    *,
+    model_id: str,
+    provider_key: str = "gemini",
+) -> AIRequest:
     source_text, custom_message = _request_texts(req)
     instruction = _ACTION_INSTRUCTIONS.get(
         req.prompt_action or "",
@@ -122,7 +128,11 @@ def build_nova_request(req: NovaChatRequest, *, model_id: str) -> AIRequest:
             AIMessage(role="system", content=SYSTEM_INSTRUCTION),
             AIMessage(role="user", content="\n".join(sections)),
         ],
-        max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
+        max_output_tokens=(
+            OPENAI_MAX_OUTPUT_TOKENS
+            if provider_key == "openai"
+            else DEFAULT_MAX_OUTPUT_TOKENS
+        ),
         thinking_level=DEFAULT_THINKING_LEVEL,
         response_format="text",
     )
@@ -131,16 +141,16 @@ def build_nova_request(req: NovaChatRequest, *, model_id: str) -> AIRequest:
 def _selection(req: NovaChatRequest, workspace_id: int, db) -> dict[str, Any]:
     provider_key = (req.provider or "").strip().lower()
     model_id = (req.model or "").strip()
-    if provider_key != "gemini":
+    if not provider_key:
         raise HTTPException(
             status_code=422,
-            detail=(
-                "Phase 3B provider generation supports Google Gemini only. "
-                "OpenAI and Anthropic adapters are not implemented."
-            ),
+            detail="A provider must be selected for provider mode.",
         )
     if not model_id:
-        raise HTTPException(status_code=422, detail="A Gemini model must be selected.")
+        raise HTTPException(
+            status_code=422,
+            detail="A model must be selected for provider mode.",
+        )
     return resolve_selection(
         db,
         workspace_id=workspace_id,
@@ -181,6 +191,7 @@ def _record_provider_usage(
                 input_tokens=usage.input_tokens if usage else None,
                 output_tokens=usage.output_tokens if usage else None,
                 cached_input_tokens=usage.cached_input_tokens if usage else None,
+                reasoning_tokens=usage.reasoning_tokens if usage else None,
                 total_tokens=usage.total_tokens if usage else None,
                 request_source=request_source,
                 status=status,
@@ -206,7 +217,11 @@ def generate_nova(
         workspace_id=workspace_id,
         provider_key=selection["provider_key"],
     )
-    ai_request = build_nova_request(req, model_id=selection["model_id"])
+    ai_request = build_nova_request(
+        req,
+        model_id=selection["model_id"],
+        provider_key=selection["provider_key"],
+    )
     try:
         response = adapter.generate(ai_request, credential)
     except AIProviderError as exc:
@@ -226,7 +241,7 @@ def generate_nova(
         workspace_id=workspace_id,
         user_id=user_id,
         provider_key=selection["provider_key"],
-        model_id=response.model_id,
+        model_id=selection["model_id"],
         usage=response.usage,
         request_id=response.request_id,
         status="success",
@@ -235,7 +250,8 @@ def generate_nova(
     metadata = {
         "data_scope": "explicit_request_only",
         "provider": response.provider_key,
-        "model": response.model_id,
+        "model": selection["model_id"],
+        "provider_model": response.model_id,
         "usage_recorded": usage_recorded,
     }
     return {
@@ -275,7 +291,11 @@ def prepare_nova_stream(
     return {
         "adapter": get_adapter(selection["provider_key"]),
         "credential": credential,
-        "request": build_nova_request(req, model_id=selection["model_id"]),
+        "request": build_nova_request(
+            req,
+            model_id=selection["model_id"],
+            provider_key=selection["provider_key"],
+        ),
         "provider_key": selection["provider_key"],
         "model_id": selection["model_id"],
         "workspace_id": workspace_id,
@@ -347,7 +367,7 @@ async def stream_nova(prepared: dict[str, Any]) -> AsyncIterator[AIStreamEvent]:
             request_id=request_id,
             error=ProviderErrorInfo(
                 code="provider_error",
-                message="Gemini streaming failed safely.",
+                message="Provider streaming failed safely.",
                 provider_key=provider_key,
             ),
         )

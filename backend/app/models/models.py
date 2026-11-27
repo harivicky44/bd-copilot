@@ -959,10 +959,10 @@ class AIProviderCredential(Base):
 
 
 class AIUsageRecord(Base):
-    """Provider-usage attribution for future Nova calls.
+    """Provider-usage attribution for Nova and verification calls.
 
-    Phase 3A stores the contract and summary queries only; no provider request
-    creates one of these rows yet.
+    Token measurements are nullable because providers may omit or redact usage
+    data. Missing values stay unknown rather than being replaced with zero.
     """
 
     __tablename__ = "ai_usage_records"
@@ -999,6 +999,7 @@ class AIUsageRecord(Base):
     input_tokens = Column(Integer, nullable=True)
     output_tokens = Column(Integer, nullable=True)
     cached_input_tokens = Column(Integer, nullable=True)
+    reasoning_tokens = Column(Integer, nullable=True)
     total_tokens = Column(Integer, nullable=True)
     estimated_cost_usd = Column(Float, nullable=True)
     status = Column(String(30), default="success", nullable=False)

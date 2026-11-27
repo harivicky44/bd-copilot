@@ -10,9 +10,9 @@ from backend.app.ai.adapters import (
     AIProviderAdapter,
     AnthropicAdapter,
     GeminiAdapter,
-    OpenAIAdapter,
 )
 from backend.app.ai.errors import AIUnsupportedProviderError
+from backend.app.ai.openai_adapter import OpenAIAdapter
 
 
 _ADAPTERS: dict[str, AIProviderAdapter] = {

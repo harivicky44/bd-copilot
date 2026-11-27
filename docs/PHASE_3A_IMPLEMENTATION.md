@@ -2,6 +2,8 @@
 
 **Status:** implemented and verified locally; awaiting owner review before Phase 3B.
 
+**Later phases:** Gemini generation/verification was added in Phase 3B and OpenAI generation/verification in Phase 3C. Statements below describe the Phase 3A state; see `docs/PHASE_3C_OPENAI_IMPLEMENTATION.md` for current provider behavior.
+
 **Scope:** provider-neutral AI architecture, encrypted workspace credentials, provider policy/allowlists, safe provider administration UI, and usage/spending architecture. No external AI provider is called, connected or marked verified in this phase.
 
 **Primary references:** `docs/PHASE_2F_IMPLEMENTATION.md`, `docs/PHASE_2_ACCEPTANCE_MATRIX.md`, `AGENTS.md`.

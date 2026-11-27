@@ -99,7 +99,7 @@ class SettingsPage {
       this.settingsCard({
         icon: '🤖',
         title: 'Nova AI Status',
-        description: 'Nova currently produces deterministic draft templates. No external model provider is connected.',
+        description: 'Template drafts plus optional Gemini or OpenAI provider mode when configured and verified.',
         action: 'View Nova status',
         onclick: 'SettingsPage.openNovaAIDrawer()',
       }),
@@ -421,6 +421,10 @@ class SettingsPage {
   static async verifyAIProvider(providerKey) {
     const select = document.getElementById(`ai-verify-model-${providerKey}`);
     const model = select ? select.value : null;
+    const provider = (SettingsPage.aiProviderState?.providers || []).find(
+      (item) => item.provider_key === providerKey
+    );
+    const displayName = provider?.display_name || providerKey;
     const button = document.querySelector(`button[onclick="SettingsPage.verifyAIProvider('${providerKey}')"]`);
     if (button) {
       button.disabled = true;
@@ -428,10 +432,10 @@ class SettingsPage {
     }
     try {
       const result = await ApiService.verifyAIProvider(providerKey, model);
-      Toast.show(result.message || 'Gemini connection verified.', 'success');
+      Toast.show(result.message || `${displayName} connection verified.`, 'success');
       await SettingsPage.loadAIProviders();
     } catch (error) {
-      Toast.show(error.message || 'Gemini verification failed.', 'error');
+      Toast.show(error.message || `${displayName} verification failed.`, 'error');
       await SettingsPage.loadAIProviders();
     }
   }
@@ -516,6 +520,7 @@ class SettingsPage {
         model.supports_streaming ? 'streaming' : null,
         model.supports_tools ? 'tools' : null,
         model.supports_json_schema ? 'JSON schema' : null,
+        model.supports_reasoning ? 'reasoning' : null,
         model.supports_vision ? 'vision' : null,
       ].filter(Boolean).map((item) => escapeHtml(item)).join(' · ');
       return `
@@ -594,8 +599,10 @@ class SettingsPage {
             <span>Credential: <strong>${provider.configured ? 'stored encrypted' : 'not configured'}</strong></span>
             <span>Workspace use: <strong>${provider.enabled ? 'enabled' : 'disabled'}</strong></span>
             <span>Permissions: <strong>${provider.can_manage ? 'Owner/Admin management' : 'Member use only'}</strong></span>
+            <span>Generation: <strong>${provider.generation_available ? 'available' : 'not implemented'}</strong></span>
             <span>Verification: <strong>${escapeHtml(SettingsPage.aiVerificationLabel(provider))}</strong></span>
             ${provider.verification_checked_at ? `<span>Checked: ${escapeHtml(formatDateTime(provider.verification_checked_at))}</span>` : ''}
+            ${provider.verification_request_id ? `<span>Request: <strong>${escapeHtml(provider.verification_request_id)}</strong></span>` : ''}
             ${provider.credential_updated_at ? `<span>Updated: ${escapeHtml(formatDateTime(provider.credential_updated_at))}</span>` : ''}
           </div>
           <div style="font-size: 10px; font-weight: 700; color: var(--text-subtle); text-transform: uppercase; letter-spacing: 0.04em; margin-top: 8px;">Models</div>
@@ -633,17 +640,20 @@ class SettingsPage {
             <div style="padding: 9px; background: #F8FAFC; border-radius: 6px;"><div style="font-size: 10px; color: var(--text-muted);">Tokens</div><strong>${Number(totals.total_tokens || 0).toLocaleString()}</strong></div>
             <div style="padding: 9px; background: #F8FAFC; border-radius: 6px;"><div style="font-size: 10px; color: var(--text-muted);">Estimated cost</div><strong>${totals.estimated_cost_usd === null || totals.estimated_cost_usd === undefined ? '—' : `$${Number(totals.estimated_cost_usd).toFixed(4)}`}</strong></div>
           </div>
+          <div style="font-size: 10px; color: var(--text-muted);">
+            Cached input: ${Number(totals.cached_input_tokens || 0).toLocaleString()} · Reasoning: ${Number(totals.reasoning_tokens || 0).toLocaleString()}
+          </div>
           <div class="form-group" style="margin: 0; max-width: 280px;">
             <label class="form-label" for="ai-spending-limit">Monthly spending limit (USD)</label>
             <div style="display: flex; gap: 8px;">
               <input id="ai-spending-limit" class="form-input" type="number" min="0" step="0.01" value="${limit === null || limit === undefined ? '' : escapeHtml(String(limit))}" placeholder="No limit configured" />
               <button class="btn btn-secondary btn-sm" type="button" onclick="SettingsPage.saveAIUsagePolicy()">Save</button>
             </div>
-            <p style="font-size: 10px; color: var(--text-muted); margin-top: 4px;">${escapeHtml(usage.notice || 'Limits are stored but not enforced in Phase 3A.')}</p>
+            <p style="font-size: 10px; color: var(--text-muted); margin-top: 4px;">${escapeHtml(usage.notice || 'Spending limits are stored but not enforced.')}</p>
           </div>
           <table class="data-table">
             <thead><tr><th>Provider</th><th style="text-align: right;">Requests</th><th style="text-align: right;">Tokens</th><th style="text-align: right;">Estimated cost</th></tr></thead>
-            <tbody>${rows || '<tr><td colspan="4" style="text-align: center; color: var(--text-muted);">No provider usage recorded. Phase 3A makes no external calls.</td></tr>'}</tbody>
+            <tbody>${rows || '<tr><td colspan="4" style="text-align: center; color: var(--text-muted);">No provider usage recorded in this period.</td></tr>'}</tbody>
           </table>
         </div>
       </div>
@@ -715,7 +725,7 @@ class SettingsPage {
     }
     try {
       await ApiService.updateAIUsagePolicy({ monthly_spending_limit_usd: limit });
-      Toast.show('Spending limit saved. Enforcement remains unavailable in Phase 3A.', 'success');
+      Toast.show('Spending limit saved. Enforcement remains unavailable until Phase 3F.', 'success');
       await SettingsPage.loadAIProviders();
     } catch (error) {
       Toast.show(error.message || 'Unable to save the spending limit.', 'error');
@@ -737,16 +747,16 @@ class SettingsPage {
           <div class="service-check-row">
             <div>
               <strong>External model provider</strong>
-              <div style="font-size: 11px; color: var(--text-muted);">No provider is connected. Phase 3A stores encrypted workspace credentials only; provider calls begin in Phase 3B.</div>
+              <div style="font-size: 11px; color: var(--text-muted);">Gemini and OpenAI adapters are implemented. A provider is shown as connected only after its workspace credential passes a real verification request. Anthropic is not implemented.</div>
             </div>
-            <span class="badge badge-dnd">Not connected</span>
+            <span class="badge badge-no_benefit">Check provider status</span>
           </div>
           <div class="service-check-row">
             <div>
               <strong>Provider / model selection</strong>
-              <div style="font-size: 11px; color: var(--text-muted);">Workspace allowlists and connection verification are managed in AI Providers.</div>
+              <div style="font-size: 11px; color: var(--text-muted);">Workspace allowlists, explicit provider selection and connection verification are managed in AI Providers. There is no automatic fallback.</div>
             </div>
-            <span class="badge badge-no_benefit">Check provider status</span>
+            <span class="badge badge-no_benefit">Explicit selection</span>
           </div>
           <div class="service-check-row">
             <div>

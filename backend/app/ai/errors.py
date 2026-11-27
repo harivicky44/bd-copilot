@@ -1,7 +1,7 @@
 """Normalized AI provider errors.
 
-Adapters translate vendor-specific errors into these types. No vendor SDK is
-imported in Phase 3A.
+Adapters translate vendor-specific errors into these types so route and UI code
+never depends on a vendor SDK's exception hierarchy.
 """
 
 from __future__ import annotations
@@ -62,6 +62,12 @@ class AIQuotaExceededError(AIProviderError):
     code = "provider_quota_exceeded"
     retryable = False
     http_status = 429
+
+
+class AIBillingRestrictionError(AIProviderError):
+    code = "provider_billing_restriction"
+    retryable = False
+    http_status = 402
 
 
 class AITimeoutError(AIProviderError):

@@ -1,8 +1,8 @@
 """Common provider adapter contract for Nova.
 
-Phase 3A intentionally ships adapters that cannot make network calls. Gemini,
-OpenAI and Anthropic adapters inherit the same typed interface so Phase 3B can
-implement generation without changing route, policy or UI code.
+Gemini and OpenAI implement generation, streaming and verification through the
+same typed interface. Anthropic remains a catalog-only stub. Every adapter is
+registered centrally so route, policy and UI code stay provider-neutral.
 """
 
 from __future__ import annotations
@@ -60,6 +60,12 @@ class AIProviderAdapter:
     description: str
     credential_format_hint: str = ""
     verification_available: bool = False
+    generation_available: bool = False
+    verification_note: str = (
+        "Connection verification is unavailable until the corresponding provider "
+        "adapter is implemented."
+    )
+    verification_success_message: str = ""
     recommended_default_model: Optional[str] = None
     models: Sequence[AIModelDescriptor] = ()
 
@@ -78,13 +84,13 @@ class AIProviderAdapter:
 
     def generate(self, request: AIRequest, credential: str) -> AIResponse:
         raise AIProviderAdapterNotImplementedError(
-            f"{self.display_name} generation is not implemented until Phase 3B.",
+            f"{self.display_name} generation is not implemented.",
             provider_key=self.provider_key,
         )
 
     def stream(self, request: AIRequest, credential: str) -> Iterator[AIStreamEvent]:
         raise AIProviderAdapterNotImplementedError(
-            f"{self.display_name} streaming is not implemented until Phase 3B.",
+            f"{self.display_name} streaming is not implemented.",
             provider_key=self.provider_key,
         )
 
@@ -94,7 +100,7 @@ class AIProviderAdapter:
         model_id: Optional[str] = None,
     ) -> AIProviderVerification:
         raise AIVerificationUnavailableError(
-            f"{self.display_name} connection verification is unavailable until its adapter is implemented.",
+            f"{self.display_name} connection verification is unavailable.",
             provider_key=self.provider_key,
         )
 
@@ -112,6 +118,7 @@ def model(
     tools: bool = True,
     json_schema: bool = True,
     vision: bool = True,
+    reasoning: bool = False,
 ) -> AIModelDescriptor:
     return AIModelDescriptor(
         provider_key=provider_key,
@@ -124,6 +131,7 @@ def model(
             tools=tools,
             json_schema=json_schema,
             vision=vision,
+            reasoning=reasoning,
             max_context_tokens=max_context_tokens,
             max_output_tokens=max_output_tokens,
         ),
@@ -136,6 +144,15 @@ class GeminiAdapter(AIProviderAdapter):
     description = "Google Gemini through the Interactions API. Cloud-hosted only."
     credential_format_hint = "Paste a Google AI Studio / Gemini API key."
     verification_available = True
+    generation_available = True
+    verification_note = (
+        "Verification performs one minimal Gemini generation request. It may "
+        "consume a small amount of API quota. No CRM data is sent."
+    )
+    verification_success_message = (
+        "Gemini responded successfully to a minimal verification request. "
+        "The request may have consumed a small amount of API quota."
+    )
     recommended_default_model = "gemini-4-hydrogen"
     models = (
         model(
@@ -755,47 +772,6 @@ class GeminiAdapter(AIProviderAdapter):
             usage=response.usage,
             checked_at=datetime.datetime.now(datetime.timezone.utc),
         )
-
-
-class OpenAIAdapter(AIProviderAdapter):
-    provider_key = "openai"
-    display_name = "OpenAI"
-    description = "OpenAI through the OpenAI API. Cloud-hosted only."
-    credential_format_hint = "Paste an OpenAI API key."
-    models = (
-        model(
-            provider_key=provider_key,
-            model_id="gpt-6.2-astra",
-            display_name="GPT-6.2 Astra",
-            description="Frontier model for the hardest reasoning and agentic work.",
-            max_context_tokens=1_050_000,
-            max_output_tokens=128_000,
-        ),
-        model(
-            provider_key=provider_key,
-            model_id="gpt-6.2-sol",
-            display_name="GPT-6.2 Sol",
-            description="Balanced model for everyday professional work.",
-            max_context_tokens=1_050_000,
-            max_output_tokens=128_000,
-        ),
-        model(
-            provider_key=provider_key,
-            model_id="gpt-6.1-terra",
-            display_name="GPT-6.1 Terra",
-            description="Efficient model for visual reasoning and clear writing.",
-            max_context_tokens=1_050_000,
-            max_output_tokens=128_000,
-        ),
-        model(
-            provider_key=provider_key,
-            model_id="gpt-6-luna",
-            display_name="GPT-6 Luna",
-            description="Efficient model for focused, high-volume tasks.",
-            max_context_tokens=1_050_000,
-            max_output_tokens=128_000,
-        ),
-    )
 
 
 class AnthropicAdapter(AIProviderAdapter):

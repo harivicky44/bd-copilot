@@ -1,7 +1,7 @@
 """Provider-neutral AI types shared by all Nova provider adapters.
 
-Phase 3A defines the contract only. No module in this package performs a
-network request, so importing or inspecting it cannot send CRM data anywhere.
+The contract separates credentials, requests, responses, usage and errors so a
+provider adapter can be replaced without changing route or policy code.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ class AIModelCapabilities(BaseModel):
     tools: bool = False
     json_schema: bool = False
     vision: bool = False
+    reasoning: bool = False
     max_context_tokens: int = Field(ge=1)
     max_output_tokens: int = Field(ge=1)
 
@@ -70,6 +71,7 @@ class AIUsage(BaseModel):
     input_tokens: Optional[int] = Field(default=None, ge=0)
     output_tokens: Optional[int] = Field(default=None, ge=0)
     cached_input_tokens: Optional[int] = Field(default=None, ge=0)
+    reasoning_tokens: Optional[int] = Field(default=None, ge=0)
     total_tokens: Optional[int] = Field(default=None, ge=0)
     provider_usage: Dict[str, Any] = Field(default_factory=dict)
 

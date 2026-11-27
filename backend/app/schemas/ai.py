@@ -1,4 +1,4 @@
-"""Phase 3A AI provider and usage schemas.
+"""AI provider, verification and usage schemas.
 
 Request schemas never serialize credentials. Response schemas intentionally
 have no field capable of carrying plaintext, ciphertext or key material.
@@ -16,6 +16,7 @@ class AIUsageOut(BaseModel):
     input_tokens: Optional[int] = None
     output_tokens: Optional[int] = None
     cached_input_tokens: Optional[int] = None
+    reasoning_tokens: Optional[int] = None
     total_tokens: Optional[int] = None
     provider_usage: dict = Field(default_factory=dict)
 
@@ -31,6 +32,7 @@ class AIProviderModelOut(BaseModel):
     supports_json_schema: bool = False
     supports_structured_output: bool = False
     supports_function_calling: bool = False
+    supports_reasoning: bool = False
     supports_vision: bool = False
     max_context_tokens: int
     max_output_tokens: int
@@ -58,9 +60,11 @@ class AIProviderOut(BaseModel):
     can_use: bool = False
     recommended_default_model: Optional[str] = None
     verification_available: bool = False
+    generation_available: bool = False
     verification_status: str = "unavailable"
     verification_checked_at: Optional[datetime.datetime] = None
     verification_model: Optional[str] = None
+    verification_request_id: Optional[str] = None
     verification_error_code: Optional[str] = None
     verification_error_message: Optional[str] = None
     verification_note: str
@@ -123,6 +127,7 @@ class AIUsageTotalsOut(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
     cached_input_tokens: int = 0
+    reasoning_tokens: int = 0
     total_tokens: int = 0
     estimated_cost_usd: Optional[float] = None
 
@@ -134,6 +139,7 @@ class AIUsageBreakdownOut(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
     cached_input_tokens: int = 0
+    reasoning_tokens: int = 0
     total_tokens: int = 0
     estimated_cost_usd: Optional[float] = None
 

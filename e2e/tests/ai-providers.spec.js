@@ -10,7 +10,7 @@ test.describe('Phase 3A AI provider management', () => {
 
     const body = page.locator('#ai-providers-body');
     await expect(body).toContainText('Google Gemini');
-    await expect(body).toContainText('No provider is connected');
+    await expect(body).toContainText('There is no automatic provider fallback');
     await expect(body).toContainText('Credential:');
     await expect(page.getByRole('button', { name: 'Verify connection' }).first()).toBeDisabled();
 

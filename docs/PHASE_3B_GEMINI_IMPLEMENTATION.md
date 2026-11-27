@@ -4,6 +4,8 @@
 
 **Implementation commit:** `b3f945f` (`feat: complete phase 3b gemini nova integration`).
 
+**Later phase:** OpenAI generation and verification were added in Phase 3C. Statements below describe the Phase 3B state; see `docs/PHASE_3C_OPENAI_IMPLEMENTATION.md` for current provider behavior.
+
 **Primary references:** `docs/PHASE_3A_IMPLEMENTATION.md`, `docs/PHASE_2F_IMPLEMENTATION.md`, `docs/PHASE_2_ACCEPTANCE_MATRIX.md`.
 
 ## 1. Official Gemini documentation reviewed

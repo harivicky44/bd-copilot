@@ -817,17 +817,18 @@ def test_nova_provider_rejects_disallowed_models_and_unimplemented_providers(mon
     assert blocked.json()["detail"]["code"] == "model_not_allowed"
     assert fake.interactions.calls == []
 
-    openai = client.post(
+    anthropic = client.post(
         "/api/ai/chat",
         json={
             "context_page": "mission_control",
             "mode": "provider",
-            "provider": "openai",
-            "model": "gpt-6.2-sol",
+            "provider": "anthropic",
+            "model": "claude-sonnet-5-5",
             "custom_message": "Hello",
         },
     )
-    assert openai.status_code == 422
+    assert anthropic.status_code == 422
+    assert anthropic.json()["detail"]["code"] == "provider_generation_unavailable"
     assert fake.interactions.calls == []
 
 

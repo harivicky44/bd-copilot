@@ -1,4 +1,4 @@
-"""Workspace AI provider management and usage APIs for Phase 3A."""
+"""Workspace AI provider management, verification and usage APIs."""
 
 from __future__ import annotations
 

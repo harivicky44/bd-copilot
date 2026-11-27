@@ -68,9 +68,11 @@ function providerState({ canManage = true, status = 'configured_unverified' } = 
         can_use: true,
         recommended_default_model: MODEL,
         verification_available: true,
+        generation_available: true,
         verification_status: status === 'connected' ? 'connected' : 'unverified',
         verification_checked_at: status === 'connected' ? new Date().toISOString() : null,
         verification_model: status === 'connected' ? MODEL : null,
+        verification_request_id: status === 'connected' ? 'browser-verify-1' : null,
         verification_error_code: null,
         verification_error_message: null,
         verification_note: 'Verification performs one minimal Gemini generation request. It may consume a small amount of API quota. No CRM data is sent.',
@@ -78,24 +80,43 @@ function providerState({ canManage = true, status = 'configured_unverified' } = 
       {
         provider_key: 'openai',
         display_name: 'OpenAI',
-        description: 'OpenAI through the OpenAI API. Cloud-hosted only.',
+        description: 'OpenAI through the Responses API. Cloud-hosted only.',
         configured: false,
         enabled: false,
         status: 'not_configured',
         credential_updated_at: null,
         credential_format_hint: 'Paste an OpenAI API key.',
         allowed_models: [],
-        available_models: [],
+        available_models: [
+          {
+            model_id: 'gpt-6.2-sol',
+            display_name: 'GPT-6.2 Sol',
+            description: 'Stable general-purpose model.',
+            is_preview: false,
+            supports_text_generation: true,
+            supports_streaming: true,
+            supports_tools: true,
+            supports_json_schema: true,
+            supports_structured_output: true,
+            supports_function_calling: true,
+            supports_reasoning: true,
+            supports_vision: true,
+            max_context_tokens: 1050000,
+            max_output_tokens: 128000,
+          },
+        ],
         can_manage: canManage,
         can_use: true,
-        recommended_default_model: null,
-        verification_available: false,
-        verification_status: 'unavailable',
+        recommended_default_model: 'gpt-6.2-sol',
+        verification_available: true,
+        generation_available: true,
+        verification_status: 'not_configured',
         verification_checked_at: null,
         verification_model: null,
+        verification_request_id: null,
         verification_error_code: null,
         verification_error_message: null,
-        verification_note: 'Connection verification is unavailable until the corresponding provider adapter is implemented.',
+        verification_note: 'Verification performs one minimal OpenAI Responses request. store=false does not guarantee zero retention.',
       },
       {
         provider_key: 'anthropic',
@@ -112,9 +133,11 @@ function providerState({ canManage = true, status = 'configured_unverified' } = 
         can_use: true,
         recommended_default_model: null,
         verification_available: false,
+        generation_available: false,
         verification_status: 'unavailable',
         verification_checked_at: null,
         verification_model: null,
+        verification_request_id: null,
         verification_error_code: null,
         verification_error_message: null,
         verification_note: 'Connection verification is unavailable until the corresponding provider adapter is implemented.',
@@ -271,6 +294,7 @@ test.describe('Phase 3B Gemini and Nova integration', () => {
     await mockProviderState(page, state);
     await login(page, USERS.owner.email, { choose: WORKSPACES.alpha });
     await page.goto('/#relationships');
+    await page.waitForSelector('.detail-workspace-panel');
     await page.waitForSelector('#nova-mode-select');
     await page.waitForFunction(() => {
       const option = document.getElementById('nova-mode-gemini-option');
@@ -336,6 +360,7 @@ test.describe('Phase 3B Gemini and Nova integration', () => {
     await mockProviderState(memberPage, providerState({ canManage: false, status: 'connected' }));
     await login(memberPage, USERS.member.email, { choose: WORKSPACES.alpha });
     await memberPage.goto('/#relationships');
+    await memberPage.waitForSelector('.detail-workspace-panel');
     await memberPage.waitForSelector('#nova-mode-select');
     await memberPage.waitForFunction(() => {
       const option = document.getElementById('nova-mode-gemini-option');
