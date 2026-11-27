@@ -2,6 +2,8 @@
 
 **Status:** implemented and verified; awaiting owner review before Phase 2F.
 
+**Implementation commit:** `3e023f9` (`feat: complete phase 2e goals reports and analytics`).
+
 **Primary references:** `docs/PHASE_2_CRM_AUDIT.md`, `docs/PHASE_2E_METRIC_MATRIX.md`, `docs/PHASE_2B_IMPLEMENTATION.md`, `docs/PHASE_2C_IMPLEMENTATION.md`, `docs/PHASE_2D_IMPLEMENTATION.md`.
 
 ## 1. What changed
