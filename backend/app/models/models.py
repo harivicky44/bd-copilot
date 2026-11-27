@@ -929,6 +929,7 @@ class AIProviderCredential(Base):
     encryption_key_version = Column(Integer, nullable=True)
     is_enabled = Column(Boolean, default=False, nullable=False)
     allowed_models_json = Column(Text, nullable=False, default="[]")
+    external_workspace_id = Column(String(120), nullable=True)
     verification_status = Column(
         String(30),
         nullable=False,
@@ -996,6 +997,11 @@ class AIUsageRecord(Base):
     provider_key = Column(String(40), nullable=False)
     model_id = Column(String(120), nullable=False)
     request_source = Column(String(80), default="nova", nullable=False)
+    request_type = Column(String(40), nullable=True)
+    context_category = Column(String(40), nullable=True)
+    crm_record_count = Column(Integer, nullable=True)
+    tool_call_count = Column(Integer, nullable=True)
+    duration_ms = Column(Integer, nullable=True)
     input_tokens = Column(Integer, nullable=True)
     output_tokens = Column(Integer, nullable=True)
     cached_input_tokens = Column(Integer, nullable=True)
@@ -1042,4 +1048,66 @@ class AIUsagePolicy(Base):
 
     workspace = relationship("Workspace", foreign_keys=[workspace_id])
     created_by = relationship("User", foreign_keys=[created_by_user_id])
+    updated_by = relationship("User", foreign_keys=[updated_by_user_id])
+
+
+class AICrmContextPolicy(Base):
+    """Workspace/provider approval for transmitting CRM context externally.
+
+    Credential configuration is not sufficient. A policy must exist, be
+    enabled, cover the selected model and remain unexpired/unrevoked.
+    """
+
+    __tablename__ = "ai_crm_context_policies"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "provider_key",
+            name="uq_ai_crm_context_policies_workspace_provider",
+        ),
+        Index(
+            "ix_ai_crm_context_policies_workspace_enabled",
+            "workspace_id",
+            "crm_context_enabled",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    workspace_id = Column(
+        Integer,
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    provider_key = Column(String(40), nullable=False)
+    policy_version = Column(String(80), nullable=False)
+    approved_models_json = Column(Text, nullable=False, default="[]")
+    crm_context_enabled = Column(Boolean, default=False, nullable=False)
+    terms_acknowledged_at = Column(DateTime, nullable=True)
+    retention_acknowledged_at = Column(DateTime, nullable=True)
+    paid_tier_acknowledged_at = Column(DateTime, nullable=True)
+    model_retention_acknowledged_at = Column(DateTime, nullable=True)
+    approved_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    approved_at = Column(DateTime, nullable=True)
+    expires_at = Column(DateTime, nullable=True)
+    revoked_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    revoked_at = Column(DateTime, nullable=True)
+    updated_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+    workspace = relationship("Workspace", foreign_keys=[workspace_id])
+    approved_by = relationship("User", foreign_keys=[approved_by_user_id])
+    revoked_by = relationship("User", foreign_keys=[revoked_by_user_id])
     updated_by = relationship("User", foreign_keys=[updated_by_user_id])

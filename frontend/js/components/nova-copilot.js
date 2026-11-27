@@ -10,6 +10,11 @@ class NovaCopilotComponent {
   static providerKey = 'gemini';
   static modelId = null;
   static sourceText = '';
+  static crmContextEnabled = false;
+  static crmPreview = null;
+  static crmFingerprint = null;
+  static crmContextScope = 'workspace';
+  static crmLoading = false;
   static isGenerating = false;
   static activeStreamController = null;
   static streamBody = null;
@@ -88,9 +93,33 @@ class NovaCopilotComponent {
 
   static setContext(page, entityId = null) {
     if (this.isGenerating) this.cancelGeneration();
+    if (this.currentPage !== page || this.currentEntityId !== entityId) {
+      this.resetCrmContext();
+    }
     this.currentPage = page;
     this.currentEntityId = entityId;
     this.render();
+  }
+
+  static resetCrmContext() {
+    this.crmContextEnabled = false;
+    this.crmPreview = null;
+    this.crmFingerprint = null;
+    this.crmContextScope = 'workspace';
+  }
+
+  static resetForWorkspaceChange() {
+    if (this.isGenerating) this.cancelGeneration();
+    this.resetCrmContext();
+    this.mode = 'template';
+    this.providerState = null;
+    this.providerKey = 'gemini';
+    this.modelId = null;
+    this.sourceText = '';
+    this.currentEntityId = null;
+    this.lastContent = '';
+    const target = document.getElementById('copilot-response-target');
+    if (target) target.innerHTML = '';
   }
 
   static refreshContext() {
@@ -102,7 +131,7 @@ class NovaCopilotComponent {
       const available = this.providerAvailable(key);
       const label = this.providerLabel(key);
       return `<option id="nova-mode-${key}-option" value="${key}" ${this.mode === key ? 'selected' : ''} ${available ? '' : 'disabled'}>
-        ${escapeHtml(label)} (external, explicit text only)${available ? '' : ' — configure in Settings'}
+        ${escapeHtml(label)} (external, CRM context optional)${available ? '' : ' — configure in Settings'}
       </option>`;
     }).join('');
     const provider = this.selectedProvider();
@@ -130,9 +159,10 @@ class NovaCopilotComponent {
           </div>
           <div class="form-group" style="margin: 0;">
             <label class="form-label" for="nova-source-text">Source text (optional unless requesting a record summary)</label>
-            <textarea id="nova-source-text" class="form-input" rows="4" placeholder="Paste synthetic or manually entered notes. Nova will not read CRM records in provider mode." oninput="NovaCopilotComponent.updateSourceText(this.value)">${escapeHtml(this.sourceText)}</textarea>
+            <textarea id="nova-source-text" class="form-input" rows="4" placeholder="Paste explicit text, or preview and approve CRM context below. Provider mode does not read CRM records without that approval." oninput="NovaCopilotComponent.updateSourceText(this.value)">${escapeHtml(this.sourceText)}</textarea>
           </div>
           <p id="nova-provider-privacy-note" style="font-size: 9.5px; color: #92400E; line-height: 1.45; margin-top: 6px;">${escapeHtml(this.providerPrivacyNote())}</p>
+          <div id="nova-crm-context-panel">${this.crmContextPanel()}</div>
         </div>
       </div>
     `;
@@ -178,20 +208,124 @@ class NovaCopilotComponent {
     if (!(provider.allowed_models || []).length) return `No ${provider.display_name} model is enabled for this workspace.`;
     if (provider.generation_available === false) return `${provider.display_name} generation is not implemented.`;
     const status = String(provider.status || 'configured').replace(/_/g, ' ');
-    return `${provider.display_name} is ${status}. Only the text in this panel is sent; no CRM records are read.`;
+    const crm = provider.crm_context || {};
+    const contextReady = crm.effective && (crm.approved_models || []).includes(this.modelId);
+    return `${provider.display_name} is ${status}. ${contextReady ? 'CRM context is approved for this model and requires a fresh preview.' : 'Explicit text only; CRM context is not approved for this model.'}`;
   }
 
   static providerPrivacyNote() {
     if (this.mode === 'openai') {
-      return 'OpenAI mode sends only the text in this panel. API content is not used for training by default, but abuse-monitoring logs may be retained for up to 30 days. store=false avoids application-state storage but is not a zero-retention guarantee.';
+      return 'OpenAI mode sends only the text in this panel unless CRM context is separately approved and previewed. API content is not used for training by default, but abuse-monitoring logs may be retained for up to 30 days. store=false avoids application-state storage but is not a zero-retention guarantee.';
     }
     if (this.mode === 'anthropic') {
-      return 'Claude mode sends only the text in this panel. Anthropic retention depends on your organisation agreement and must not be assumed to be zero; Claude Fable 5.2 requires 30-day retention under current policy. Do not paste confidential client content unless workspace policy allows it.';
+      return 'Claude mode sends only the text in this panel unless CRM context is separately approved and previewed. Anthropic retention depends on your organisation agreement and must not be assumed to be zero; Claude Fable 5.2 requires 30-day retention under current policy.';
     }
     if (this.mode === 'gemini') {
-      return "Gemini mode sends only the text in this panel. Google's free tier may use content to improve its products; do not paste confidential client CRM content unless your workspace has approved the paid-tier data policy.";
+      return "Gemini mode sends only the text in this panel unless CRM context is separately approved and previewed. Google's free tier may use content to improve its products; do not send confidential CRM content unless the workspace has approved a paid-tier data policy.";
     }
-    return 'Provider mode sends only the explicit text in this panel. No CRM records are read automatically.';
+    return 'Provider mode sends only the explicit text in this panel unless CRM context is separately approved and previewed.';
+  }
+
+  static contextRecordType() {
+    return {
+      relationships: 'lead',
+      accounts: 'company',
+      opportunities: 'opportunity',
+      tasks: 'task',
+    }[this.currentPage] || null;
+  }
+
+  static contextScope() {
+    return this.currentEntityId && this.contextRecordType() ? 'selected' : 'workspace';
+  }
+
+  static crmContextPanel() {
+    if (this.mode === 'template') return '';
+    const provider = this.selectedProvider();
+    if (!provider) return '';
+    const policy = provider.crm_context || {};
+    if (!policy.effective) {
+      return `<div style="margin-top: 8px; padding: 8px; background: #F8FAFC; border-radius: 6px; font-size: 9.5px; color: var(--text-muted); line-height: 1.45;">
+        <strong>CRM context unavailable.</strong> ${escapeHtml(policy.blocked_reason || 'An Owner or Admin must approve this provider/model for CRM context.')}
+      </div>`;
+    }
+    if (!(policy.approved_models || []).includes(this.modelId)) {
+      return `<div style="margin-top: 8px; padding: 8px; background: #F8FAFC; border-radius: 6px; font-size: 9.5px; color: var(--text-muted); line-height: 1.45;">
+        <strong>CRM context unavailable for this model.</strong> An Owner or Admin must approve ${escapeHtml(this.modelId || 'the selected model')} for CRM context.
+      </div>`;
+    }
+    const scope = this.contextScope();
+    const scopeLabel = scope === 'selected'
+      ? `${this.contextRecordType()} #${this.currentEntityId}`
+      : 'bounded workspace summary';
+    const preview = this.crmPreview;
+    const sourceRows = preview
+      ? preview.sources.slice(0, 20).map((source) => `
+        <li style="font-size: 9.5px; margin-bottom: 3px;">
+          ${escapeHtml(source.label)} <span style="color: var(--text-subtle);">(${escapeHtml(source.record_type)} #${escapeHtml(String(source.record_id))})</span>
+        </li>`).join('')
+      : '';
+    return `<div style="margin-top: 8px; padding: 9px; background: #F0FDF4; border: 1px solid #BBF7D0; border-radius: 6px;">
+      <div style="font-size: 10px; font-weight: 700; color: #166534;">CRM context available for this provider/model</div>
+      <div style="font-size: 9.5px; color: #166534; margin-top: 2px;">Scope: ${escapeHtml(scopeLabel)}. Sensitive email, phone and internal metadata are excluded.</div>
+      <div style="display: flex; gap: 7px; flex-wrap: wrap; margin-top: 7px;">
+        <button class="btn btn-sm btn-secondary" type="button" onclick="NovaCopilotComponent.previewCRMContext()" ${this.crmLoading ? 'disabled' : ''}>${this.crmLoading ? 'Loading preview...' : 'Preview CRM context'}</button>
+        ${this.crmContextEnabled ? `<button class="btn btn-sm btn-secondary" type="button" onclick="NovaCopilotComponent.disableCRMContext()">Remove context</button>` : ''}
+      </div>
+      ${preview ? `<div style="margin-top: 7px; font-size: 9.5px; color: #166534;">
+        <strong>${Number(preview.record_count || 0)} record(s)</strong> · ${Number(preview.estimated_chars || 0).toLocaleString()} characters · policy ${escapeHtml(preview.policy_version)}
+        <ul style="margin: 4px 0 0 14px; padding: 0;">${sourceRows}</ul>
+        ${preview.sensitive_fields_excluded?.length ? `<div style="margin-top: 4px; color: #92400E;">Excluded: ${escapeHtml(preview.sensitive_fields_excluded.join(', '))}</div>` : ''}
+        ${this.crmContextEnabled && this.crmFingerprint === preview.fingerprint
+          ? '<div style="margin-top: 4px; font-weight: 700;">Context approved for the next send.</div>'
+          : `<button class="btn btn-sm btn-primary" style="margin-top: 6px;" type="button" onclick="NovaCopilotComponent.useCRMContext()">Use this context</button>`}
+      </div>` : ''}
+    </div>`;
+  }
+
+  static async previewCRMContext() {
+    if (!this.providerReady(false)) return;
+    this.crmLoading = true;
+    this.updateModeControls();
+    const recordType = this.contextRecordType();
+    const scope = this.contextScope();
+    try {
+      const response = await ApiService.previewAIContext({
+        provider: this.providerKey,
+        model: this.modelId,
+        context_page: this.currentPage,
+        entity_id: this.currentEntityId || null,
+        context_scope: scope,
+        record_type: recordType,
+        context_categories: [],
+      });
+      this.crmPreview = response.context;
+      this.crmFingerprint = null;
+      this.crmContextEnabled = false;
+      this.updateModeControls();
+    } catch (error) {
+      Toast.show(error.message || 'Unable to preview CRM context.', 'error');
+    } finally {
+      this.crmLoading = false;
+      this.updateModeControls();
+    }
+  }
+
+  static useCRMContext() {
+    if (!this.crmPreview || !this.crmPreview.fingerprint) {
+      Toast.show('Preview the current CRM context before using it.', 'error');
+      return;
+    }
+    this.crmFingerprint = this.crmPreview.fingerprint;
+    this.crmContextEnabled = true;
+    this.updateModeControls();
+    Toast.show('CRM context approved for the next request.', 'success');
+  }
+
+  static disableCRMContext() {
+    this.crmContextEnabled = false;
+    this.crmFingerprint = null;
+    this.updateModeControls();
   }
 
   static async loadProviderOptions() {
@@ -204,18 +338,28 @@ class NovaCopilotComponent {
       }
       if (this.mode === 'template') {
         this.modelId = null;
+        this.resetCrmContext();
       } else {
         const provider = this.selectedProvider();
         if (!provider?.allowed_models?.includes(this.modelId)) {
           this.modelId = provider?.allowed_models?.[0] || null;
+          this.resetCrmContext();
         }
         this.providerKey = this.mode;
+        const policy = provider?.crm_context || {};
+        const modelApproved = (policy.approved_models || []).includes(this.modelId);
+        if (!policy.effective || !modelApproved) {
+          this.crmPreview = null;
+          this.crmContextEnabled = false;
+          this.crmFingerprint = null;
+        }
       }
       this.updateModeControls();
     } catch (error) {
       this.providerState = null;
       this.mode = 'template';
       this.modelId = null;
+      this.resetCrmContext();
       this.updateModeControls();
     }
   }
@@ -232,12 +376,14 @@ class NovaCopilotComponent {
       const available = this.providerAvailable(key);
       const label = this.providerLabel(key);
       option.disabled = !available;
-      option.textContent = `${label} (external, explicit text only)${available ? '' : ' — configure in Settings'}`;
+      option.textContent = `${label} (external, CRM context optional)${available ? '' : ' — configure in Settings'}`;
     });
     if (select) select.value = this.mode;
     if (controls) controls.style.display = this.mode === 'template' ? 'none' : 'block';
     if (note) note.textContent = this.modeNote();
     if (privacyNote) privacyNote.textContent = this.providerPrivacyNote();
+    const crmPanel = document.getElementById('nova-crm-context-panel');
+    if (crmPanel) crmPanel.innerHTML = this.crmContextPanel();
     const provider = this.selectedProvider();
     if (modelSelect) {
       const options = (provider?.allowed_models || []).map((modelId) => {
@@ -275,6 +421,7 @@ class NovaCopilotComponent {
     }
     this.mode = value;
     this.providerKey = value;
+    this.resetCrmContext();
     if (!this.modelId || !(provider.allowed_models || []).includes(this.modelId)) {
       this.modelId = provider.allowed_models[0];
     }
@@ -283,6 +430,7 @@ class NovaCopilotComponent {
 
   static changeModel(modelId) {
     this.modelId = modelId;
+    this.resetCrmContext();
   }
 
   static updateSourceText(value) {
@@ -349,6 +497,19 @@ class NovaCopilotComponent {
       body = this.actionGrid('Workspace performance', [
         { key: 'analysis', label: 'Summarize stored metrics' },
       ]);
+    } else if (this.currentPage === 'opportunities') {
+      body = this.currentEntityId
+        ? this.actionGrid('Opportunity intelligence', [
+          { key: 'analysis', label: 'Explain this opportunity' },
+          { key: 'meeting_agenda', label: 'Prepare a meeting brief' },
+          { key: 'follow_up', label: 'Suggest the next follow-up' },
+        ])
+        : `<div class="copilot-card"><p style="font-size: 12px; color: var(--text-muted);">Open an opportunity to offer it as CRM context.</p></div>`;
+    } else if (this.currentPage === 'tasks') {
+      body = this.actionGrid('Task assistance', [
+        { key: 'situation', label: 'Prioritize pending work' },
+        { key: 'analysis', label: 'Explain task relationships' },
+      ]);
     } else {
       body = this.actionGrid('Workspace brief', [
         { key: 'situation', label: 'Review current workspace priorities' },
@@ -362,9 +523,9 @@ class NovaCopilotComponent {
         <div class="copilot-card-title"><span>How Nova works here</span></div>
         <p style="font-size: 11.5px; color: var(--text-muted); line-height: 1.55;">
           Template mode uses local deterministic drafts from workspace CRM records. Gemini, OpenAI and Claude
-          provider modes send only the text you explicitly paste into the source box and do not read CRM
-          records. Nova cannot access LinkedIn, email or calendars, and it never sends messages. Treat
-          every draft as unverified text and review it before use.
+          provider modes send explicit text by default. CRM records are sent only after an Owner/Admin policy
+          approval and a per-request preview. Nova is read-only: it never sends messages or changes CRM records.
+          Treat every draft and source note as unverified text and review it before use.
         </p>
       </div>
       <div id="copilot-response-target"></div>
@@ -405,8 +566,12 @@ class NovaCopilotComponent {
       Toast.show('Select an approved model.', 'error');
       return false;
     }
-    if (requireSource && !(this.sourceText || '').trim()) {
-      Toast.show('Paste source text for provider mode. CRM records are not read automatically.', 'error');
+    if (requireSource && !this.crmContextEnabled && !(this.sourceText || '').trim()) {
+      Toast.show('Paste source text or preview and approve CRM context first.', 'error');
+      return false;
+    }
+    if (this.crmContextEnabled && !this.crmFingerprint) {
+      Toast.show('Preview and approve the current CRM context before sending.', 'error');
       return false;
     }
     return true;
@@ -421,6 +586,14 @@ class NovaCopilotComponent {
       ...extra,
     };
     if ((this.sourceText || '').trim()) payload.source_text = this.sourceText.trim();
+    if (this.crmContextEnabled) {
+      payload.crm_context = true;
+      payload.context_scope = this.contextScope();
+      payload.context_record_type = this.contextRecordType();
+      payload.context_fingerprint = this.crmFingerprint;
+      payload.max_tool_calls = 6;
+      if (this.currentEntityId) payload.entity_id = this.currentEntityId;
+    }
     return payload;
   }
 
@@ -509,6 +682,7 @@ class NovaCopilotComponent {
           <button class="copilot-copy-btn" type="button" onclick="NovaCopilotComponent.copyLast()">Copy</button>
         </div>
         <div class="copilot-response-body"></div>
+        <div id="nova-sources" style="margin-top: 9px;"></div>
         <div id="nova-stream-warning" style="display: none; font-size: 10px; color: #92400E; margin-top: 8px;"></div>
         <div id="nova-stream-error" style="display: none; font-size: 11px; color: #DC2626; margin-top: 8px;"></div>
         <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 9px;">
@@ -564,6 +738,9 @@ class NovaCopilotComponent {
       this.setStreamError(event.error?.message || 'The provider refused or failed the request.');
     } else if (event.type === 'done') {
       this.streamMeta = { ...(this.streamMeta || {}), completed: true };
+      if (event.sources && event.sources.length) {
+        this.setSources(event.sources);
+      }
       if (event.usage_recorded === false) {
         this.setStreamWarning(
           'The response was generated, but usage could not be recorded for this workspace.',
@@ -635,8 +812,31 @@ class NovaCopilotComponent {
     if (heading) heading.textContent = res.response_title || 'Nova draft';
     const body = target.querySelector('.copilot-response-body');
     if (body) body.textContent = this.lastContent;
+    this.setSources(res.sources || []);
 
     target.scrollIntoView({ behavior: 'smooth' });
+  }
+
+  static setSources(sources) {
+    const container = document.getElementById('nova-sources');
+    if (!container) return;
+    if (!sources || !sources.length) {
+      container.innerHTML = '';
+      return;
+    }
+    container.innerHTML = `
+      <div style="font-size: 10px; font-weight: 700; color: var(--text-subtle); text-transform: uppercase;">CRM sources used</div>
+      <ul style="margin: 5px 0 0 14px; padding: 0;">
+        ${sources.map((source) => {
+          const label = escapeHtml(source.label || source.record_type || 'CRM record');
+          const recordId = source.record_id === null || source.record_id === undefined ? '' : `#${escapeHtml(String(source.record_id))}`;
+          const route = source.route && String(source.route).startsWith('#') ? escapeHtml(source.route) : null;
+          const text = `${label} ${recordId} · ${escapeHtml(source.record_type || 'record')}`;
+          return `<li style="font-size: 9.5px; color: var(--text-muted); margin-bottom: 3px;">${route ? `<a href="${route}" style="color: #1D4ED8;">${text}</a>` : text}${source.occurred_at ? ` · ${escapeHtml(formatDateTime(source.occurred_at))}` : ''}</li>`;
+        }).join('')}
+      </ul>
+      <p style="font-size: 9px; color: var(--text-subtle); margin-top: 5px;">Server-generated references. Nova's interpretation may be incomplete; verify against the record.</p>
+    `;
   }
 
   static copyLast() {

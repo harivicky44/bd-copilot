@@ -23,12 +23,14 @@ from backend.app.ai.openai_pricing import estimate_cost_usd as estimate_openai_c
 from backend.app.ai.pricing import estimate_cost_usd
 from backend.app.ai.registry import get_adapter, list_adapters
 from backend.app.models.models import (
+    AICrmContextPolicy,
     AIProviderCredential,
     AIUsagePolicy,
     AIUsageRecord,
     User,
     utcnow,
 )
+from backend.app.services.ai_context_policy_service import policy_status
 from backend.app.services.audit_service import record_crm_audit
 
 
@@ -165,6 +167,7 @@ def provider_payload(
     *,
     can_manage: bool,
     can_use: bool,
+    crm_context: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     configured = bool(record and record.encrypted_secret)
     enabled = bool(record and record.is_enabled and configured)
@@ -181,6 +184,9 @@ def provider_payload(
             else None
         ),
         "credential_format_hint": adapter.credential_format_hint,
+        "provider_workspace_id": (
+            record.external_workspace_id if configured and record is not None else None
+        ),
         "allowed_models": _allowed_models(record, adapter),
         "available_models": _model_payload(adapter),
         "can_manage": can_manage,
@@ -217,6 +223,7 @@ def provider_payload(
             if adapter.verification_available
             else VERIFICATION_NOTE
         ),
+        "crm_context": crm_context or {},
     }
 
 
@@ -252,12 +259,23 @@ def build_providers_response(
         .filter(AIProviderCredential.workspace_id == workspace_id)
         .all()
     }
+    policies = {
+        policy.provider_key: policy
+        for policy in db.query(AICrmContextPolicy)
+        .filter(AICrmContextPolicy.workspace_id == workspace_id)
+        .all()
+    }
     providers = [
         provider_payload(
             adapter,
             records.get(adapter.provider_key),
             can_manage=can_manage,
             can_use=can_use,
+            crm_context=policy_status(
+                adapter=adapter,
+                provider_record=records.get(adapter.provider_key),
+                policy=policies.get(adapter.provider_key),
+            ),
         )
         for adapter in list_adapters()
     ]
@@ -332,18 +350,31 @@ def update_provider(
     api_key: Optional[str] = None,
     is_enabled: Optional[bool] = None,
     allowed_models: Optional[list[str]] = None,
+    external_workspace_id: Optional[str] = None,
     has_api_key: bool = False,
     has_enabled: bool = False,
     has_allowed_models: bool = False,
+    has_external_workspace_id: bool = False,
 ) -> dict[str, Any]:
     adapter = _adapter_or_422(provider_key)
     provider_key = adapter.provider_key
-    if not (has_api_key or has_enabled or has_allowed_models):
+    if not (
+        has_api_key
+        or has_enabled
+        or has_allowed_models
+        or has_external_workspace_id
+    ):
         raise HTTPException(status_code=422, detail="No provider fields were supplied.")
+    if has_external_workspace_id and provider_key != "anthropic":
+        raise HTTPException(
+            status_code=422,
+            detail="A provider workspace identifier is supported for Anthropic only.",
+        )
 
     record = _provider_record(db, workspace_id, provider_key)
     was_configured = bool(record and record.encrypted_secret)
     credential_changed = False
+    config_changed = False
     key_version = record.encryption_key_version if record else None
 
     if record is None:
@@ -398,6 +429,25 @@ def update_provider(
 
     if has_enabled:
         record.is_enabled = bool(is_enabled)
+
+    if has_external_workspace_id:
+        cleaned_workspace = (external_workspace_id or "").strip() or None
+        if cleaned_workspace is not None and len(cleaned_workspace) > 120:
+            raise HTTPException(
+                status_code=422,
+                detail="Provider workspace identifier is too long.",
+            )
+        if record.external_workspace_id != cleaned_workspace:
+            record.external_workspace_id = cleaned_workspace
+            config_changed = True
+
+    if config_changed:
+        record.verification_status = "unverified"
+        record.verification_checked_at = None
+        record.verification_model = None
+        record.verification_request_id = None
+        record.verification_error_code = None
+        record.verification_error_message = None
 
     if record.is_enabled and not record.encrypted_secret:
         raise HTTPException(
@@ -554,6 +604,17 @@ def get_workspace_credential(
     return _decrypt_workspace_credential(record)
 
 
+def get_provider_workspace_id(
+    db: Session,
+    *,
+    workspace_id: int,
+    provider_key: str,
+) -> Optional[str]:
+    adapter = _adapter_or_422(provider_key)
+    record = _provider_record(db, workspace_id, adapter.provider_key)
+    return record.external_workspace_id if record is not None else None
+
+
 def verify_provider(
     db: Session,
     request: Request,
@@ -620,7 +681,11 @@ def verify_provider(
     credential = _decrypt_workspace_credential(record)
     checked_at = datetime.datetime.now(datetime.timezone.utc)
     try:
-        result = adapter.verify_connection(credential, selected)
+        result = adapter.verify_connection(
+            credential,
+            selected,
+            provider_workspace_id=record.external_workspace_id,
+        )
     except AIProviderError as exc:
         record.verification_status = "failed"
         record.verification_checked_at = checked_at.replace(tzinfo=None)
@@ -880,6 +945,11 @@ def record_usage(
     total_tokens: Optional[int] = None,
     estimated_cost_usd: Optional[float] = None,
     request_source: str = "nova",
+    request_type: Optional[str] = None,
+    context_category: Optional[str] = None,
+    crm_record_count: Optional[int] = None,
+    tool_call_count: Optional[int] = None,
+    duration_ms: Optional[int] = None,
     status: str = "success",
     provider_request_id: Optional[str] = None,
     usage_metadata: Optional[dict[str, Any]] = None,
@@ -898,6 +968,9 @@ def record_usage(
         (cache_creation_input_tokens, "cache_creation_input_tokens"),
         (reasoning_tokens, "reasoning_tokens"),
         (total_tokens, "total_tokens"),
+        (crm_record_count, "crm_record_count"),
+        (tool_call_count, "tool_call_count"),
+        (duration_ms, "duration_ms"),
     ):
         if value is not None and int(value) < 0:
             raise HTTPException(status_code=422, detail=f"{label} cannot be negative.")
@@ -954,6 +1027,17 @@ def record_usage(
         provider_key=adapter.provider_key,
         model_id=model_id,
         request_source=str(request_source or "nova")[:80],
+        request_type=str(request_type)[:40] if request_type else None,
+        context_category=(
+            str(context_category)[:40] if context_category else None
+        ),
+        crm_record_count=(
+            int(crm_record_count) if crm_record_count is not None else None
+        ),
+        tool_call_count=(
+            int(tool_call_count) if tool_call_count is not None else None
+        ),
+        duration_ms=int(duration_ms) if duration_ms is not None else None,
         input_tokens=int(input_tokens) if input_tokens is not None else None,
         output_tokens=int(output_tokens) if output_tokens is not None else None,
         cached_input_tokens=(
@@ -1003,6 +1087,8 @@ def _usage_totals(query) -> dict[str, Any]:
         func.coalesce(func.sum(AIUsageRecord.cache_creation_input_tokens), 0),
         func.coalesce(func.sum(AIUsageRecord.reasoning_tokens), 0),
         func.coalesce(func.sum(AIUsageRecord.total_tokens), 0),
+        func.coalesce(func.sum(AIUsageRecord.crm_record_count), 0),
+        func.coalesce(func.sum(AIUsageRecord.tool_call_count), 0),
         func.sum(AIUsageRecord.estimated_cost_usd),
     ).one()
     return {
@@ -1013,7 +1099,9 @@ def _usage_totals(query) -> dict[str, Any]:
         "cache_creation_input_tokens": int(row[4] or 0),
         "reasoning_tokens": int(row[5] or 0),
         "total_tokens": int(row[6] or 0),
-        "estimated_cost_usd": float(row[7]) if row[7] is not None else None,
+        "crm_record_count": int(row[7] or 0),
+        "tool_call_count": int(row[8] or 0),
+        "estimated_cost_usd": float(row[9]) if row[9] is not None else None,
     }
 
 

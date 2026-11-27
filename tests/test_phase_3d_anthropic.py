@@ -975,10 +975,70 @@ def test_anthropic_refusal_max_tokens_and_malformed_messages():
         no_stop.generate(_request(), SECRET)
 
 
-def test_anthropic_rejects_tools_and_multi_turn_requests():
-    adapter = AnthropicAdapter(client_factory=lambda credential: FakeClient())
+def test_anthropic_accepts_optional_provider_workspace_id():
+    fake = FakeClient(message=_message(text="workspace-scoped response"))
+    adapter = AnthropicAdapter(client_factory=lambda credential: fake)
+    request = _request(metadata={"provider_workspace_id": "wrkspc_phase3d"})
+    response = adapter.generate(request, SECRET)
+    assert response.content == "workspace-scoped response"
+    assert fake.messages.calls[0]["workspace_id"] == "wrkspc_phase3d"
+
+
+def test_anthropic_tool_use_blocks_are_normalized():
+    message = _message(text="", stop_reason="tool_use")
+    message.content = [
+        SimpleNamespace(
+            type="tool_use",
+            id="tool-claude-1",
+            name="search_leads",
+            input={"query": "Acme"},
+        )
+    ]
+    adapter = AnthropicAdapter(
+        client_factory=lambda credential: FakeClient(message=message)
+    )
+    response = adapter.generate(
+        _request(
+            tools=[
+                {
+                    "name": "search_leads",
+                    "description": "Search",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}},
+                        "required": ["query"],
+                    },
+                }
+            ]
+        ),
+        SECRET,
+    )
+    assert response.tool_calls[0].name == "search_leads"
+    assert response.tool_calls[0].arguments == {"query": "Acme"}
+    assert response.tool_calls[0].call_id == "tool-claude-1"
+
+
+def test_anthropic_supports_tools_and_rejects_multi_turn_requests():
+    fake = FakeClient(message=_message(text="tool-capable response"))
+    adapter = AnthropicAdapter(client_factory=lambda credential: fake)
+    tool = {
+        "name": "search_leads",
+        "description": "Search leads",
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    }
+    response = adapter.generate(_request(tools=[tool]), SECRET)
+    assert response.content == "tool-capable response"
+    call = fake.messages.calls[0]
+    assert call["tools"][0]["name"] == "search_leads"
+    assert call["tools"][0]["input_schema"]["required"] == ["query"]
+
     with pytest.raises(AIInvalidRequestError):
-        adapter.generate(_request(tools=[{"name": "tool"}]), SECRET)
+        adapter.generate(_request(tools=[{"description": "missing name"}]), SECRET)
     with pytest.raises(AIInvalidRequestError):
         adapter.generate(
             _request(

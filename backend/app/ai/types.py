@@ -77,6 +77,14 @@ class AIUsage(BaseModel):
     provider_usage: Dict[str, Any] = Field(default_factory=dict)
 
 
+class AIToolCall(BaseModel):
+    """A provider-requested tool invocation before server-side validation."""
+
+    call_id: str
+    name: str
+    arguments: Dict[str, Any] = Field(default_factory=dict)
+
+
 class AIProviderVerification(BaseModel):
     provider_key: str
     model_id: str
@@ -95,6 +103,7 @@ class AIResponse(BaseModel):
     request_id: Optional[str] = None
     created_at: datetime.datetime
     provider_metadata: Dict[str, Any] = Field(default_factory=dict)
+    tool_calls: List[AIToolCall] = Field(default_factory=list)
 
 
 class AIStreamEvent(BaseModel):
@@ -105,6 +114,8 @@ class AIStreamEvent(BaseModel):
     request_id: Optional[str] = None
     usage_recorded: Optional[bool] = None
     warning: Optional[str] = None
+    sources: List[Dict[str, Any]] = Field(default_factory=list)
+    context: Optional[Dict[str, Any]] = None
 
 
 class ProviderErrorInfo(BaseModel):

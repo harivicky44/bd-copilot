@@ -809,8 +809,59 @@ def test_openai_safety_refusal_malformed_and_incomplete_responses():
         filtered.generate(_request(), SECRET)
 
 
-def test_openai_rejects_tools_and_multi_turn_requests():
-    adapter = OpenAIAdapter(client_factory=lambda credential: FakeClient())
+def test_openai_function_call_items_are_normalized():
+    response = _response(text="", usage=FakeUsage(input_tokens=2, output_tokens=1))
+    response.output = [
+        SimpleNamespace(
+            type="function_call",
+            name="search_leads",
+            arguments='{"query": "Acme"}',
+            call_id="call-openai-1",
+        )
+    ]
+    adapter = OpenAIAdapter(
+        client_factory=lambda credential: FakeClient(response=response)
+    )
+    result = adapter.generate(
+        _request(
+            tools=[
+                {
+                    "name": "search_leads",
+                    "description": "Search",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}},
+                        "required": ["query"],
+                    },
+                }
+            ]
+        ),
+        SECRET,
+    )
+    assert result.tool_calls[0].name == "search_leads"
+    assert result.tool_calls[0].arguments == {"query": "Acme"}
+    assert result.tool_calls[0].call_id == "call-openai-1"
+
+
+def test_openai_supports_tools_and_rejects_multi_turn_requests():
+    fake = FakeClient(response=_response(text="tool-capable response"))
+    adapter = OpenAIAdapter(client_factory=lambda credential: fake)
+    tool = {
+        "name": "search_leads",
+        "description": "Search leads",
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    }
+    response = adapter.generate(_request(tools=[tool]), SECRET)
+    assert response.content == "tool-capable response"
+    call = fake.responses.calls[0]
+    assert call["tools"][0]["type"] == "function"
+    assert call["tools"][0]["name"] == "search_leads"
+
     with pytest.raises(AIInvalidRequestError):
         adapter.generate(_request(tools=[{"type": "function"}]), SECRET)
     with pytest.raises(AIInvalidRequestError):

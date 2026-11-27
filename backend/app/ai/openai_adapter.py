@@ -34,6 +34,7 @@ from backend.app.ai.errors import (
 )
 from backend.app.ai.types import (
     AIMessage,
+    AIToolCall,
     AIProviderVerification,
     AIRequest,
     AIResponse,
@@ -172,11 +173,6 @@ class OpenAIAdapter(AIProviderAdapter):
 
     def _build_params(self, request: AIRequest) -> dict[str, Any]:
         selected = self._model_or_error(request.model)
-        if request.tools:
-            raise AIInvalidRequestError(
-                "Function calling is not enabled for Nova provider requests in Phase 3C.",
-                provider_key=self.provider_key,
-            )
         system_parts = [
             message.content
             for message in request.messages
@@ -205,6 +201,25 @@ class OpenAIAdapter(AIProviderAdapter):
         }
         if system_parts:
             params["instructions"] = "\n\n".join(system_parts)
+        if request.tools:
+            mapped_tools = []
+            for tool in request.tools:
+                name = tool.get("name") if isinstance(tool, dict) else None
+                if not isinstance(name, str) or not name.strip():
+                    raise AIInvalidRequestError(
+                        "An OpenAI tool definition is missing a valid name.",
+                        provider_key=self.provider_key,
+                    )
+                mapped_tools.append(
+                    {
+                        "type": "function",
+                        "name": name,
+                        "description": tool.get("description", ""),
+                        "parameters": tool.get("parameters")
+                        or {"type": "object", "properties": {}},
+                    }
+                )
+            params["tools"] = mapped_tools
         if request.max_output_tokens is not None:
             params["max_output_tokens"] = min(
                 int(request.max_output_tokens),
@@ -517,7 +532,48 @@ class OpenAIAdapter(AIProviderAdapter):
     def _response_from_sdk(self, response, request: AIRequest) -> AIResponse:
         self._raise_response_error(response)
         content = getattr(response, "output_text", None)
-        if not isinstance(content, str) or not content.strip():
+        if not isinstance(content, str):
+            content = ""
+        tool_calls: list[AIToolCall] = []
+        for index, item in enumerate(getattr(response, "output", None) or []):
+            if getattr(item, "type", None) != "function_call":
+                continue
+            name = getattr(item, "name", None)
+            if not isinstance(name, str) or not name:
+                raise AIProviderMalformedResponseError(
+                    "OpenAI returned a tool call without a name.",
+                    provider_key=self.provider_key,
+                )
+            raw_arguments = getattr(item, "arguments", "{}")
+            try:
+                arguments = (
+                    json.loads(raw_arguments)
+                    if isinstance(raw_arguments, str)
+                    else raw_arguments
+                )
+            except (TypeError, ValueError) as exc:
+                raise AIProviderMalformedResponseError(
+                    "OpenAI returned malformed tool arguments.",
+                    provider_key=self.provider_key,
+                ) from exc
+            if not isinstance(arguments, dict):
+                raise AIProviderMalformedResponseError(
+                    "OpenAI returned malformed tool arguments.",
+                    provider_key=self.provider_key,
+                )
+            call_id = (
+                getattr(item, "call_id", None)
+                or getattr(item, "id", None)
+                or f"openai-call-{index}"
+            )
+            tool_calls.append(
+                AIToolCall(
+                    call_id=str(call_id),
+                    name=name,
+                    arguments=arguments,
+                )
+            )
+        if not content.strip() and not tool_calls:
             if self._refusal_text(response):
                 raise AIContentPolicyError(
                     "OpenAI refused the request under its safety or content policy.",
@@ -527,7 +583,11 @@ class OpenAIAdapter(AIProviderAdapter):
                 "OpenAI returned no usable text.",
                 provider_key=self.provider_key,
             )
-        if request.response_format in {"json_object", "json_schema"}:
+        if (
+            content.strip()
+            and request.response_format in {"json_object", "json_schema"}
+            and not tool_calls
+        ):
             try:
                 json.loads(content)
             except (TypeError, ValueError) as exc:
@@ -558,6 +618,7 @@ class OpenAIAdapter(AIProviderAdapter):
                 ),
                 "api_request_id": self._api_request_id(response),
             },
+            tool_calls=tool_calls,
         )
 
     @staticmethod
@@ -650,6 +711,11 @@ class OpenAIAdapter(AIProviderAdapter):
 
     def stream(self, request: AIRequest, credential: str) -> Iterator[AIStreamEvent]:
         self._model_or_error(request.model)
+        if request.tools:
+            raise AIInvalidRequestError(
+                "OpenAI streaming tool calls require the non-streaming retrieval step.",
+                provider_key=self.provider_key,
+            )
         client = None
         stream = None
         completed = False
@@ -713,6 +779,11 @@ class OpenAIAdapter(AIProviderAdapter):
         credential: str,
     ) -> AsyncIterator[AIStreamEvent]:
         self._model_or_error(request.model)
+        if request.tools:
+            raise AIInvalidRequestError(
+                "OpenAI streaming tool calls require the non-streaming retrieval step.",
+                provider_key=self.provider_key,
+            )
         client = None
         stream = None
         completed = False
@@ -774,6 +845,7 @@ class OpenAIAdapter(AIProviderAdapter):
         self,
         credential: str,
         model_id: Optional[str] = None,
+        provider_workspace_id: Optional[str] = None,
     ) -> AIProviderVerification:
         selected = model_id or self.recommended_default_model
         if selected is None:

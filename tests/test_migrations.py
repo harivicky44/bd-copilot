@@ -85,7 +85,7 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
     connection = sqlite3.connect(database_path)
     connection.execute("PRAGMA foreign_keys=ON")
 
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0011",)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0012",)
     tables = {
         row[0]
         for row in connection.execute(
@@ -112,6 +112,7 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
         "ai_provider_credentials",
         "ai_usage_records",
         "ai_usage_policies",
+        "ai_crm_context_policies",
     } <= tables
 
     assert connection.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0] == 0
@@ -177,8 +178,33 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
         "cache_creation_input_tokens",
         "reasoning_tokens",
         "total_tokens",
+        "request_type",
+        "context_category",
+        "crm_record_count",
+        "tool_call_count",
+        "duration_ms",
     ):
         assert usage_columns[column][3] == 0
+    assert "external_workspace_id" in provider_columns
+    context_policy_columns = {
+        row[1] for row in connection.execute('PRAGMA table_info("ai_crm_context_policies")')
+    }
+    assert {
+        "workspace_id",
+        "provider_key",
+        "policy_version",
+        "approved_models_json",
+        "crm_context_enabled",
+        "terms_acknowledged_at",
+        "retention_acknowledged_at",
+        "paid_tier_acknowledged_at",
+        "model_retention_acknowledged_at",
+        "approved_by_user_id",
+        "approved_at",
+        "expires_at",
+        "revoked_by_user_id",
+        "revoked_at",
+    } <= context_policy_columns
     assert connection.execute("SELECT COUNT(*) FROM ai_provider_credentials").fetchone()[0] == 0
     assert connection.execute("SELECT COUNT(*) FROM ai_usage_records").fetchone()[0] == 0
     assert connection.execute("SELECT COUNT(*) FROM ai_usage_policies").fetchone()[0] == 0
@@ -217,7 +243,7 @@ def test_existing_database_upgrade_preserves_rows_ids_and_relationships(tmp_path
     connection = sqlite3.connect(database_path)
     connection.execute("PRAGMA foreign_keys=ON")
 
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0011",)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0012",)
     assert connection.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0] == 1
     assert connection.execute("SELECT COUNT(*) FROM workspace_memberships").fetchone()[0] == 1
     assert connection.execute(

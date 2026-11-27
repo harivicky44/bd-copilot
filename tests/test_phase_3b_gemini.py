@@ -513,8 +513,60 @@ def test_gemini_permission_and_safety_and_malformed_errors():
         malformed_adapter.generate(_request(), SECRET)
 
 
-def test_gemini_rejects_tools_and_multi_turn_requests():
-    adapter = GeminiAdapter(client_factory=lambda credential: FakeClient())
+def test_gemini_function_call_steps_are_normalized():
+    interaction = _interaction(text="")
+    interaction.steps = [
+        SimpleNamespace(
+            type="function_call",
+            id="call-gemini-1",
+            name="search_leads",
+            arguments={"query": "Acme"},
+        )
+    ]
+    adapter = GeminiAdapter(
+        client_factory=lambda credential: FakeClient(interaction=interaction)
+    )
+    response = adapter.generate(
+        _request(
+            tools=[
+                {
+                    "name": "search_leads",
+                    "description": "Search",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"query": {"type": "string"}},
+                        "required": ["query"],
+                    },
+                }
+            ]
+        ),
+        SECRET,
+    )
+    assert response.tool_calls[0].name == "search_leads"
+    assert response.tool_calls[0].arguments == {"query": "Acme"}
+    assert response.tool_calls[0].call_id == "call-gemini-1"
+
+
+def test_gemini_supports_tools_and_rejects_multi_turn_requests():
+    fake = FakeClient(interaction=_interaction(text="tool-capable response"))
+    adapter = GeminiAdapter(client_factory=lambda credential: fake)
+    tool = {
+        "name": "search_leads",
+        "description": "Search leads",
+        "parameters": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+    }
+    request = _request(tools=[tool])
+    response = adapter.generate(request, SECRET)
+    assert response.content == "tool-capable response"
+    call = fake.interactions.calls[0]
+    assert call["tools"][0]["type"] == "function"
+    assert call["tools"][0]["name"] == "search_leads"
+
     with pytest.raises(AIInvalidRequestError):
         adapter.generate(_request(tools=[{"type": "function"}]), SECRET)
     with pytest.raises(AIInvalidRequestError):

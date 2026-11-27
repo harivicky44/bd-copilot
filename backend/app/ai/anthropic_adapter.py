@@ -40,6 +40,7 @@ from backend.app.ai.errors import (
 )
 from backend.app.ai.types import (
     AIMessage,
+    AIToolCall,
     AIProviderVerification,
     AIRequest,
     AIResponse,
@@ -547,11 +548,6 @@ class AnthropicAdapter(AIProviderAdapter):
 
     def _build_params(self, request: AIRequest) -> dict[str, Any]:
         selected = self._model_or_error(request.model)
-        if request.tools:
-            raise AIInvalidRequestError(
-                "Tools are not enabled for Nova provider requests in Phase 3D.",
-                provider_key=self.provider_key,
-            )
         system_parts = [
             message.content
             for message in request.messages
@@ -590,6 +586,27 @@ class AnthropicAdapter(AIProviderAdapter):
         }
         if system_parts:
             params["system"] = "\n\n".join(system_parts)
+        provider_workspace_id = request.metadata.get("provider_workspace_id")
+        if isinstance(provider_workspace_id, str) and provider_workspace_id.strip():
+            params["workspace_id"] = provider_workspace_id.strip()
+        if request.tools:
+            mapped_tools = []
+            for tool in request.tools:
+                name = tool.get("name") if isinstance(tool, dict) else None
+                if not isinstance(name, str) or not name.strip():
+                    raise AIInvalidRequestError(
+                        "A Claude tool definition is missing a valid name.",
+                        provider_key=self.provider_key,
+                    )
+                mapped_tools.append(
+                    {
+                        "name": name,
+                        "description": tool.get("description", ""),
+                        "input_schema": tool.get("parameters")
+                        or {"type": "object", "properties": {}},
+                    }
+                )
+            params["tools"] = mapped_tools
         effort = self._effort(request.thinking_level)
         output_config: dict[str, Any] = {}
         if effort:
@@ -725,7 +742,12 @@ class AnthropicAdapter(AIProviderAdapter):
                     parts.append(text)
         return "".join(parts)
 
-    def _raise_stop_reason(self, stop_reason: Optional[str]) -> None:
+    def _raise_stop_reason(
+        self,
+        stop_reason: Optional[str],
+        *,
+        has_tool_calls: bool = False,
+    ) -> None:
         if stop_reason == "refusal":
             raise AIContentPolicyError(
                 "Claude refused the request under its safety policy.",
@@ -736,6 +758,8 @@ class AnthropicAdapter(AIProviderAdapter):
                 "The Claude response reached the configured output or context limit.",
                 provider_key=self.provider_key,
             )
+        if stop_reason == "tool_use" and has_tool_calls:
+            return
         if stop_reason in {"tool_use", "pause_turn"}:
             raise AIProviderMalformedResponseError(
                 "Claude returned a response that requires unsupported tools or continuation.",
@@ -744,19 +768,48 @@ class AnthropicAdapter(AIProviderAdapter):
 
     def _response_from_sdk(self, message, request: AIRequest) -> AIResponse:
         stop_reason = getattr(message, "stop_reason", None)
-        self._raise_stop_reason(stop_reason)
+        tool_calls: list[AIToolCall] = []
+        for index, block in enumerate(getattr(message, "content", None) or []):
+            if getattr(block, "type", None) != "tool_use":
+                continue
+            name = getattr(block, "name", None)
+            arguments = getattr(block, "input", {}) or {}
+            if not isinstance(name, str) or not name:
+                raise AIProviderMalformedResponseError(
+                    "Claude returned a tool call without a name.",
+                    provider_key=self.provider_key,
+                )
+            if not isinstance(arguments, dict):
+                raise AIProviderMalformedResponseError(
+                    "Claude returned malformed tool arguments.",
+                    provider_key=self.provider_key,
+                )
+            call_id = getattr(block, "id", None) or f"claude-call-{index}"
+            tool_calls.append(
+                AIToolCall(
+                    call_id=str(call_id),
+                    name=name,
+                    arguments=arguments,
+                )
+            )
+        self._raise_stop_reason(stop_reason, has_tool_calls=bool(tool_calls))
         if stop_reason is None:
             raise AIProviderMalformedResponseError(
                 "Claude returned a message without a stop reason.",
                 provider_key=self.provider_key,
             )
         content = self._text_from_message(message)
-        if not content.strip():
+        if not content.strip() and not tool_calls:
             raise AIProviderMalformedResponseError(
                 "Claude returned no usable text.",
                 provider_key=self.provider_key,
             )
-        self._validate_structured_content(content, request)
+        if tool_calls:
+            # Tool calls are executed by the server; a second provider request
+            # supplies the bounded results as data.
+            pass
+        else:
+            self._validate_structured_content(content, request)
         usage = getattr(message, "usage", None)
         service_tier = getattr(usage, "service_tier", None) if usage else None
         speed = getattr(usage, "speed", None) if usage else None
@@ -777,6 +830,7 @@ class AnthropicAdapter(AIProviderAdapter):
                 "inference_geo": inference_geo,
                 "api_request_id": self._request_id_header(message),
             },
+            tool_calls=tool_calls,
         )
 
     @staticmethod
@@ -1123,6 +1177,11 @@ class AnthropicAdapter(AIProviderAdapter):
 
     def stream(self, request: AIRequest, credential: str) -> Iterator[AIStreamEvent]:
         self._model_or_error(request.model)
+        if request.tools:
+            raise AIInvalidRequestError(
+                "Claude streaming tool calls require the non-streaming retrieval step.",
+                provider_key=self.provider_key,
+            )
         client = None
         stream = None
         completed = False
@@ -1224,6 +1283,11 @@ class AnthropicAdapter(AIProviderAdapter):
         credential: str,
     ) -> AsyncIterator[AIStreamEvent]:
         self._model_or_error(request.model)
+        if request.tools:
+            raise AIInvalidRequestError(
+                "Claude streaming tool calls require the non-streaming retrieval step.",
+                provider_key=self.provider_key,
+            )
         client = None
         stream = None
         completed = False
@@ -1323,6 +1387,7 @@ class AnthropicAdapter(AIProviderAdapter):
         self,
         credential: str,
         model_id: Optional[str] = None,
+        provider_workspace_id: Optional[str] = None,
     ) -> AIProviderVerification:
         selected = model_id or self.recommended_default_model
         if selected is None:
@@ -1343,6 +1408,11 @@ class AnthropicAdapter(AIProviderAdapter):
                 max_output_tokens=ANTHROPIC_VERIFICATION_MAX_OUTPUT_TOKENS,
                 thinking_level="low",
                 response_format="text",
+                metadata=(
+                    {"provider_workspace_id": provider_workspace_id}
+                    if provider_workspace_id
+                    else {}
+                ),
             ),
             credential,
         )

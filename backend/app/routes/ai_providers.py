@@ -17,11 +17,16 @@ from backend.app.schemas.ai import (
     AIProvidersResponse,
     AIProviderUpdateRequest,
     AIProviderVerificationOut,
+    AICrmContextPolicyUpdateRequest,
     AISelectionOut,
     AISelectionRequest,
     AIUsagePolicyOut,
     AIUsagePolicyUpdateRequest,
     AIUsageSummaryOut,
+)
+from backend.app.services.ai_context_policy_service import (
+    update_policy,
+    revoke_policy,
 )
 from backend.app.services.ai_provider_service import (
     build_providers_response,
@@ -74,6 +79,8 @@ def update_ai_provider(
         has_api_key="api_key" in fields,
         has_enabled="is_enabled" in fields,
         has_allowed_models="allowed_models" in fields,
+        external_workspace_id=payload.external_workspace_id,
+        has_external_workspace_id="external_workspace_id" in fields,
     )
 
 
@@ -119,6 +126,47 @@ def verify_ai_provider(
         actor_user_id=ctx.user.id,
         provider_key=provider_key,
         model_id=model,
+    )
+
+
+@router.put("/context-policies/{provider_key}")
+def update_crm_context_policy(
+    provider_key: str,
+    payload: AICrmContextPolicyUpdateRequest,
+    request: Request,
+    ctx: RequestContext = Depends(require_permission(AI_PROVIDERS_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    return update_policy(
+        db,
+        request,
+        workspace_id=ctx.workspace.id,
+        actor_user_id=ctx.user.id,
+        provider_key=provider_key,
+        crm_context_enabled=payload.crm_context_enabled,
+        approved_models=payload.approved_models,
+        acknowledge_terms=payload.acknowledge_terms,
+        acknowledge_retention=payload.acknowledge_retention,
+        acknowledge_paid_tier=payload.acknowledge_paid_tier,
+        acknowledge_model_retention=payload.acknowledge_model_retention,
+        policy_version=payload.policy_version,
+        expires_at=payload.expires_at,
+    )
+
+
+@router.delete("/context-policies/{provider_key}")
+def revoke_crm_context_policy(
+    provider_key: str,
+    request: Request,
+    ctx: RequestContext = Depends(require_permission(AI_PROVIDERS_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    return revoke_policy(
+        db,
+        request,
+        workspace_id=ctx.workspace.id,
+        actor_user_id=ctx.user.id,
+        provider_key=provider_key,
     )
 
 

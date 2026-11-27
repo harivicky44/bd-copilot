@@ -401,6 +401,9 @@ class TasksPage {
     try {
       const task = await ApiService.getTaskDetail(taskId);
       this.currentTask = task;
+      if (window.NovaCopilotComponent) {
+        NovaCopilotComponent.setContext('tasks', task.id);
+      }
       const events = (task.audit_events || []).map((event) => `
         <div class="timeline-event-item">
           <div class="timeline-event-dot"><span style="font-size: 9px; color: var(--primary);">●</span></div>

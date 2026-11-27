@@ -41,6 +41,7 @@ from backend.app.ai.types import (
     AIModelCapabilities,
     AIModelDescriptor,
     AIProviderVerification,
+    AIToolCall,
     AIUsage,
     ProviderErrorInfo,
 )
@@ -98,6 +99,7 @@ class AIProviderAdapter:
         self,
         credential: str,
         model_id: Optional[str] = None,
+        provider_workspace_id: Optional[str] = None,
     ) -> AIProviderVerification:
         raise AIVerificationUnavailableError(
             f"{self.display_name} connection verification is unavailable.",
@@ -267,11 +269,6 @@ class GeminiAdapter(AIProviderAdapter):
 
     def _build_params(self, request: AIRequest) -> dict[str, Any]:
         selected = self._model_or_error(request.model)
-        if request.tools:
-            raise AIInvalidRequestError(
-                "Function calling is not enabled for Nova provider requests in Phase 3B.",
-                provider_key=self.provider_key,
-            )
         system_parts = [
             message.content
             for message in request.messages
@@ -302,6 +299,25 @@ class GeminiAdapter(AIProviderAdapter):
         }
         if system_parts:
             params["system_instruction"] = "\n\n".join(system_parts)
+        if request.tools:
+            mapped_tools = []
+            for tool in request.tools:
+                name = tool.get("name") if isinstance(tool, dict) else None
+                if not isinstance(name, str) or not name.strip():
+                    raise AIInvalidRequestError(
+                        "A Gemini tool definition is missing a valid name.",
+                        provider_key=self.provider_key,
+                    )
+                mapped_tools.append(
+                    {
+                        "type": "function",
+                        "name": name,
+                        "description": tool.get("description", ""),
+                        "parameters": tool.get("parameters")
+                        or {"type": "object", "properties": {}},
+                    }
+                )
+            params["tools"] = mapped_tools
 
         generation_config: dict[str, Any] = {}
         if request.max_output_tokens is not None:
@@ -495,12 +511,42 @@ class GeminiAdapter(AIProviderAdapter):
                 provider_key=self.provider_key,
             )
         content = getattr(interaction, "output_text", None)
-        if not isinstance(content, str) or not content.strip():
+        tool_calls: list[AIToolCall] = []
+        for index, step in enumerate(getattr(interaction, "steps", None) or []):
+            if getattr(step, "type", None) != "function_call":
+                continue
+            arguments = getattr(step, "arguments", {}) or {}
+            if not isinstance(arguments, dict):
+                raise AIProviderMalformedResponseError(
+                    "Gemini returned malformed tool arguments.",
+                    provider_key=self.provider_key,
+                )
+            name = getattr(step, "name", None)
+            if not isinstance(name, str) or not name:
+                raise AIProviderMalformedResponseError(
+                    "Gemini returned a tool call without a name.",
+                    provider_key=self.provider_key,
+                )
+            call_id = getattr(step, "id", None) or f"gemini-call-{index}"
+            tool_calls.append(
+                AIToolCall(
+                    call_id=str(call_id),
+                    name=name,
+                    arguments=arguments,
+                )
+            )
+        if not isinstance(content, str):
+            content = ""
+        if not content.strip() and not tool_calls:
             raise AIProviderMalformedResponseError(
                 "Gemini returned no usable text.",
                 provider_key=self.provider_key,
             )
-        if request.response_format in {"json_object", "json_schema"}:
+        if (
+            content.strip()
+            and request.response_format in {"json_object", "json_schema"}
+            and not tool_calls
+        ):
             try:
                 json.loads(content)
             except (TypeError, ValueError) as exc:
@@ -521,6 +567,7 @@ class GeminiAdapter(AIProviderAdapter):
                 "status": status,
                 "service_tier": getattr(interaction, "service_tier", None),
             },
+            tool_calls=tool_calls,
         )
 
     @staticmethod
@@ -561,6 +608,11 @@ class GeminiAdapter(AIProviderAdapter):
 
     def stream(self, request: AIRequest, credential: str) -> Iterator[AIStreamEvent]:
         self._model_or_error(request.model)
+        if request.tools:
+            raise AIInvalidRequestError(
+                "Gemini streaming tool calls require the non-streaming retrieval step.",
+                provider_key=self.provider_key,
+            )
         client = None
         stream = None
         completed = False
@@ -653,6 +705,11 @@ class GeminiAdapter(AIProviderAdapter):
         credential: str,
     ) -> AsyncIterator[AIStreamEvent]:
         self._model_or_error(request.model)
+        if request.tools:
+            raise AIInvalidRequestError(
+                "Gemini streaming tool calls require the non-streaming retrieval step.",
+                provider_key=self.provider_key,
+            )
         client = None
         stream = None
         completed = False
@@ -745,6 +802,7 @@ class GeminiAdapter(AIProviderAdapter):
         self,
         credential: str,
         model_id: Optional[str] = None,
+        provider_workspace_id: Optional[str] = None,
     ) -> AIProviderVerification:
         selected = model_id or self.recommended_default_model
         if selected is None:

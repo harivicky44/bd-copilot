@@ -223,7 +223,7 @@ class App {
     }
     if (window.ReportsPage) ReportsPage.currentPeriod = 'This Month';
     if (window.NovaCopilotComponent) {
-      NovaCopilotComponent.currentEntityId = null;
+      NovaCopilotComponent.resetForWorkspaceChange();
     }
     if (window.TeamPage) TeamPage.clearCache();
   }

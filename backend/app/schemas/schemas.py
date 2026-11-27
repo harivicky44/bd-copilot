@@ -1351,6 +1351,15 @@ class NovaChatRequest(BaseModel):
         pattern="^(text|json_schema)$",
     )
     json_schema: Optional[Dict[str, Any]] = None
+    crm_context: bool = False
+    context_scope: Optional[str] = Field(
+        default="none",
+        pattern="^(none|selected|workspace)$",
+    )
+    context_record_type: Optional[str] = Field(default=None, max_length=40)
+    context_categories: List[str] = Field(default_factory=list)
+    context_fingerprint: Optional[str] = Field(default=None, max_length=128)
+    max_tool_calls: Optional[int] = Field(default=None, ge=0, le=10)
 
 class NovaReportAnalysisRequest(NovaChatRequest):
     context_page: str = "reports"
@@ -1370,6 +1379,8 @@ class NovaChatResponse(BaseModel):
     usage: Optional[AIUsageOut] = None
     request_id: Optional[str] = None
     usage_recorded: Optional[bool] = None
+    sources: List[Dict[str, Any]] = Field(default_factory=list)
+    context: Optional[Dict[str, Any]] = None
 
 # --- SEARCH & IMPORT/EXPORT ---
 class GlobalSearchResult(BaseModel):

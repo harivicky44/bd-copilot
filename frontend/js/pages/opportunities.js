@@ -475,6 +475,9 @@ class OpportunitiesPage {
     try {
       const detail = await ApiService.getOpportunityDetail(opportunityId);
       this.currentDetail = detail;
+      if (window.NovaCopilotComponent) {
+        NovaCopilotComponent.setContext('opportunities', detail.id);
+      }
       // A duplicate hash/render request can arrive after the user has already
       // opened an edit or outcome modal. Do not replace that active modal.
       const activeModal = document.getElementById('active-modal');

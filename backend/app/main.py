@@ -62,6 +62,7 @@ def _ensure_database_schema() -> None:
         "ai_provider_credentials",
         "ai_usage_records",
         "ai_usage_policies",
+        "ai_crm_context_policies",
     }
     missing_tables = required_tables - tables
     if missing_tables:
@@ -89,6 +90,7 @@ def _ensure_database_schema() -> None:
             "is_enabled",
             "verification_status",
             "verification_checked_at",
+            "external_workspace_id",
         },
         "ai_usage_records": {
             "workspace_id",
@@ -97,6 +99,11 @@ def _ensure_database_schema() -> None:
             "model_id",
             "reasoning_tokens",
             "cache_creation_input_tokens",
+            "request_type",
+            "context_category",
+            "crm_record_count",
+            "tool_call_count",
+            "duration_ms",
         },
         "ai_usage_policies": {
             "workspace_id",

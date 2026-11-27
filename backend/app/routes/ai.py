@@ -14,11 +14,13 @@ from backend.app.schemas.schemas import (
     NovaChatResponse,
     NovaReportAnalysisRequest,
 )
+from backend.app.schemas.ai import AIContextPreviewRequest, AIContextPreviewResponse
 from backend.app.services.nova_provider_service import (
     generate_nova,
     prepare_nova_stream,
     stream_nova,
 )
+from backend.app.services.crm_context_service import preview_context
 from backend.app.services.workspace_scope import get_company_or_404, get_lead_or_404
 
 router = APIRouter(prefix="/ai", tags=["Nova AI Copilot"])
@@ -64,6 +66,25 @@ def _template_response(
     return result
 
 
+@router.post("/context/preview", response_model=AIContextPreviewResponse)
+def preview_nova_context(
+    payload: AIContextPreviewRequest,
+    ctx: RequestContext = Depends(get_current_workspace),
+    db: Session = Depends(get_db),
+):
+    return preview_context(
+        db,
+        ctx,
+        provider_key=payload.provider,
+        model_id=payload.model,
+        context_scope=payload.context_scope,
+        context_page=payload.context_page,
+        entity_id=payload.entity_id,
+        record_type=payload.record_type,
+        context_categories=payload.context_categories,
+    )
+
+
 @router.post("/chat", response_model=NovaChatResponse)
 def nova_chat(
     req: NovaChatRequest,
@@ -71,12 +92,7 @@ def nova_chat(
     db: Session = Depends(get_db),
 ):
     if _provider_mode(req):
-        return generate_nova(
-            db,
-            req,
-            workspace_id=ctx.workspace.id,
-            user_id=ctx.user.id,
-        )
+        return generate_nova(db, req, ctx=ctx)
     _validate_entity(db, ctx, req.context_page, req.entity_id)
     return _template_response(req, db, ctx)
 
@@ -88,12 +104,7 @@ async def nova_chat_stream(
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
-    prepared = prepare_nova_stream(
-        db,
-        req,
-        workspace_id=ctx.workspace.id,
-        user_id=ctx.user.id,
-    )
+    prepared = prepare_nova_stream(db, req, ctx=ctx)
 
     def sse(event: AIStreamEvent) -> str:
         payload = json.dumps(event.model_dump(mode="json"), separators=(",", ":"))
@@ -124,12 +135,7 @@ def generate_outreach_endpoint(
     db: Session = Depends(get_db),
 ):
     if _provider_mode(req):
-        return generate_nova(
-            db,
-            req,
-            workspace_id=ctx.workspace.id,
-            user_id=ctx.user.id,
-        )
+        return generate_nova(db, req, ctx=ctx)
     if req.entity_id:
         get_lead_or_404(db, ctx, req.entity_id)
     return _template_response(
@@ -147,12 +153,7 @@ def company_ai_endpoint(
     db: Session = Depends(get_db),
 ):
     if _provider_mode(req):
-        return generate_nova(
-            db,
-            req,
-            workspace_id=ctx.workspace.id,
-            user_id=ctx.user.id,
-        )
+        return generate_nova(db, req, ctx=ctx)
     if req.entity_id:
         get_company_or_404(db, ctx, req.entity_id)
     return _template_response(req, db, ctx, context_page="accounts")
@@ -165,12 +166,7 @@ def report_analysis_endpoint(
     db: Session = Depends(get_db),
 ):
     if req is not None and _provider_mode(req):
-        return generate_nova(
-            db,
-            req,
-            workspace_id=ctx.workspace.id,
-            user_id=ctx.user.id,
-        )
+        return generate_nova(db, req, ctx=ctx)
     template_req = req or NovaChatRequest(
         context_page="reports",
         prompt_action="analysis",

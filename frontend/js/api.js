@@ -599,6 +599,26 @@ class ApiService {
     });
   }
 
+  static previewAIContext(payload) {
+    return this.request('/ai/context/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  static updateAIContextPolicy(providerKey, payload) {
+    return this.request(`/ai/context-policies/${encodeURIComponent(providerKey)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  static revokeAIContextPolicy(providerKey) {
+    return this.request(`/ai/context-policies/${encodeURIComponent(providerKey)}`, {
+      method: 'DELETE',
+    });
+  }
+
   static getAIUsage() {
     return this.request('/ai/usage');
   }

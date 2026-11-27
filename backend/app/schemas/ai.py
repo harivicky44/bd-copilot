@@ -46,6 +46,29 @@ class AIEncryptionStatusOut(BaseModel):
     message: str
 
 
+class AIProviderCrmContextOut(BaseModel):
+    provider_key: str = ""
+    policy_version: str = ""
+    policy_title: str = ""
+    approved: bool = False
+    enabled: bool = False
+    effective: bool = False
+    status: str = "not_approved"
+    blocked_reason: Optional[str] = None
+    approved_models: List[str] = Field(default_factory=list)
+    terms_acknowledged: bool = False
+    retention_acknowledged: bool = False
+    paid_tier_acknowledged: bool = False
+    model_retention_acknowledged: bool = False
+    approved_at: Optional[datetime.datetime] = None
+    approved_by_user_id: Optional[int] = None
+    expires_at: Optional[datetime.datetime] = None
+    revoked_at: Optional[datetime.datetime] = None
+    requires_paid_tier: bool = False
+    requires_retention: bool = True
+    requires_model_retention: bool = False
+
+
 class AIProviderOut(BaseModel):
     provider_key: str
     display_name: str
@@ -55,6 +78,7 @@ class AIProviderOut(BaseModel):
     status: str
     credential_updated_at: Optional[datetime.datetime] = None
     credential_format_hint: str = ""
+    provider_workspace_id: Optional[str] = None
     allowed_models: List[str] = Field(default_factory=list)
     available_models: List[AIProviderModelOut] = Field(default_factory=list)
     can_manage: bool = False
@@ -69,6 +93,9 @@ class AIProviderOut(BaseModel):
     verification_error_code: Optional[str] = None
     verification_error_message: Optional[str] = None
     verification_note: str
+    crm_context: AIProviderCrmContextOut = Field(
+        default_factory=AIProviderCrmContextOut
+    )
 
 
 class AIUsagePolicyOut(BaseModel):
@@ -90,6 +117,58 @@ class AIProviderUpdateRequest(BaseModel):
     api_key: Optional[SecretStr] = None
     is_enabled: Optional[bool] = None
     allowed_models: Optional[List[str]] = None
+    external_workspace_id: Optional[str] = Field(default=None, max_length=120)
+
+
+class AICrmContextPolicyUpdateRequest(BaseModel):
+    crm_context_enabled: bool
+    approved_models: List[str] = Field(default_factory=list)
+    acknowledge_terms: bool = False
+    acknowledge_retention: bool = False
+    acknowledge_paid_tier: bool = False
+    acknowledge_model_retention: bool = False
+    policy_version: Optional[str] = Field(default=None, max_length=80)
+    expires_at: Optional[datetime.datetime] = None
+
+
+class AIContextPreviewRequest(BaseModel):
+    provider: str = Field(min_length=1, max_length=40)
+    model: str = Field(min_length=1, max_length=120)
+    context_page: str = Field(default="mission_control", max_length=40)
+    entity_id: Optional[int] = Field(default=None, ge=1)
+    context_scope: str = Field(default="workspace", pattern="^(selected|workspace)$")
+    record_type: Optional[str] = Field(default=None, max_length=40)
+    context_categories: List[str] = Field(default_factory=list)
+
+
+class AIContextSourceOut(BaseModel):
+    record_type: str
+    record_id: int
+    label: str
+    route: Optional[str] = None
+    occurred_at: Optional[datetime.datetime] = None
+    fields: List[str] = Field(default_factory=list)
+
+
+class AIContextPreviewOut(BaseModel):
+    scope: str
+    record_type: Optional[str] = None
+    record_id: Optional[int] = None
+    category: str
+    categories: List[str] = Field(default_factory=list)
+    policy_version: str
+    policy_status: str
+    sources: List[AIContextSourceOut] = Field(default_factory=list)
+    record_count: int = 0
+    estimated_chars: int = 0
+    fingerprint: str
+    sensitive_fields_excluded: List[str] = Field(default_factory=list)
+    truncated: bool = False
+
+
+class AIContextPreviewResponse(BaseModel):
+    status: str = "success"
+    context: AIContextPreviewOut
 
 
 class AIProviderDeleteCredentialResponse(BaseModel):
@@ -131,6 +210,8 @@ class AIUsageTotalsOut(BaseModel):
     cache_creation_input_tokens: int = 0
     reasoning_tokens: int = 0
     total_tokens: int = 0
+    crm_record_count: int = 0
+    tool_call_count: int = 0
     estimated_cost_usd: Optional[float] = None
 
 

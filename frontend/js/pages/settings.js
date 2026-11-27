@@ -418,6 +418,18 @@ class SettingsPage {
     return 'not verified';
   }
 
+  static aiContextStatusMeta(status) {
+    return {
+      active: { label: 'Approved · active', color: '#047857', background: '#ECFDF5' },
+      approved: { label: 'Approved · blocked', color: '#92400E', background: '#FFFBEB' },
+      blocked: { label: 'Approval blocked', color: '#B45309', background: '#FFFBEB' },
+      disabled: { label: 'CRM context disabled', color: '#475569', background: '#F1F5F9' },
+      revoked: { label: 'Approval revoked', color: '#B91C1C', background: '#FEF2F2' },
+      expired: { label: 'Approval expired', color: '#B91C1C', background: '#FEF2F2' },
+      policy_version_mismatch: { label: 'Policy needs review', color: '#B45309', background: '#FFFBEB' },
+    }[status] || { label: 'CRM context not approved', color: '#475569', background: '#F1F5F9' };
+  }
+
   static async verifyAIProvider(providerKey) {
     const select = document.getElementById(`ai-verify-model-${providerKey}`);
     const model = select ? select.value : null;
@@ -547,6 +559,65 @@ class SettingsPage {
       .filter((model) => allowed.has(model.model_id))
       .map((model) => `<option value="${escapeHtml(model.model_id)}" ${provider.verification_model === model.model_id || (!provider.verification_model && provider.recommended_default_model === model.model_id) ? 'selected' : ''}>${escapeHtml(model.display_name)}</option>`)
       .join('');
+    const crmContext = provider.crm_context || {};
+    const contextStatus = SettingsPage.aiContextStatusMeta(crmContext.status);
+    const contextModelOptions = (provider.allowed_models || []).map((modelId) => {
+      const descriptor = (provider.available_models || []).find((model) => model.model_id === modelId);
+      const label = descriptor ? descriptor.display_name : modelId;
+      const checked = (crmContext.approved_models || []).includes(modelId) ? 'checked' : '';
+      return `<label style="display: flex; align-items: center; gap: 6px; font-size: 11px;">
+        <input type="checkbox" data-ai-context-model="${escapeHtml(provider.provider_key)}" value="${escapeHtml(modelId)}" ${checked} />
+        ${escapeHtml(label)}
+      </label>`;
+    }).join('');
+    const contextPolicy = canManage
+      ? `
+        <div style="margin-top: 14px; padding: 12px; background: #F8FAFC; border: 1px solid var(--border-light); border-radius: 6px;">
+          <div style="display: flex; justify-content: space-between; gap: 8px; align-items: flex-start;">
+            <div>
+              <div style="font-size: 11px; font-weight: 700;">CRM context approval (Owner/Admin)</div>
+              <div style="font-size: 10px; color: var(--text-muted); margin-top: 2px;">Policy ${escapeHtml(crmContext.policy_version || 'unavailable')} · ${escapeHtml(crmContext.policy_title || '')}</div>
+            </div>
+            <span style="font-size: 9px; font-weight: 700; padding: 4px 7px; border-radius: 999px; color: ${contextStatus.color}; background: ${contextStatus.background}; white-space: nowrap;">${escapeHtml(contextStatus.label)}</span>
+          </div>
+          <p style="font-size: 10px; color: var(--text-muted); line-height: 1.45; margin-top: 7px;">
+            Provider credentials and verification do not authorize CRM transmission. Approve only models below after reviewing the provider's data-handling and retention terms.
+          </p>
+          ${crmContext.blocked_reason ? `<p style="font-size: 10px; color: #B45309; margin-top: 5px;">${escapeHtml(crmContext.blocked_reason)}</p>` : ''}
+          ${crmContext.approved_at ? `<p style="font-size: 10px; color: var(--text-muted); margin-top: 5px;">Approved ${escapeHtml(formatDateTime(crmContext.approved_at))}${crmContext.expires_at ? ` · expires ${escapeHtml(formatDateTime(crmContext.expires_at))}` : ''}.</p>` : ''}
+          <div style="display: flex; flex-direction: column; gap: 5px; margin-top: 8px;">
+            <div style="font-size: 10px; font-weight: 700; color: var(--text-subtle); text-transform: uppercase;">Approved models</div>
+            ${contextModelOptions || '<p style="font-size: 10px; color: var(--text-muted);">Enable at least one workspace model first.</p>'}
+          </div>
+          <label style="display: flex; gap: 6px; align-items: flex-start; font-size: 10px; margin-top: 9px;">
+            <input id="ai-context-terms-${escapeHtml(provider.provider_key)}" type="checkbox" ${crmContext.terms_acknowledged ? 'checked' : ''} />
+            I confirm this workspace permits the selected minimized CRM fields to be sent to this provider under its applicable terms.
+          </label>
+          <label style="display: flex; gap: 6px; align-items: flex-start; font-size: 10px; margin-top: 6px;">
+            <input id="ai-context-retention-${escapeHtml(provider.provider_key)}" type="checkbox" ${crmContext.retention_acknowledged ? 'checked' : ''} />
+            I acknowledge that provider retention and abuse-monitoring controls apply and zero data retention must not be assumed.
+          </label>
+          ${crmContext.requires_paid_tier ? `<label style="display: flex; gap: 6px; align-items: flex-start; font-size: 10px; margin-top: 6px;">
+            <input id="ai-context-paid-${escapeHtml(provider.provider_key)}" type="checkbox" ${crmContext.paid_tier_acknowledged ? 'checked' : ''} />
+            I attest that this workspace has reviewed and approved a paid-tier/data policy for Gemini. The application cannot verify the provider billing tier.
+          </label>` : ''}
+          ${crmContext.requires_model_retention && (provider.allowed_models || []).some((model) => model.includes('fable-5-2')) ? `<label style="display: flex; gap: 6px; align-items: flex-start; font-size: 10px; margin-top: 6px;">
+            <input id="ai-context-model-retention-${escapeHtml(provider.provider_key)}" type="checkbox" ${crmContext.model_retention_acknowledged ? 'checked' : ''} />
+            I acknowledge that Claude Fable 5.2 requires 30-day data retention under current Anthropic policy.
+          </label>` : ''}
+          <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px;">
+            <button class="btn btn-primary btn-sm" type="button" onclick="SettingsPage.saveAIContextPolicy('${escapeHtml(provider.provider_key)}')">Approve CRM context</button>
+            ${crmContext.approved ? `<button class="btn btn-secondary btn-sm" type="button" onclick="SettingsPage.revokeAIContextPolicy('${escapeHtml(provider.provider_key)}')">Revoke approval</button>` : ''}
+          </div>
+        </div>
+      `
+      : `
+        <div style="margin-top: 10px; padding: 9px 10px; background: #F8FAFC; border-radius: 6px; font-size: 10px; color: var(--text-muted);">
+          CRM context: <strong>${escapeHtml(contextStatus.label)}</strong>.
+          ${crmContext.approved_models?.length ? `Approved models: ${escapeHtml(crmContext.approved_models.join(', '))}.` : 'No approved models.'}
+          Provider credentials and CRM-context approval are managed by the Owner or Admin.
+        </div>
+      `;
     const management = canManage
       ? `
         <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border-light);">
@@ -557,6 +628,10 @@ class SettingsPage {
               ${encryptionConfigured ? '' : 'disabled'} />
             <p style="font-size: 10px; color: var(--text-muted); margin-top: 4px;">The credential is sent only to this server and is never displayed again.</p>
           </div>
+          ${provider.provider_key === 'anthropic' ? `<div class="form-group" style="margin: 0;">
+            <label class="form-label" for="ai-workspace-id-${escapeHtml(provider.provider_key)}">Anthropic workspace ID (optional)</label>
+            <input id="ai-workspace-id-${escapeHtml(provider.provider_key)}" class="form-input" type="text" maxlength="120" value="${escapeHtml(provider.provider_workspace_id || '')}" placeholder="Required only when the API key acts across Anthropic workspaces" />
+          </div>` : ''}
           <label style="display: flex; align-items: center; gap: 6px; font-size: 11px;">
             <input id="ai-enabled-${escapeHtml(provider.provider_key)}" type="checkbox" ${provider.enabled ? 'checked' : ''} />
             Enable this provider for workspace members
@@ -576,6 +651,7 @@ class SettingsPage {
           <p style="font-size: 10px; color: var(--text-muted);">${escapeHtml(provider.verification_note || '')}</p>
           ${provider.verification_checked_at ? `<p style="font-size: 10px; color: var(--text-muted);">Last checked ${escapeHtml(formatDateTime(provider.verification_checked_at))}${provider.verification_model ? ` with ${escapeHtml(provider.verification_model)}` : ''}.</p>` : ''}
           ${provider.verification_error_message ? `<p style="font-size: 10px; color: #B91C1C;">${escapeHtml(provider.verification_error_message)}</p>` : ''}
+          ${contextPolicy}
         </div>
       `
       : `
@@ -583,6 +659,7 @@ class SettingsPage {
           ${provider.can_use ? 'Workspace members can use the enabled models shown above.' : 'AI access is not available for your role.'}
           Provider credentials are managed by the Owner or Admin.
         </p>
+        ${contextPolicy}
       `;
 
     return `
@@ -646,6 +723,9 @@ class SettingsPage {
           <div style="font-size: 10px; color: var(--text-muted);">
             Cache read: ${Number(totals.cached_input_tokens || 0).toLocaleString()} · Cache write: ${Number(totals.cache_creation_input_tokens || 0).toLocaleString()} · Reasoning: ${Number(totals.reasoning_tokens || 0).toLocaleString()}
           </div>
+          <div style="font-size: 10px; color: var(--text-muted);">
+            CRM records referenced: ${Number(totals.crm_record_count || 0).toLocaleString()} · Tool calls: ${Number(totals.tool_call_count || 0).toLocaleString()}
+          </div>
           <div class="form-group" style="margin: 0; max-width: 280px;">
             <label class="form-label" for="ai-spending-limit">Monthly spending limit (USD)</label>
             <div style="display: flex; gap: 8px;">
@@ -669,18 +749,70 @@ class SettingsPage {
     ).map((input) => input.value);
     const keyInput = document.getElementById(`ai-key-${providerKey}`);
     const enabledInput = document.getElementById(`ai-enabled-${providerKey}`);
+    const workspaceInput = document.getElementById(`ai-workspace-id-${providerKey}`);
     const apiKey = keyInput ? keyInput.value.trim() : '';
     const payload = {
       allowed_models: models,
       is_enabled: Boolean(enabledInput && enabledInput.checked),
     };
     if (apiKey) payload.api_key = apiKey;
+    if (providerKey === 'anthropic' && workspaceInput) {
+      payload.external_workspace_id = workspaceInput.value.trim();
+    }
     try {
       await ApiService.updateAIProvider(providerKey, payload);
       Toast.show('Provider settings saved.', 'success');
       await SettingsPage.loadAIProviders();
     } catch (error) {
       Toast.show(error.message || 'Unable to save provider settings.', 'error');
+    }
+  }
+
+  static async saveAIContextPolicy(providerKey) {
+    const provider = (SettingsPage.aiProviderState?.providers || []).find(
+      (item) => item.provider_key === providerKey
+    );
+    if (!provider) return;
+    const models = Array.from(
+      document.querySelectorAll(`input[data-ai-context-model="${providerKey}"]:checked`)
+    ).map((input) => input.value);
+    const terms = document.getElementById(`ai-context-terms-${providerKey}`);
+    const retention = document.getElementById(`ai-context-retention-${providerKey}`);
+    const paid = document.getElementById(`ai-context-paid-${providerKey}`);
+    const modelRetention = document.getElementById(
+      `ai-context-model-retention-${providerKey}`
+    );
+    const payload = {
+      crm_context_enabled: true,
+      approved_models: models,
+      acknowledge_terms: Boolean(terms && terms.checked),
+      acknowledge_retention: Boolean(retention && retention.checked),
+      acknowledge_paid_tier: Boolean(paid && paid.checked),
+      acknowledge_model_retention: Boolean(modelRetention && modelRetention.checked),
+      policy_version: provider.crm_context?.policy_version || null,
+    };
+    try {
+      await ApiService.updateAIContextPolicy(providerKey, payload);
+      Toast.show('CRM context approval saved.', 'success');
+      await SettingsPage.loadAIProviders();
+    } catch (error) {
+      Toast.show(error.message || 'Unable to save CRM context approval.', 'error');
+    }
+  }
+
+  static async revokeAIContextPolicy(providerKey) {
+    const provider = (SettingsPage.aiProviderState?.providers || []).find(
+      (item) => item.provider_key === providerKey
+    );
+    try {
+      await ApiService.revokeAIContextPolicy(providerKey);
+      Toast.show(
+        `CRM context approval revoked for ${provider?.display_name || providerKey}.`,
+        'success',
+      );
+      await SettingsPage.loadAIProviders();
+    } catch (error) {
+      Toast.show(error.message || 'Unable to revoke CRM context approval.', 'error');
     }
   }
 
