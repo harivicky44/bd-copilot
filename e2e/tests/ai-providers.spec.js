@@ -22,6 +22,8 @@ test.describe('Phase 3A AI provider management', () => {
     await expect(body).toContainText('Configured · unverified');
     await expect(page.locator('#ai-key-gemini')).toHaveValue('');
     await expect(body).not.toContainText(secret);
+    await expect(body).toContainText('Stored key versions: v1 (1)');
+    await expect(body).toContainText('Synthetic Provider Evaluation');
 
     const providerResponse = await page.request.get('/api/ai/providers');
     expect(providerResponse.status()).toBe(200);
@@ -29,10 +31,11 @@ test.describe('Phase 3A AI provider management', () => {
     expect(providerText).not.toContain(secret);
     expect(providerText).not.toContain('encrypted_secret');
 
-    await page.fill('#ai-spending-limit', '25');
-    await page.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(page.locator('.toast', { hasText: 'Spending limit saved' }).last()).toBeVisible();
-    await expect(body).toContainText('Not enforced');
+    await page.fill('#ai-usage-monthly-limit', '25');
+    await page.getByRole('button', { name: 'Save enforced budgets' }).click();
+    await expect(page.locator('.toast', { hasText: 'Enforced AI budgets saved.' }).last()).toBeVisible();
+    await expect(body).toContainText('Enforced');
+    await expect(body).toContainText('Workspace budgets and warnings');
 
     const memberContext = await page.context().browser().newContext();
     const memberPage = await memberContext.newPage();

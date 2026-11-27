@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import re
 from typing import Any, Optional
 
 from fastapi import HTTPException
@@ -79,6 +80,74 @@ SENSITIVE_FIELDS_EXCLUDED = [
     "activity.metadata_json",
     "task.internal_metadata",
 ]
+FREE_TEXT_FIELDS = {
+    "lead": {"notes"},
+    "activity": {"description"},
+    "company": {"company_description"},
+    "opportunity": {"description"},
+    "task": {"description"},
+    "opportunity_history": {"outcome_reason", "note"},
+    "goal": {"note"},
+}
+_EMAIL_PATTERN = re.compile(
+    r"(?<![\w.+-])[A-Za-z0-9][A-Za-z0-9._%+-]{0,63}@"
+    r"(?:[A-Za-z0-9-]{1,63}\.)+[A-Za-z]{2,24}(?![\w-]|\.[A-Za-z0-9])"
+)
+_PHONE_PATTERNS = (
+    re.compile(r"(?<!\d)\+\d{1,3}(?:[\s().-]*\d){6,14}(?!\d)"),
+    re.compile(r"(?<!\d)\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}(?!\d)"),
+    re.compile(r"(?<!\d)\(?0\d{2,4}\)?[\s.-]\d{3,4}[\s.-]\d{3,4}(?!\d)"),
+)
+_PROFILE_URL_PATTERN = re.compile(
+    r"https?://(?:www\.)?linkedin\.com/(?:in|pub)/[^\s<>'\"]+",
+    re.IGNORECASE,
+)
+_REDACTION_TOKEN = {
+    "email": "[REDACTED_EMAIL]",
+    "phone": "[REDACTED_PHONE]",
+    "profile_url": "[REDACTED_PROFILE_URL]",
+}
+
+
+def redact_sensitive_text(value: str) -> tuple[str, dict[str, int]]:
+    """Deterministically redact recognized personal identifiers.
+
+    This is a conservative pattern detector, not a claim of complete PII
+    detection. It preserves unrelated business text and never receives or
+    returns credentials.
+    """
+    if not isinstance(value, str) or not value:
+        return value, {}
+    working = value
+    counts: dict[str, int] = {}
+
+    def replace(pattern, category):
+        nonlocal working
+        matches = list(pattern.finditer(working))
+        if not matches:
+            return
+        counts[category] = len(matches)
+        working = pattern.sub(_REDACTION_TOKEN[category], working)
+
+    replace(_EMAIL_PATTERN, "email")
+    replace(_PROFILE_URL_PATTERN, "profile_url")
+    for pattern in _PHONE_PATTERNS:
+        matches = list(pattern.finditer(working))
+        if not matches:
+            continue
+        # Do not treat common ISO-like dates or year ranges as phone numbers.
+        safe = [match for match in matches if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", match.group(0))]
+        if not safe:
+            continue
+        counts["phone"] = counts.get("phone", 0) + len(safe)
+        for match in reversed(safe):
+            working = working[: match.start()] + _REDACTION_TOKEN["phone"] + working[match.end() :]
+    return working, counts
+
+
+def detect_sensitive_text(value: str) -> dict[str, int]:
+    _, counts = redact_sensitive_text(value)
+    return counts
 
 
 def _iso(value: Optional[datetime.datetime]) -> Optional[str]:
@@ -139,6 +208,141 @@ def _sanitize_json_text(value: str) -> str:
     return (value or "").replace("</crm_context>", "<\\/crm_context>").replace(
         "</tool_results>", "<\\/tool_results>"
     )
+
+
+_FREE_TEXT_KEYS = {
+    field for fields in FREE_TEXT_FIELDS.values() for field in fields
+} | {"description"}
+
+
+def _redact_value(
+    value: Any,
+    *,
+    path: str,
+    record_type: str,
+    record_id: Optional[int],
+    redact_sensitive: bool,
+    redactions: list[dict[str, Any]],
+) -> Any:
+    if isinstance(value, str):
+        counts = detect_sensitive_text(value)
+        if counts:
+            if redact_sensitive:
+                value, _ = redact_sensitive_text(value)
+            for category, count in counts.items():
+                redactions.append(
+                    {
+                        "record_type": record_type,
+                        "record_id": record_id,
+                        "field": path[:160],
+                        "category": category,
+                        "count": count,
+                    }
+                )
+        return value
+    if isinstance(value, dict):
+        return {
+            key: _redact_value(
+                item,
+                path=f"{path}.{key}" if path else str(key),
+                record_type=record_type,
+                record_id=record_id,
+                redact_sensitive=redact_sensitive,
+                redactions=redactions,
+            )
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [
+            _redact_value(
+                item,
+                path=f"{path}[{index}]",
+                record_type=record_type,
+                record_id=record_id,
+                redact_sensitive=redact_sensitive,
+                redactions=redactions,
+            )
+            for index, item in enumerate(value)
+        ]
+    return value
+
+
+def _strip_free_text(
+    value: Any,
+    *,
+    include_free_text: bool,
+    record_type: str,
+    excluded_fields: list[str],
+    path: str = "",
+) -> Any:
+    if not include_free_text and isinstance(value, dict):
+        cleaned = {}
+        for key, item in value.items():
+            field_path = f"{path}.{key}" if path else str(key)
+            if key in _FREE_TEXT_KEYS:
+                excluded_fields.append(
+                    f"{record_type}.{field_path}"[:180]
+                )
+                continue
+            cleaned[key] = _strip_free_text(
+                item,
+                include_free_text=include_free_text,
+                record_type=record_type,
+                excluded_fields=excluded_fields,
+                path=field_path,
+            )
+        return cleaned
+    if isinstance(value, list):
+        return [
+            _strip_free_text(
+                item,
+                include_free_text=include_free_text,
+                record_type=record_type,
+                excluded_fields=excluded_fields,
+                path=f"{path}[{index}]",
+            )
+            for index, item in enumerate(value)
+        ]
+    return value
+
+
+def _sanitize_tool_payload(
+    result: dict[str, Any],
+    *,
+    include_free_text: bool,
+    redact_sensitive: bool,
+) -> dict[str, Any]:
+    redactions: list[dict[str, Any]] = []
+    excluded: list[str] = []
+    data = _strip_free_text(
+        result.get("data"),
+        include_free_text=include_free_text,
+        record_type="tool_result",
+        excluded_fields=excluded,
+    )
+    data = _redact_value(
+        data,
+        path="",
+        record_type="tool_result",
+        record_id=None,
+        redact_sensitive=redact_sensitive,
+        redactions=redactions,
+    )
+    sources = _redact_value(
+        result.get("sources") or [],
+        path="sources",
+        record_type="tool_result",
+        record_id=None,
+        redact_sensitive=redact_sensitive,
+        redactions=redactions,
+    )
+    return {
+        **result,
+        "data": data,
+        "sources": sources,
+        "redactions": redactions,
+        "free_text_excluded_fields": excluded,
+    }
 
 
 def _activity_data(activity: Activity) -> dict[str, Any]:
@@ -1055,6 +1259,10 @@ def build_context_bundle(
     entity_id: Optional[int] = None,
     record_type: Optional[str] = None,
     context_categories: Optional[list[str]] = None,
+    include_free_text: bool = False,
+    redact_sensitive: bool = True,
+    confirm_unredacted_sensitive: bool = False,
+    for_send: bool = False,
     require_policy: bool = True,
 ) -> dict[str, Any]:
     _require_crm_read(ctx)
@@ -1095,6 +1303,97 @@ def build_context_bundle(
     else:
         records, sources = _build_workspace_context(db, ctx, categories=categories)
         category = "workspace"
+
+    free_text_excluded_fields: list[str] = []
+    cleaned_records: list[dict[str, Any]] = []
+    for item in records:
+        item_type = str(item.get("record_type") or "record")
+        item_id = item.get("record_id")
+        before_keys = set((item.get("data") or {}).keys())
+        cleaned_data = _strip_free_text(
+            item.get("data"),
+            include_free_text=include_free_text,
+            record_type=item_type,
+            excluded_fields=free_text_excluded_fields,
+        )
+        removed_keys = before_keys - set((cleaned_data or {}).keys())
+        if removed_keys:
+            for source in sources:
+                if (
+                    source.get("record_type") == item_type
+                    and source.get("record_id") == item_id
+                ):
+                    source["fields"] = [
+                        field for field in source.get("fields", [])
+                        if field not in removed_keys
+                    ]
+        cleaned_records.append({**item, "data": cleaned_data})
+    records = cleaned_records
+
+    redactions: list[dict[str, Any]] = []
+    cleaned_records = []
+    for item in records:
+        item_type = str(item.get("record_type") or "record")
+        item_id = item.get("record_id")
+        cleaned_records.append(
+            {
+                **item,
+                "data": _redact_value(
+                    item.get("data"),
+                    path="",
+                    record_type=item_type,
+                    record_id=item_id,
+                    redact_sensitive=redact_sensitive,
+                    redactions=redactions,
+                ),
+                "label": _redact_value(
+                    item.get("label"),
+                    path="label",
+                    record_type=item_type,
+                    record_id=item_id,
+                    redact_sensitive=redact_sensitive,
+                    redactions=redactions,
+                ),
+            }
+        )
+    records = cleaned_records
+    cleaned_sources = []
+    for source in sources:
+        item_type = str(source.get("record_type") or "record")
+        item_id = source.get("record_id")
+        cleaned_sources.append(
+            _redact_value(
+                source,
+                path="sources",
+                record_type=item_type,
+                record_id=item_id,
+                redact_sensitive=redact_sensitive,
+                redactions=redactions,
+            )
+        )
+    sources = cleaned_sources
+    unredacted_confirmation_required = (
+        bool(redactions)
+        and not redact_sensitive
+        and not confirm_unredacted_sensitive
+    )
+    if (
+        for_send
+        and unredacted_confirmation_required
+        and not confirm_unredacted_sensitive
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "crm_context_unredacted_confirmation_required",
+                "message": (
+                    "Sensitive patterns were detected. Either enable redaction or "
+                    "explicitly confirm that the unredacted context may be sent."
+                ),
+                "redacted_count": sum(item["count"] for item in redactions),
+            },
+        )
+
     payload = {
         "scope": scope,
         "record_type": resolved_type,
@@ -1104,7 +1403,12 @@ def build_context_bundle(
         "policy_version": policy["policy_version"],
         "records": records,
     }
-    sent_payload = {**payload, "sources": sources}
+    sent_payload = {
+        **payload,
+        "sources": sources,
+        "include_free_text": include_free_text,
+        "redact_sensitive": redact_sensitive,
+    }
     sent_serialized = json.dumps(sent_payload, ensure_ascii=False, default=str)
     if len(sent_serialized) > MAX_CONTEXT_CHARS:
         raise HTTPException(
@@ -1124,7 +1428,11 @@ def build_context_bundle(
         "record_id": getattr(record, "id", None),
         "categories": categories,
         "policy_version": policy["policy_version"],
+        "include_free_text": include_free_text,
+        "redact_sensitive": redact_sensitive,
+        "free_text_excluded_fields": free_text_excluded_fields,
         "records": records,
+        "redactions": redactions,
     }
     fingerprint = hashlib.sha256(
         json.dumps(fingerprint_data, sort_keys=True, default=str).encode("utf-8")
@@ -1149,6 +1457,12 @@ def build_context_bundle(
         "estimated_chars": len(sent_serialized),
         "fingerprint": fingerprint,
         "sensitive_fields_excluded": SENSITIVE_FIELDS_EXCLUDED,
+        "free_text_included": include_free_text,
+        "free_text_excluded_fields": sorted(set(free_text_excluded_fields)),
+        "redaction_enabled": redact_sensitive,
+        "redactions": redactions,
+        "redacted_count": sum(item["count"] for item in redactions),
+        "unredacted_confirmation_required": unredacted_confirmation_required,
         "truncated": False,
     }
 
@@ -1164,6 +1478,9 @@ def preview_context(
     entity_id: Optional[int] = None,
     record_type: Optional[str] = None,
     context_categories: Optional[list[str]] = None,
+    include_free_text: bool = False,
+    redact_sensitive: bool = True,
+    confirm_unredacted_sensitive: bool = False,
 ) -> dict[str, Any]:
     bundle = build_context_bundle(
         db,
@@ -1175,6 +1492,10 @@ def preview_context(
         entity_id=entity_id,
         record_type=record_type,
         context_categories=context_categories,
+        include_free_text=include_free_text,
+        redact_sensitive=redact_sensitive,
+        confirm_unredacted_sensitive=confirm_unredacted_sensitive,
+        for_send=False,
     )
     return {
         "status": "success",
@@ -1187,10 +1508,19 @@ def preview_context(
             "policy_version": bundle["policy_version"],
             "policy_status": bundle["policy_status"],
             "sources": bundle["sources"],
+            "records": bundle["records"],
             "record_count": bundle["record_count"],
             "estimated_chars": bundle["estimated_chars"],
             "fingerprint": bundle["fingerprint"],
             "sensitive_fields_excluded": bundle["sensitive_fields_excluded"],
+            "free_text_included": bundle["free_text_included"],
+            "free_text_excluded_fields": bundle["free_text_excluded_fields"],
+            "redaction_enabled": bundle["redaction_enabled"],
+            "redactions": bundle["redactions"],
+            "redacted_count": bundle["redacted_count"],
+            "unredacted_confirmation_required": bundle[
+                "unredacted_confirmation_required"
+            ],
             "truncated": bundle["truncated"],
         },
     }
@@ -1216,6 +1546,11 @@ def context_prompt_block(bundle: dict[str, Any]) -> str:
         "category": bundle["category"],
         "policy_version": bundle["policy_version"],
         "record_count": bundle["record_count"],
+        "include_free_text": bundle.get("free_text_included", False),
+        "redaction_enabled": bundle.get("redaction_enabled", True),
+        "unredacted_sensitive_confirmed": not bundle.get(
+            "unredacted_confirmation_required", False
+        ),
         "records": bundle["records"],
         "sources": bundle["sources"],
     }

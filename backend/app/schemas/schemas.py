@@ -1359,6 +1359,9 @@ class NovaChatRequest(BaseModel):
     context_record_type: Optional[str] = Field(default=None, max_length=40)
     context_categories: List[str] = Field(default_factory=list)
     context_fingerprint: Optional[str] = Field(default=None, max_length=128)
+    include_free_text: bool = False
+    redact_sensitive: bool = True
+    confirm_unredacted_sensitive: bool = False
     max_tool_calls: Optional[int] = Field(default=None, ge=0, le=10)
 
 class NovaReportAnalysisRequest(NovaChatRequest):

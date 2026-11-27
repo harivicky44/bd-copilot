@@ -619,6 +619,21 @@ class ApiService {
     });
   }
 
+  static getAIEvaluations() {
+    return this.request('/ai/evaluations');
+  }
+
+  static runAIEvaluation(payload) {
+    return this.request('/ai/evaluations/run', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  static reencryptAICredentials() {
+    return this.request('/ai/encryption/reencrypt', { method: 'POST' });
+  }
+
   static getAIUsage() {
     return this.request('/ai/usage');
   }

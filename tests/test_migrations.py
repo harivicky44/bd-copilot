@@ -85,7 +85,7 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
     connection = sqlite3.connect(database_path)
     connection.execute("PRAGMA foreign_keys=ON")
 
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0012",)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0013",)
     tables = {
         row[0]
         for row in connection.execute(
@@ -113,6 +113,10 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
         "ai_usage_records",
         "ai_usage_policies",
         "ai_crm_context_policies",
+        "ai_usage_reservations",
+        "ai_usage_alerts",
+        "ai_evaluation_runs",
+        "ai_evaluation_results",
     } <= tables
 
     assert connection.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0] == 0
@@ -183,8 +187,53 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
         "crm_record_count",
         "tool_call_count",
         "duration_ms",
+        "usage_measurement",
+        "reservation_id",
+        "reserved_cost_usd",
+        "pricing_catalog_version",
+        "pricing_effective_date",
     ):
         assert usage_columns[column][3] == 0
+    policy_columns = {
+        row[1] for row in connection.execute('PRAGMA table_info("ai_usage_policies")')
+    }
+    assert {
+        "provider_limits_json",
+        "per_user_monthly_limit_usd",
+        "daily_spending_limit_usd",
+        "monthly_token_limit",
+        "monthly_request_limit",
+        "daily_request_limit",
+        "per_request_input_token_cap",
+        "per_request_output_token_cap",
+        "warning_threshold_percent",
+        "critical_threshold_percent",
+    } <= policy_columns
+    reservation_columns = {
+        row[1]
+        for row in connection.execute('PRAGMA table_info("ai_usage_reservations")')
+    }
+    assert {
+        "workspace_id",
+        "provider_key",
+        "model_id",
+        "status",
+        "reserved_cost_usd",
+        "reserved_total_tokens",
+        "usage_record_id",
+        "expires_at",
+    } <= reservation_columns
+    evaluation_columns = {
+        row[1]
+        for row in connection.execute('PRAGMA table_info("ai_evaluation_runs")')
+    }
+    assert {
+        "workspace_id",
+        "provider_key",
+        "model_id",
+        "dataset_version",
+        "success_rate",
+    } <= evaluation_columns
     assert "external_workspace_id" in provider_columns
     context_policy_columns = {
         row[1] for row in connection.execute('PRAGMA table_info("ai_crm_context_policies")')
@@ -243,7 +292,7 @@ def test_existing_database_upgrade_preserves_rows_ids_and_relationships(tmp_path
     connection = sqlite3.connect(database_path)
     connection.execute("PRAGMA foreign_keys=ON")
 
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0012",)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0013",)
     assert connection.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0] == 1
     assert connection.execute("SELECT COUNT(*) FROM workspace_memberships").fetchone()[0] == 1
     assert connection.execute(

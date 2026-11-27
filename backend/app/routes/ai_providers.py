@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -12,6 +13,10 @@ from backend.app.auth.permissions import require_permission
 from backend.app.auth.roles import AI_PROVIDERS_MANAGE, AI_USE
 from backend.app.database import get_db
 from backend.app.schemas.ai import (
+    AIEncryptionReencryptOut,
+    AIEvaluationReportOut,
+    AIEvaluationRequest,
+    AIEvaluationRunOut,
     AIProviderDeleteCredentialResponse,
     AIProviderOut,
     AIProvidersResponse,
@@ -28,8 +33,14 @@ from backend.app.services.ai_context_policy_service import (
     update_policy,
     revoke_policy,
 )
+from backend.app.services.ai_evaluation_service import (
+    evaluation_report,
+    run_evaluation,
+)
 from backend.app.services.ai_provider_service import (
     build_providers_response,
+    get_workspace_credential,
+    reencrypt_workspace_credentials,
     remove_provider_credential,
     resolve_selection,
     serialize_policy,
@@ -38,6 +49,7 @@ from backend.app.services.ai_provider_service import (
     usage_summary,
     verify_provider,
 )
+from backend.app.ai.registry import get_adapter
 from backend.app.services.audit_service import record_crm_audit
 
 
@@ -199,13 +211,14 @@ def update_ai_usage_policy(
     ctx: RequestContext = Depends(require_permission(AI_PROVIDERS_MANAGE)),
     db: Session = Depends(get_db),
 ):
-    fields = payload.model_fields_set
+    changes = payload.model_dump(exclude_unset=True)
+    if "provider_limits_usd" in changes and changes["provider_limits_usd"] is None:
+        changes["provider_limits_usd"] = {}
     policy = update_usage_policy(
         db,
         workspace_id=ctx.workspace.id,
         actor_user_id=ctx.user.id,
-        monthly_spending_limit_usd=payload.monthly_spending_limit_usd,
-        has_limit="monthly_spending_limit_usd" in fields,
+        changes=changes,
     )
     record_crm_audit(
         db,
@@ -217,9 +230,71 @@ def update_ai_usage_policy(
         entity_id=policy.id,
         extra={
             "monthly_spending_limit_usd": policy.monthly_spending_limit_usd,
-            "enforced": False,
+            "provider_limits_usd": json.loads(policy.provider_limits_json or "{}"),
+            "per_user_monthly_limit_usd": policy.per_user_monthly_limit_usd,
+            "daily_spending_limit_usd": policy.daily_spending_limit_usd,
+            "monthly_token_limit": policy.monthly_token_limit,
+            "monthly_request_limit": policy.monthly_request_limit,
+            "daily_request_limit": policy.daily_request_limit,
+            "per_request_input_token_cap": policy.per_request_input_token_cap,
+            "per_request_output_token_cap": policy.per_request_output_token_cap,
+            "warning_threshold_percent": policy.warning_threshold_percent,
+            "critical_threshold_percent": policy.critical_threshold_percent,
+            "enforced": policy.hard_limit_enabled,
         },
     )
     db.commit()
     db.refresh(policy)
     return serialize_policy(policy)
+
+
+@router.post("/evaluations/run", response_model=AIEvaluationRunOut)
+def run_provider_evaluation(
+    payload: AIEvaluationRequest,
+    ctx: RequestContext = Depends(require_permission(AI_PROVIDERS_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    selection = resolve_selection(
+        db,
+        workspace_id=ctx.workspace.id,
+        provider_key=payload.provider,
+        model_id=payload.model,
+    )
+    adapter = get_adapter(selection["provider_key"])
+    credential = get_workspace_credential(
+        db,
+        workspace_id=ctx.workspace.id,
+        provider_key=selection["provider_key"],
+    )
+    return run_evaluation(
+        db,
+        workspace_id=ctx.workspace.id,
+        actor_user_id=ctx.user.id,
+        provider_key=selection["provider_key"],
+        model_id=selection["model_id"],
+        adapter=adapter,
+        credential=credential,
+        mode="live",
+    )
+
+
+@router.get("/evaluations", response_model=AIEvaluationReportOut)
+def get_provider_evaluations(
+    ctx: RequestContext = Depends(require_permission(AI_USE)),
+    db: Session = Depends(get_db),
+):
+    return evaluation_report(db, workspace_id=ctx.workspace.id)
+
+
+@router.post("/encryption/reencrypt", response_model=AIEncryptionReencryptOut)
+def reencrypt_ai_credentials(
+    request: Request,
+    ctx: RequestContext = Depends(require_permission(AI_PROVIDERS_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    return reencrypt_workspace_credentials(
+        db,
+        request,
+        workspace_id=ctx.workspace.id,
+        actor_user_id=ctx.user.id,
+    )

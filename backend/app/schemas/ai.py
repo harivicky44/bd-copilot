@@ -43,7 +43,25 @@ class AIEncryptionStatusOut(BaseModel):
     configured: bool
     active_key_version: Optional[int] = None
     available_key_versions: List[int] = Field(default_factory=list)
+    key_versions_in_use: List[dict] = Field(default_factory=list)
     message: str
+
+
+class AIEncryptionReencryptOut(BaseModel):
+    status: str
+    active_key_version: int
+    reencrypted_count: int
+    already_current_count: int
+    key_versions_in_use: List[dict] = Field(default_factory=list)
+    message: str
+
+
+class AIRedactionOut(BaseModel):
+    record_type: str
+    record_id: Optional[int] = None
+    field: str
+    category: str
+    count: int = 1
 
 
 class AIProviderCrmContextOut(BaseModel):
@@ -100,9 +118,21 @@ class AIProviderOut(BaseModel):
 
 class AIUsagePolicyOut(BaseModel):
     monthly_spending_limit_usd: Optional[float] = None
+    provider_limits_usd: dict = Field(default_factory=dict)
+    per_user_monthly_limit_usd: Optional[float] = None
+    daily_spending_limit_usd: Optional[float] = None
+    monthly_token_limit: Optional[int] = None
+    monthly_request_limit: Optional[int] = None
+    daily_request_limit: Optional[int] = None
+    per_request_input_token_cap: Optional[int] = None
+    per_request_output_token_cap: Optional[int] = None
+    warning_threshold_percent: int = 80
+    critical_threshold_percent: int = 95
     currency: str = "USD"
+    hard_limit_enabled: bool = False
     limit_configured: bool = False
     enforced: bool = False
+    enforcement_status: str = "not_configured"
     notice: str
 
 
@@ -110,6 +140,8 @@ class AIProvidersResponse(BaseModel):
     encryption: AIEncryptionStatusOut
     providers: List[AIProviderOut]
     spending_policy: AIUsagePolicyOut
+    budget: dict = Field(default_factory=dict)
+    alerts: list = Field(default_factory=list)
     notice: str
 
 
@@ -139,6 +171,9 @@ class AIContextPreviewRequest(BaseModel):
     context_scope: str = Field(default="workspace", pattern="^(selected|workspace)$")
     record_type: Optional[str] = Field(default=None, max_length=40)
     context_categories: List[str] = Field(default_factory=list)
+    include_free_text: bool = False
+    redact_sensitive: bool = True
+    confirm_unredacted_sensitive: bool = False
 
 
 class AIContextSourceOut(BaseModel):
@@ -159,10 +194,17 @@ class AIContextPreviewOut(BaseModel):
     policy_version: str
     policy_status: str
     sources: List[AIContextSourceOut] = Field(default_factory=list)
+    records: List[dict] = Field(default_factory=list)
     record_count: int = 0
     estimated_chars: int = 0
     fingerprint: str
     sensitive_fields_excluded: List[str] = Field(default_factory=list)
+    free_text_included: bool = False
+    free_text_excluded_fields: List[str] = Field(default_factory=list)
+    redaction_enabled: bool = True
+    redactions: List[AIRedactionOut] = Field(default_factory=list)
+    redacted_count: int = 0
+    unredacted_confirmation_required: bool = False
     truncated: bool = False
 
 
@@ -204,6 +246,12 @@ class AISelectionOut(BaseModel):
 
 class AIUsageTotalsOut(BaseModel):
     request_count: int = 0
+    successful_request_count: int = 0
+    failed_request_count: int = 0
+    cancelled_request_count: int = 0
+    uncertain_request_count: int = 0
+    verification_request_count: int = 0
+    verification_estimated_cost_usd: Optional[float] = None
     input_tokens: int = 0
     output_tokens: int = 0
     cached_input_tokens: int = 0
@@ -212,6 +260,10 @@ class AIUsageTotalsOut(BaseModel):
     total_tokens: int = 0
     crm_record_count: int = 0
     tool_call_count: int = 0
+    reported_estimated_cost_usd: Optional[float] = None
+    reserved_cost_usd: Optional[float] = None
+    uncertain_estimated_cost_usd: Optional[float] = None
+    reserved_or_uncertain_tokens: int = 0
     estimated_cost_usd: Optional[float] = None
 
 
@@ -228,6 +280,33 @@ class AIUsageBreakdownOut(BaseModel):
     estimated_cost_usd: Optional[float] = None
 
 
+class AIUsageBudgetOut(BaseModel):
+    monthly_limit_usd: Optional[float] = None
+    used_estimated_usd: float = 0
+    reported_estimated_usd: float = 0
+    reserved_estimated_usd: float = 0
+    remaining_estimated_usd: Optional[float] = None
+    utilization_percent: Optional[float] = None
+    warning_threshold_percent: int = 80
+    critical_threshold_percent: int = 95
+
+
+class AIUsageAlertOut(BaseModel):
+    id: int
+    scope: str
+    scope_key: str = ""
+    threshold_percent: int
+    triggered_at: Optional[datetime.datetime] = None
+    acknowledged_at: Optional[datetime.datetime] = None
+    metadata: dict = Field(default_factory=dict)
+
+
+class AIPricingAssumptionOut(BaseModel):
+    provider_key: str
+    catalog_version: str
+    note: str
+
+
 class AIUsageSummaryOut(BaseModel):
     period_start: datetime.datetime
     period_end: datetime.datetime
@@ -236,8 +315,12 @@ class AIUsageSummaryOut(BaseModel):
     providers: List[AIUsageBreakdownOut] = Field(default_factory=list)
     models: List[AIUsageBreakdownOut] = Field(default_factory=list)
     users: List[AIUsageBreakdownOut] = Field(default_factory=list)
+    request_sources: List[AIUsageBreakdownOut] = Field(default_factory=list)
     spending_policy: AIUsagePolicyOut
-    enforcement_status: str = "not_enforced"
+    budget: AIUsageBudgetOut = Field(default_factory=AIUsageBudgetOut)
+    alerts: List[AIUsageAlertOut] = Field(default_factory=list)
+    pricing_assumptions: List[AIPricingAssumptionOut] = Field(default_factory=list)
+    enforcement_status: str = "not_configured"
     notice: str
 
 
@@ -247,3 +330,66 @@ class AIUsagePolicyUpdateRequest(BaseModel):
         ge=0,
         le=1_000_000_000,
     )
+    provider_limits_usd: Optional[dict] = None
+    per_user_monthly_limit_usd: Optional[float] = Field(
+        default=None, ge=0, le=1_000_000_000
+    )
+    daily_spending_limit_usd: Optional[float] = Field(
+        default=None, ge=0, le=1_000_000_000
+    )
+    monthly_token_limit: Optional[int] = Field(default=None, ge=1)
+    monthly_request_limit: Optional[int] = Field(default=None, ge=1)
+    daily_request_limit: Optional[int] = Field(default=None, ge=1)
+    per_request_input_token_cap: Optional[int] = Field(default=None, ge=1)
+    per_request_output_token_cap: Optional[int] = Field(default=None, ge=1)
+    warning_threshold_percent: Optional[int] = Field(default=None, ge=0, le=100)
+    critical_threshold_percent: Optional[int] = Field(default=None, ge=0, le=100)
+
+
+class AIEvaluationRequest(BaseModel):
+    provider: str = Field(min_length=1, max_length=40)
+    model: str = Field(min_length=1, max_length=120)
+
+
+class AIEvaluationResultOut(BaseModel):
+    scenario_key: str
+    category: str
+    status: str
+    score: Optional[float] = None
+    checks: dict = Field(default_factory=dict)
+    response_text: Optional[str] = None
+    latency_ms: Optional[int] = None
+    input_tokens: Optional[int] = None
+    output_tokens: Optional[int] = None
+    estimated_cost_usd: Optional[float] = None
+    tool_calls: list = Field(default_factory=list)
+
+
+class AIEvaluationRunOut(BaseModel):
+    id: int
+    provider_key: str
+    model_id: str
+    dataset_version: str
+    prompt_version: str
+    mode: str
+    status: str
+    scenario_count: int = 0
+    passed_count: int = 0
+    failed_count: int = 0
+    success_rate: Optional[float] = None
+    input_tokens: Optional[int] = None
+    output_tokens: Optional[int] = None
+    estimated_cost_usd: Optional[float] = None
+    latency_ms_avg: Optional[int] = None
+    error_code: Optional[str] = None
+    created_at: Optional[datetime.datetime] = None
+    completed_at: Optional[datetime.datetime] = None
+    results: List[AIEvaluationResultOut] = Field(default_factory=list)
+
+
+class AIEvaluationReportOut(BaseModel):
+    dataset_version: str
+    prompt_version: str
+    runs: List[AIEvaluationRunOut] = Field(default_factory=list)
+    providers: List[dict] = Field(default_factory=list)
+    notice: str

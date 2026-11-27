@@ -279,10 +279,35 @@ async function mockProviderState(page, state) {
     });
   });
   await page.route('**/api/ai/context/preview', async (route) => {
+    const payload = route.request().postDataJSON();
+    const includeFreeText = Boolean(payload.include_free_text);
+    const redactSensitive = payload.redact_sensitive !== false;
+    const context = {
+      ...previewContext,
+      include_free_text: includeFreeText,
+      free_text_included: includeFreeText,
+      redaction_enabled: redactSensitive,
+      free_text_excluded_fields: includeFreeText ? [] : ['lead.notes', 'activity.description'],
+      redactions: includeFreeText && redactSensitive
+        ? [
+          { record_type: 'lead', record_id: 1, field: 'notes', category: 'email', count: 1 },
+          { record_type: 'activity', record_id: 2, field: 'description', category: 'phone', count: 1 },
+        ]
+        : includeFreeText
+          ? [
+            { record_type: 'lead', record_id: 1, field: 'notes', category: 'email', count: 1 },
+          ]
+          : [],
+      redacted_count: includeFreeText ? 2 : 0,
+      unredacted_confirmation_required: includeFreeText && !redactSensitive,
+      fingerprint: includeFreeText
+        ? `phase3f-${redactSensitive ? 'redacted' : 'unredacted'}-fingerprint`
+        : previewContext.fingerprint,
+    };
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ status: 'success', context: previewContext }),
+      body: JSON.stringify({ status: 'success', context }),
     });
   });
 }
@@ -429,5 +454,40 @@ test.describe('Phase 3E CRM-aware Nova', () => {
     await expect(body).toContainText('Approved · active');
     await expect(page.locator('#ai-context-terms-gemini')).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Approve CRM context' })).toHaveCount(0);
+  });
+
+  test('free-text context requires redaction or explicit unredacted confirmation', async ({ page }) => {
+    const state = providerState({ effective: true });
+    await mockProviderState(page, state);
+    await login(page, USERS.owner.email, { choose: WORKSPACES.alpha });
+    await page.goto('/#relationships');
+    await page.waitForSelector('.detail-workspace-panel');
+    await page.waitForSelector('#nova-mode-select');
+    await page.waitForFunction(() => {
+      const option = document.getElementById('nova-mode-gemini-option');
+      return option && !option.disabled;
+    });
+    await installFakeNovaTransport(page);
+    await page.selectOption('#nova-mode-select', 'gemini');
+    await page.locator('#nova-crm-free-text').check();
+    await page.locator('#nova-crm-redact').uncheck();
+    await page.getByRole('button', { name: 'Preview CRM context' }).click();
+    const panel = page.locator('#nova-crm-context-panel');
+    await expect(panel).toContainText('Sensitive-pattern detections');
+    await expect(panel).toContainText('email');
+    await expect(page.locator('#nova-crm-unredacted')).toBeVisible();
+    await page.getByRole('button', { name: 'Use this context' }).click();
+    await expect(page.locator('.toast', { hasText: 'Review and confirm the unredacted sensitive content' }).last()).toBeVisible();
+    await page.locator('#nova-crm-unredacted').check();
+    await page.getByRole('button', { name: 'Use this context' }).click();
+    await expect(panel).toContainText('Context approved for the next send.');
+    await page.fill('#nova-chat-input', 'Summarize the recorded relationship.');
+    await page.click('#nova-send-btn');
+    await expect(page.locator('.copilot-response-body')).toContainText('Grounded CRM answer.');
+    const payload = await page.evaluate(() => window.__novaCrmPayloads.at(-1));
+    expect(payload.include_free_text).toBe(true);
+    expect(payload.redact_sensitive).toBe(false);
+    expect(payload.confirm_unredacted_sensitive).toBe(true);
+    expect(payload.context_fingerprint).toBe('phase3f-unredacted-fingerprint');
   });
 });

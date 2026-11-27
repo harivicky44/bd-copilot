@@ -63,6 +63,10 @@ def _ensure_database_schema() -> None:
         "ai_usage_records",
         "ai_usage_policies",
         "ai_crm_context_policies",
+        "ai_usage_reservations",
+        "ai_usage_alerts",
+        "ai_evaluation_runs",
+        "ai_evaluation_results",
     }
     missing_tables = required_tables - tables
     if missing_tables:
@@ -104,10 +108,25 @@ def _ensure_database_schema() -> None:
             "crm_record_count",
             "tool_call_count",
             "duration_ms",
+            "usage_measurement",
+            "reservation_id",
+            "reserved_cost_usd",
+            "pricing_catalog_version",
+            "pricing_effective_date",
         },
         "ai_usage_policies": {
             "workspace_id",
             "monthly_spending_limit_usd",
+            "provider_limits_json",
+            "per_user_monthly_limit_usd",
+            "daily_spending_limit_usd",
+            "monthly_token_limit",
+            "monthly_request_limit",
+            "daily_request_limit",
+            "per_request_input_token_cap",
+            "per_request_output_token_cap",
+            "warning_threshold_percent",
+            "critical_threshold_percent",
         },
     }
     for table_name, expected_columns in required_columns.items():

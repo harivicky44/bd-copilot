@@ -793,7 +793,20 @@ def test_context_chat_uses_minimized_crm_prompt_and_records_attribution(monkeypa
     ids = _seed_crm(workspace)
     _configure_provider(client, workspace["workspace_id"], "gemini", GEMINI_MODEL)
     assert _approve_policy(client, "gemini", [GEMINI_MODEL]).status_code == 200
-    preview = _preview(client, entity_id=ids["lead_id"]).json()["context"]
+    preview = client.post(
+        "/api/ai/context/preview",
+        json={
+            "provider": "gemini",
+            "model": GEMINI_MODEL,
+            "context_page": "relationships",
+            "entity_id": ids["lead_id"],
+            "context_scope": "selected",
+            "record_type": "lead",
+            "context_categories": [],
+            "include_free_text": True,
+            "redact_sensitive": True,
+        },
+    ).json()["context"]
     fake = FakeAdapter(
         responses=[_ai_response("The lead is in conversation and has an overdue proposal task.")]
     )
@@ -810,6 +823,8 @@ def test_context_chat_uses_minimized_crm_prompt_and_records_attribution(monkeypa
             "crm_context": True,
             "context_scope": "selected",
             "context_fingerprint": preview["fingerprint"],
+            "include_free_text": True,
+            "redact_sensitive": True,
             "custom_message": "Summarize this lead and the next follow-up.",
         },
     )

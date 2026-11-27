@@ -400,6 +400,7 @@ class SettingsPage {
   }
 
   static aiProviderState = null;
+  static aiEvaluationState = null;
 
   static aiProviderStatusMeta(status) {
     return {
@@ -418,8 +419,20 @@ class SettingsPage {
     return 'not verified';
   }
 
-  static aiContextStatusMeta(status) {
-    return {
+  static aiProviderPrivacyText(providerKey) {
+    if (providerKey === 'gemini') {
+      return "Free-tier Gemini content must not be used for confidential CRM context. CRM context approval requires a paid-tier/data-policy attestation that the application cannot independently verify.";
+    }
+    if (providerKey === 'openai') {
+      return "OpenAI store=false avoids application-state storage but is not a zero-retention guarantee; abuse-monitoring logs may be retained. Do not treat it as an invoice or contractual assurance.";
+    }
+    if (providerKey === 'anthropic') {
+      return "Anthropic retention depends on the organisation agreement. Claude Fable 5.2 requires 30-day retention; do not assume zero retention for any Claude model.";
+    }
+    return "Review the provider data-handling and retention terms before approving CRM context.";
+  }
+
+  static aiContextStatusMeta(status) {    return {
       active: { label: 'Approved · active', color: '#047857', background: '#ECFDF5' },
       approved: { label: 'Approved · blocked', color: '#92400E', background: '#FFFBEB' },
       blocked: { label: 'Approval blocked', color: '#B45309', background: '#FFFBEB' },
@@ -475,6 +488,7 @@ class SettingsPage {
     try {
       const data = await ApiService.getAIProviders();
       let usage = null;
+      let evaluations = null;
       if (AppState.can('ai.providers.manage')) {
         try {
           usage = await ApiService.getAIUsage();
@@ -482,21 +496,31 @@ class SettingsPage {
           usage = { error: error.message || 'Usage summary unavailable.' };
         }
       }
+      try {
+        evaluations = await ApiService.getAIEvaluations();
+      } catch (error) {
+        evaluations = { error: error.message || 'Evaluation status unavailable.' };
+      }
       SettingsPage.aiProviderState = data;
-      SettingsPage.renderAIProviders(data, usage);
+      SettingsPage.aiEvaluationState = evaluations;
+      SettingsPage.renderAIProviders(data, usage, evaluations);
     } catch (error) {
       box.innerHTML = `<p style="font-size: 12px; color: #DC2626;">${escapeHtml(error.message || 'Unable to load AI providers.')}</p>`;
     }
   }
 
-  static renderAIProviders(data, usage) {
+  static renderAIProviders(data, usage, evaluations = null) {
     const box = document.getElementById('ai-providers-body');
     if (!box) return;
     const canManage = AppState.can('ai.providers.manage');
     const encryption = data.encryption || {};
+    const versions = encryption.key_versions_in_use || [];
+    const needsRotation = versions.some((item) => item.version !== encryption.active_key_version);
     const encryptionBanner = encryption.configured
       ? `<div style="padding: 10px 12px; background: #ECFDF5; border-left: 4px solid #10B981; font-size: 11px; color: #065F46; margin-bottom: 12px;">
-          Credentials are encrypted at rest with authenticated encryption. Key version ${escapeHtml(String(encryption.active_key_version || ''))}.
+          Credentials are encrypted at rest with authenticated encryption. Active key version ${escapeHtml(String(encryption.active_key_version || ''))}.
+          ${versions.length ? `Stored key versions: ${versions.map((item) => `v${escapeHtml(String(item.version))} (${Number(item.credential_count || 0)})`).join(', ')}.` : 'No credentials are stored yet.'}
+          ${needsRotation && canManage ? `<div style="margin-top: 7px;"><button class="btn btn-secondary btn-sm" type="button" onclick="SettingsPage.reencryptAICredentials()">Re-encrypt credentials with active key</button></div>` : ''}
         </div>`
       : `<div style="padding: 10px 12px; background: #FFFBEB; border-left: 4px solid #F59E0B; font-size: 11px; color: #92400E; margin-bottom: 12px;">
           ${escapeHtml(encryption.message || 'Credential encryption is not configured on this server.')}
@@ -514,6 +538,7 @@ class SettingsPage {
       </p>
       <div style="display: flex; flex-direction: column; gap: 12px;">${providerCards}</div>
       ${canManage ? SettingsPage.renderAIUsagePanel(usage) : ''}
+      ${SettingsPage.renderAIEvaluationPanel(evaluations, canManage)}
     `;
   }
 
@@ -672,6 +697,7 @@ class SettingsPage {
           <span style="font-size: 9px; font-weight: 700; padding: 4px 7px; border-radius: 999px; color: ${status.color}; background: ${status.background}; white-space: nowrap;">${escapeHtml(status.label)}</span>
         </div>
         <div class="card-body" style="padding-top: 10px;">
+          <p style="font-size: 10px; color: #92400E; line-height: 1.45; margin-bottom: 8px;">${escapeHtml(SettingsPage.aiProviderPrivacyText(provider.provider_key))}</p>
           <div style="display: flex; gap: 16px; flex-wrap: wrap; font-size: 10px; color: var(--text-muted); margin-bottom: 8px;">
             <span>Credential: <strong>${provider.configured ? 'stored encrypted' : 'not configured'}</strong></span>
             <span>Workspace use: <strong>${provider.enabled ? 'enabled' : 'disabled'}</strong></span>
@@ -695,52 +721,178 @@ class SettingsPage {
       return `<div class="card" style="margin-top: 12px;"><div class="card-body"><p style="font-size: 11px; color: #DC2626;">${escapeHtml(usage && usage.error ? usage.error : 'Usage summary unavailable.')}</p></div></div>`;
     }
     const totals = usage.totals || {};
-    const providers = usage.providers || [];
-    const rows = providers.map((provider) => `
+    const policy = usage.spending_policy || {};
+    const budget = usage.budget || {};
+    const alerts = usage.alerts || [];
+    const money = (value) => (
+      value === null || value === undefined
+        ? 'No estimate'
+        : `$${Number(value).toFixed(4)}`
+    );
+    const number = (value) => Number(value || 0).toLocaleString();
+    const rows = (items, labelHeading) => (items || []).map((item) => `
       <tr>
-        <td>${escapeHtml(provider.label || provider.key)}</td>
-        <td style="text-align: right;">${Number(provider.request_count || 0).toLocaleString()}</td>
-        <td style="text-align: right;">${Number(provider.total_tokens || 0).toLocaleString()}</td>
-        <td style="text-align: right;">${provider.estimated_cost_usd === null || provider.estimated_cost_usd === undefined ? '—' : `$${Number(provider.estimated_cost_usd).toFixed(4)}`}</td>
+        <td>${escapeHtml(item.label || item.key)}</td>
+        <td style="text-align: right;">${number(item.request_count)}</td>
+        <td style="text-align: right;">${number(item.total_tokens)}</td>
+        <td style="text-align: right;">${money(item.estimated_cost_usd)}</td>
       </tr>
+    `).join('') || `<tr><td colspan="4" style="text-align: center; color: var(--text-muted);">No ${escapeHtml(labelHeading)} usage recorded in this period.</td></tr>`;
+    const providerLimitInputs = ['gemini', 'openai', 'anthropic'].map((key) => `
+      <label style="display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: var(--text-muted);">
+        ${escapeHtml(key)} limit (USD)
+        <input id="ai-provider-limit-${escapeHtml(key)}" class="form-input" type="number" min="0" step="0.01" value="${policy.provider_limits_usd && policy.provider_limits_usd[key] !== undefined ? escapeHtml(String(policy.provider_limits_usd[key])) : ''}" placeholder="No limit" />
+      </label>
     `).join('');
-    const limit = usage.spending_policy && usage.spending_policy.monthly_spending_limit_usd;
+    const alertRows = alerts.length
+      ? alerts.map((alert) => `<div style="padding: 7px 9px; background: #FFFBEB; border-left: 3px solid #F59E0B; font-size: 10px; color: #92400E; margin-top: 5px;">${escapeHtml(alert.threshold_percent)}% threshold crossed for ${escapeHtml(alert.scope)} ${escapeHtml(alert.scope_key || 'cost')} at ${escapeHtml(formatDateTime(alert.triggered_at))}.</div>`).join('')
+      : '<p style="font-size: 10px; color: var(--text-muted);">No usage threshold has been crossed in this period.</p>';
+    const enforced = policy.enforced === true;
     return `
       <div class="card" style="margin-top: 12px;">
         <div class="card-header" style="display: flex; justify-content: space-between; gap: 10px;">
-          <h3 class="card-title">AI Usage This Month</h3>
-          <span class="badge badge-no_benefit" style="font-size: 9px;">Not enforced</span>
+          <h3 class="card-title">AI Usage and Budget This Month</h3>
+          <span class="badge ${enforced ? 'badge-active' : 'badge-no_benefit'}" style="font-size: 9px;">${enforced ? 'Enforced' : 'Not configured'}</span>
         </div>
         <div class="card-body" style="display: flex; flex-direction: column; gap: 10px;">
           <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;">
-            <div style="padding: 9px; background: #F8FAFC; border-radius: 6px;"><div style="font-size: 10px; color: var(--text-muted);">Requests</div><strong>${Number(totals.request_count || 0).toLocaleString()}</strong></div>
-            <div style="padding: 9px; background: #F8FAFC; border-radius: 6px;"><div style="font-size: 10px; color: var(--text-muted);">Tokens</div><strong>${Number(totals.total_tokens || 0).toLocaleString()}</strong></div>
-            <div style="padding: 9px; background: #F8FAFC; border-radius: 6px;"><div style="font-size: 10px; color: var(--text-muted);">Estimated cost</div><strong>${totals.estimated_cost_usd === null || totals.estimated_cost_usd === undefined ? '—' : `$${Number(totals.estimated_cost_usd).toFixed(4)}`}</strong></div>
+            <div style="padding: 9px; background: #F8FAFC; border-radius: 6px;"><div style="font-size: 10px; color: var(--text-muted);">Requests</div><strong>${number(totals.request_count)}</strong></div>
+            <div style="padding: 9px; background: #F8FAFC; border-radius: 6px;"><div style="font-size: 10px; color: var(--text-muted);">Reported tokens</div><strong>${number(totals.total_tokens)}</strong></div>
+            <div style="padding: 9px; background: #F8FAFC; border-radius: 6px;"><div style="font-size: 10px; color: var(--text-muted);">Estimated cost</div><strong>${money(budget.used_estimated_usd)}</strong></div>
+            <div style="padding: 9px; background: #F8FAFC; border-radius: 6px;"><div style="font-size: 10px; color: var(--text-muted);">Remaining estimate</div><strong>${money(budget.remaining_estimated_usd)}</strong></div>
+            <div style="padding: 9px; background: #FFFBEB; border-radius: 6px;"><div style="font-size: 10px; color: var(--text-muted);">Reserved pending</div><strong>${money(budget.reserved_estimated_usd)}</strong></div>
+            <div style="padding: 9px; background: #FEF2F2; border-radius: 6px;"><div style="font-size: 10px; color: var(--text-muted);">Uncertain exposure</div><strong>${money(totals.uncertain_estimated_cost_usd)}</strong></div>
           </div>
           <div style="font-size: 10px; color: var(--text-muted);">
-            Input: ${Number(totals.input_tokens || 0).toLocaleString()} · Output: ${Number(totals.output_tokens || 0).toLocaleString()}
+            Input: ${number(totals.input_tokens)} &middot; Output: ${number(totals.output_tokens)} &middot; Cache read: ${number(totals.cached_input_tokens)} &middot; Cache write: ${number(totals.cache_creation_input_tokens)} &middot; Reasoning: ${number(totals.reasoning_tokens)}
           </div>
           <div style="font-size: 10px; color: var(--text-muted);">
-            Cache read: ${Number(totals.cached_input_tokens || 0).toLocaleString()} · Cache write: ${Number(totals.cache_creation_input_tokens || 0).toLocaleString()} · Reasoning: ${Number(totals.reasoning_tokens || 0).toLocaleString()}
+            Successful: ${number(totals.successful_request_count)} &middot; Failed: ${number(totals.failed_request_count)} &middot; Cancelled: ${number(totals.cancelled_request_count)} &middot; Uncertain: ${number(totals.uncertain_request_count)} &middot; Verification: ${number(totals.verification_request_count)}
           </div>
           <div style="font-size: 10px; color: var(--text-muted);">
-            CRM records referenced: ${Number(totals.crm_record_count || 0).toLocaleString()} · Tool calls: ${Number(totals.tool_call_count || 0).toLocaleString()}
+            CRM records referenced: ${number(totals.crm_record_count)} &middot; Tool calls: ${number(totals.tool_call_count)} &middot; Reserved/uncertain tokens: ${number(totals.reserved_or_uncertain_tokens)}
           </div>
-          <div class="form-group" style="margin: 0; max-width: 280px;">
-            <label class="form-label" for="ai-spending-limit">Monthly spending limit (USD)</label>
-            <div style="display: flex; gap: 8px;">
-              <input id="ai-spending-limit" class="form-input" type="number" min="0" step="0.01" value="${limit === null || limit === undefined ? '' : escapeHtml(String(limit))}" placeholder="No limit configured" />
-              <button class="btn btn-secondary btn-sm" type="button" onclick="SettingsPage.saveAIUsagePolicy()">Save</button>
+          <div>
+            <div style="font-size: 10px; font-weight: 700; color: var(--text-subtle); text-transform: uppercase;">Usage alerts</div>
+            ${alertRows}
+          </div>
+          <div style="padding: 10px; background: #F8FAFC; border: 1px solid var(--border-light); border-radius: 6px;">
+            <div style="font-size: 11px; font-weight: 700; margin-bottom: 7px;">Workspace budgets and warnings (Owner/Admin)</div>
+            <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;">
+              <label style="display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: var(--text-muted);">Monthly spending limit (USD)<input id="ai-usage-monthly-limit" class="form-input" type="number" min="0" step="0.01" value="${policy.monthly_spending_limit_usd === null || policy.monthly_spending_limit_usd === undefined ? '' : escapeHtml(String(policy.monthly_spending_limit_usd))}" placeholder="No limit" /></label>
+              <label style="display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: var(--text-muted);">Daily spending limit (USD)<input id="ai-usage-daily-limit" class="form-input" type="number" min="0" step="0.01" value="${policy.daily_spending_limit_usd === null || policy.daily_spending_limit_usd === undefined ? '' : escapeHtml(String(policy.daily_spending_limit_usd))}" placeholder="No limit" /></label>
+              <label style="display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: var(--text-muted);">Per-user monthly limit (USD)<input id="ai-usage-user-limit" class="form-input" type="number" min="0" step="0.01" value="${policy.per_user_monthly_limit_usd === null || policy.per_user_monthly_limit_usd === undefined ? '' : escapeHtml(String(policy.per_user_monthly_limit_usd))}" placeholder="No limit" /></label>
+              <label style="display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: var(--text-muted);">Monthly token limit<input id="ai-usage-monthly-tokens" class="form-input" type="number" min="1" step="1" value="${policy.monthly_token_limit === null || policy.monthly_token_limit === undefined ? '' : escapeHtml(String(policy.monthly_token_limit))}" placeholder="No limit" /></label>
+              <label style="display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: var(--text-muted);">Monthly request limit<input id="ai-usage-monthly-requests" class="form-input" type="number" min="1" step="1" value="${policy.monthly_request_limit === null || policy.monthly_request_limit === undefined ? '' : escapeHtml(String(policy.monthly_request_limit))}" placeholder="No limit" /></label>
+              <label style="display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: var(--text-muted);">Daily request limit<input id="ai-usage-daily-requests" class="form-input" type="number" min="1" step="1" value="${policy.daily_request_limit === null || policy.daily_request_limit === undefined ? '' : escapeHtml(String(policy.daily_request_limit))}" placeholder="No limit" /></label>
+              <label style="display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: var(--text-muted);">Per-request input-token cap<input id="ai-usage-input-cap" class="form-input" type="number" min="1" step="1" value="${policy.per_request_input_token_cap === null || policy.per_request_input_token_cap === undefined ? '' : escapeHtml(String(policy.per_request_input_token_cap))}" placeholder="No cap" /></label>
+              <label style="display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: var(--text-muted);">Per-request output-token cap<input id="ai-usage-output-cap" class="form-input" type="number" min="1" step="1" value="${policy.per_request_output_token_cap === null || policy.per_request_output_token_cap === undefined ? '' : escapeHtml(String(policy.per_request_output_token_cap))}" placeholder="No cap" /></label>
+              <label style="display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: var(--text-muted);">Warning threshold (%)<input id="ai-usage-warning" class="form-input" type="number" min="0" max="100" step="1" value="${escapeHtml(String(policy.warning_threshold_percent === undefined ? 80 : policy.warning_threshold_percent))}" /></label>
+              <label style="display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: var(--text-muted);">Critical threshold (%)<input id="ai-usage-critical" class="form-input" type="number" min="0" max="100" step="1" value="${escapeHtml(String(policy.critical_threshold_percent === undefined ? 95 : policy.critical_threshold_percent))}" /></label>
+              ${providerLimitInputs}
             </div>
-            <p style="font-size: 10px; color: var(--text-muted); margin-top: 4px;">${escapeHtml(usage.notice || 'Spending limits are stored but not enforced.')}</p>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 9px;">
+              <button class="btn btn-primary btn-sm" type="button" onclick="SettingsPage.saveAIUsagePolicy()">Save enforced budgets</button>
+              <span style="font-size: 10px; color: var(--text-muted);">A blank field clears that limit. Limits are enforced before every provider call.</span>
+            </div>
+            <p style="font-size: 10px; color: var(--text-muted); margin-top: 5px;">${escapeHtml(usage.notice || '')}</p>
           </div>
-          <table class="data-table">
-            <thead><tr><th>Provider</th><th style="text-align: right;">Requests</th><th style="text-align: right;">Tokens</th><th style="text-align: right;">Estimated cost</th></tr></thead>
-            <tbody>${rows || '<tr><td colspan="4" style="text-align: center; color: var(--text-muted);">No provider usage recorded in this period.</td></tr>'}</tbody>
-          </table>
+          <div>
+            <div style="font-size: 10px; font-weight: 700; color: var(--text-subtle); text-transform: uppercase;">Provider usage</div>
+            <table class="data-table"><thead><tr><th>Provider</th><th style="text-align: right;">Requests</th><th style="text-align: right;">Tokens</th><th style="text-align: right;">Estimated cost</th></tr></thead><tbody>${rows(usage.providers, 'provider')}</tbody></table>
+          </div>
+          <div>
+            <div style="font-size: 10px; font-weight: 700; color: var(--text-subtle); text-transform: uppercase;">Per-user usage</div>
+            <table class="data-table"><thead><tr><th>User</th><th style="text-align: right;">Requests</th><th style="text-align: right;">Tokens</th><th style="text-align: right;">Estimated cost</th></tr></thead><tbody>${rows(usage.users, 'user')}</tbody></table>
+          </div>
+          <div>
+            <div style="font-size: 10px; font-weight: 700; color: var(--text-subtle); text-transform: uppercase;">Model usage</div>
+            <table class="data-table"><thead><tr><th>Model</th><th style="text-align: right;">Requests</th><th style="text-align: right;">Tokens</th><th style="text-align: right;">Estimated cost</th></tr></thead><tbody>${rows(usage.models, 'model')}</tbody></table>
+          </div>
+          <div>
+            <div style="font-size: 10px; font-weight: 700; color: var(--text-subtle); text-transform: uppercase;">Request sources</div>
+            <table class="data-table"><thead><tr><th>Source</th><th style="text-align: right;">Requests</th><th style="text-align: right;">Tokens</th><th style="text-align: right;">Estimated cost</th></tr></thead><tbody>${rows(usage.request_sources, 'request source')}</tbody></table>
+          </div>
+          <div style="font-size: 9.5px; color: var(--text-muted); line-height: 1.5;">
+            ${(usage.pricing_assumptions || []).map((item) => `${escapeHtml(item.provider_key)}: ${escapeHtml(item.catalog_version)}. ${escapeHtml(item.note)}`).join(' ')}
+            These are application estimates from published price catalogs, not provider invoices.
+          </div>
         </div>
       </div>
     `;
+  }
+
+  static renderAIEvaluationPanel(evaluations, canManage) {
+    if (!evaluations || evaluations.error) {
+      return `<div class="card" style="margin-top: 12px;"><div class="card-body"><p style="font-size: 11px; color: #DC2626;">${escapeHtml(evaluations && evaluations.error ? evaluations.error : 'Evaluation status unavailable.')}</p></div></div>`;
+    }
+    const providers = evaluations.providers || [];
+    const rows = providers.map((item) => `
+      <tr>
+        <td>${escapeHtml(item.provider_key)}<br /><span style="font-size: 9px; color: var(--text-muted);">${escapeHtml(item.model_id)}</span></td>
+        <td>${escapeHtml(item.status || 'not run')}</td>
+        <td style="text-align: right;">${item.success_rate === null || item.success_rate === undefined ? 'No data' : `${Math.round(Number(item.success_rate) * 100)}%`}</td>
+        <td style="text-align: right;">${item.latency_ms_avg === null || item.latency_ms_avg === undefined ? 'No data' : `${Number(item.latency_ms_avg).toLocaleString()} ms`}</td>
+        <td style="text-align: right;">${item.estimated_cost_usd === null || item.estimated_cost_usd === undefined ? 'No estimate' : `$${Number(item.estimated_cost_usd).toFixed(4)}`}</td>
+        <td style="text-align: right;">${Number(item.tool_failures || 0)} / ${Number(item.structured_output_failures || 0)}</td>
+      </tr>
+    `).join('') || '<tr><td colspan="6" style="text-align: center; color: var(--text-muted);">No evaluation run has been recorded for this workspace.</td></tr>';
+    const targets = [];
+    (SettingsPage.aiProviderState?.providers || []).forEach((provider) => {
+      if (!provider.configured || !provider.enabled) return;
+      (provider.allowed_models || []).forEach((model) => {
+        targets.push({ provider: provider.provider_key, model });
+      });
+    });
+    const targetOptions = targets.map((target) => `<option value="${escapeHtml(`${target.provider}|${target.model}`)}">${escapeHtml(target.provider)} - ${escapeHtml(target.model)}</option>`).join('');
+    return `
+      <div class="card" style="margin-top: 12px;">
+        <div class="card-header" style="display: flex; justify-content: space-between; gap: 10px;">
+          <h3 class="card-title">Synthetic Provider Evaluation</h3>
+          <span class="badge badge-active" style="font-size: 9px;">${escapeHtml(evaluations.dataset_version || 'not run')}</span>
+        </div>
+        <div class="card-body" style="display: flex; flex-direction: column; gap: 9px;">
+          <p style="font-size: 10px; color: var(--text-muted);">${escapeHtml(evaluations.notice || '')}</p>
+          <table class="data-table">
+            <thead><tr><th>Provider / model</th><th>Status</th><th style="text-align: right;">Checks</th><th style="text-align: right;">Latency</th><th style="text-align: right;">Est. cost</th><th style="text-align: right;">Tool / JSON failures</th></tr></thead>
+            <tbody>${rows}</tbody>
+          </table>
+          ${canManage ? `<div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: end;">
+            <label style="display: flex; flex-direction: column; gap: 3px; font-size: 10px; color: var(--text-muted); flex: 1; min-width: 240px;">Evaluation target
+              <select id="ai-evaluation-target" class="form-select">${targetOptions || '<option value="">No enabled provider/model</option>'}</select>
+            </label>
+            <button class="btn btn-secondary btn-sm" type="button" ${targetOptions ? '' : 'disabled'} onclick="SettingsPage.runAIEvaluation()">Run synthetic evaluation</button>
+          </div>
+          <p style="font-size: 9.5px; color: #92400E;">A live run sends only synthetic dataset prompts through the configured encrypted provider connection and consumes budget. Human review remains required; results do not automatically change provider selection or model allowlists.</p>` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  static async runAIEvaluation() {
+    const select = document.getElementById('ai-evaluation-target');
+    if (!select || !select.value) {
+      Toast.show('Select an enabled provider and model.', 'error');
+      return;
+    }
+    const [provider, model] = select.value.split('|');
+    try {
+      await ApiService.runAIEvaluation({ provider, model });
+      Toast.show('Synthetic evaluation completed.', 'success');
+      await SettingsPage.loadAIProviders();
+    } catch (error) {
+      Toast.show(error.message || 'Evaluation failed safely.', 'error');
+    }
+  }
+
+  static async reencryptAICredentials() {
+    try {
+      const result = await ApiService.reencryptAICredentials();
+      Toast.show(result.message || 'Credentials re-encrypted.', 'success');
+      await SettingsPage.loadAIProviders();
+    } catch (error) {
+      Toast.show(error.message || 'Credential rotation failed.', 'error');
+    }
   }
 
   static async saveAIProvider(providerKey) {
@@ -847,23 +999,49 @@ class SettingsPage {
   }
 
   static async saveAIUsagePolicy() {
-    const input = document.getElementById('ai-spending-limit');
-    if (!input) return;
-    const raw = String(input.value || '').trim();
-    let limit = null;
-    if (raw) {
-      limit = Number(raw);
-      if (!Number.isFinite(limit) || limit < 0) {
-        Toast.show('Spending limit must be a non-negative number.', 'error');
-        return;
+    const readOptional = (id, { integer = false, label = id } = {}) => {
+      const element = document.getElementById(id);
+      if (!element) return { present: false, value: null };
+      const raw = String(element.value || '').trim();
+      if (!raw) return { present: true, value: null };
+      const value = integer ? Number.parseInt(raw, 10) : Number(raw);
+      if (!Number.isFinite(value) || value < (integer ? 1 : 0)) {
+        throw new Error(`${label} is invalid.`);
       }
-    }
+      return { present: true, value };
+    };
     try {
-      await ApiService.updateAIUsagePolicy({ monthly_spending_limit_usd: limit });
-      Toast.show('Spending limit saved. Enforcement remains unavailable until Phase 3F.', 'success');
+      const limits = {};
+      for (const [id, key, options] of [
+        ['ai-usage-monthly-limit', 'monthly_spending_limit_usd', {}],
+        ['ai-usage-daily-limit', 'daily_spending_limit_usd', {}],
+        ['ai-usage-user-limit', 'per_user_monthly_limit_usd', {}],
+        ['ai-usage-monthly-tokens', 'monthly_token_limit', { integer: true, label: 'Monthly token limit' }],
+        ['ai-usage-monthly-requests', 'monthly_request_limit', { integer: true, label: 'Monthly request limit' }],
+        ['ai-usage-daily-requests', 'daily_request_limit', { integer: true, label: 'Daily request limit' }],
+        ['ai-usage-input-cap', 'per_request_input_token_cap', { integer: true, label: 'Input-token cap' }],
+        ['ai-usage-output-cap', 'per_request_output_token_cap', { integer: true, label: 'Output-token cap' }],
+      ]) {
+        const parsed = readOptional(id, options);
+        if (parsed.present) limits[key] = parsed.value;
+      }
+      const warning = readOptional('ai-usage-warning', { integer: true, label: 'Warning threshold' });
+      const critical = readOptional('ai-usage-critical', { integer: true, label: 'Critical threshold' });
+      if (warning.present) limits.warning_threshold_percent = warning.value === null ? 80 : warning.value;
+      if (critical.present) limits.critical_threshold_percent = critical.value === null ? 95 : critical.value;
+      const providerLimits = {};
+      ['gemini', 'openai', 'anthropic'].forEach((provider) => {
+        const parsed = readOptional(`ai-provider-limit-${provider}`, {
+          label: `${provider} provider limit`,
+        });
+        if (parsed.present && parsed.value !== null) providerLimits[provider] = parsed.value;
+      });
+      limits.provider_limits_usd = providerLimits;
+      await ApiService.updateAIUsagePolicy(limits);
+      Toast.show('Enforced AI budgets saved.', 'success');
       await SettingsPage.loadAIProviders();
     } catch (error) {
-      Toast.show(error.message || 'Unable to save the spending limit.', 'error');
+      Toast.show(error.message || 'Unable to save the AI budget policy.', 'error');
     }
   }
 

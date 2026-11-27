@@ -1002,6 +1002,11 @@ class AIUsageRecord(Base):
     crm_record_count = Column(Integer, nullable=True)
     tool_call_count = Column(Integer, nullable=True)
     duration_ms = Column(Integer, nullable=True)
+    usage_measurement = Column(String(30), nullable=True)
+    reservation_id = Column(Integer, nullable=True, index=True)
+    reserved_cost_usd = Column(Float, nullable=True)
+    pricing_catalog_version = Column(String(80), nullable=True)
+    pricing_effective_date = Column(String(20), nullable=True)
     input_tokens = Column(Integer, nullable=True)
     output_tokens = Column(Integer, nullable=True)
     cached_input_tokens = Column(Integer, nullable=True)
@@ -1019,7 +1024,7 @@ class AIUsageRecord(Base):
 
 
 class AIUsagePolicy(Base):
-    """Workspace spending policy. Enforcement is deferred to Phase 3F."""
+    """Workspace AI budgets, request/token limits and warning thresholds."""
 
     __tablename__ = "ai_usage_policies"
 
@@ -1033,6 +1038,16 @@ class AIUsagePolicy(Base):
     monthly_spending_limit_usd = Column(Float, nullable=True)
     currency = Column(String(3), default="USD", nullable=False)
     hard_limit_enabled = Column(Boolean, default=False, nullable=False)
+    provider_limits_json = Column(Text, nullable=True)
+    per_user_monthly_limit_usd = Column(Float, nullable=True)
+    daily_spending_limit_usd = Column(Float, nullable=True)
+    monthly_token_limit = Column(Integer, nullable=True)
+    monthly_request_limit = Column(Integer, nullable=True)
+    daily_request_limit = Column(Integer, nullable=True)
+    per_request_input_token_cap = Column(Integer, nullable=True)
+    per_request_output_token_cap = Column(Integer, nullable=True)
+    warning_threshold_percent = Column(Integer, default=80, nullable=False)
+    critical_threshold_percent = Column(Integer, default=95, nullable=False)
     created_by_user_id = Column(
         Integer,
         ForeignKey("users.id", ondelete="SET NULL"),
@@ -1111,3 +1126,195 @@ class AICrmContextPolicy(Base):
     approved_by = relationship("User", foreign_keys=[approved_by_user_id])
     revoked_by = relationship("User", foreign_keys=[revoked_by_user_id])
     updated_by = relationship("User", foreign_keys=[updated_by_user_id])
+
+
+class AIUsageReservation(Base):
+    """Atomic pre-request budget reservation.
+
+    ``reserved`` rows hold capacity before the provider call. ``settled`` rows
+    have an attributed usage record. ``uncertain`` rows represent a request that
+    may have been billed but has no reliable provider usage figure.
+    """
+
+    __tablename__ = "ai_usage_reservations"
+    __table_args__ = (
+        Index(
+            "ix_ai_usage_reservations_workspace_status_created",
+            "workspace_id",
+            "status",
+            "created_at",
+        ),
+        Index(
+            "ix_ai_usage_reservations_workspace_user_created",
+            "workspace_id",
+            "user_id",
+            "created_at",
+        ),
+        Index(
+            "ix_ai_usage_reservations_workspace_provider_created",
+            "workspace_id",
+            "provider_key",
+            "created_at",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    workspace_id = Column(
+        Integer,
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    provider_key = Column(String(40), nullable=False)
+    model_id = Column(String(120), nullable=False)
+    request_source = Column(String(80), default="nova", nullable=False)
+    request_type = Column(String(40), nullable=True)
+    context_category = Column(String(40), nullable=True)
+    status = Column(String(20), default="reserved", nullable=False)
+    reserved_input_tokens = Column(Integer, nullable=True)
+    reserved_output_tokens = Column(Integer, nullable=True)
+    reserved_total_tokens = Column(Integer, nullable=True)
+    reserved_cost_usd = Column(Float, nullable=True)
+    pricing_catalog_version = Column(String(80), nullable=True)
+    pricing_effective_date = Column(String(20), nullable=True)
+    usage_record_id = Column(
+        Integer,
+        ForeignKey("ai_usage_records.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at = Column(DateTime, default=utcnow)
+    expires_at = Column(DateTime, nullable=True)
+    settled_at = Column(DateTime, nullable=True)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+    workspace = relationship("Workspace", foreign_keys=[workspace_id])
+    user = relationship("User", foreign_keys=[user_id])
+    usage_record = relationship("AIUsageRecord", foreign_keys=[usage_record_id])
+
+
+class AIUsageAlert(Base):
+    """A threshold crossing for one workspace/period/scope/threshold."""
+
+    __tablename__ = "ai_usage_alerts"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "period_start",
+            "scope",
+            "scope_key",
+            "threshold_percent",
+            name="uq_ai_usage_alerts_workspace_period_scope_threshold",
+        ),
+        Index(
+            "ix_ai_usage_alerts_workspace_period",
+            "workspace_id",
+            "period_start",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    workspace_id = Column(
+        Integer,
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    period_start = Column(DateTime, nullable=False)
+    scope = Column(String(20), nullable=False)
+    scope_key = Column(String(120), nullable=False, default="")
+    threshold_percent = Column(Integer, nullable=False)
+    triggered_at = Column(DateTime, default=utcnow)
+    acknowledged_at = Column(DateTime, nullable=True)
+    metadata_json = Column(Text, nullable=True)
+
+    workspace = relationship("Workspace", foreign_keys=[workspace_id])
+
+
+class AIEvaluationRun(Base):
+    """A reproducible evaluation run against the synthetic dataset."""
+
+    __tablename__ = "ai_evaluation_runs"
+    __table_args__ = (
+        Index(
+            "ix_ai_evaluation_runs_workspace_created",
+            "workspace_id",
+            "created_at",
+        ),
+        Index(
+            "ix_ai_evaluation_runs_workspace_provider_model",
+            "workspace_id",
+            "provider_key",
+            "model_id",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    workspace_id = Column(
+        Integer,
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    provider_key = Column(String(40), nullable=False)
+    model_id = Column(String(120), nullable=False)
+    dataset_version = Column(String(80), nullable=False)
+    prompt_version = Column(String(80), nullable=False)
+    mode = Column(String(20), default="live", nullable=False)
+    status = Column(String(30), default="running", nullable=False)
+    scenario_count = Column(Integer, default=0, nullable=False)
+    passed_count = Column(Integer, default=0, nullable=False)
+    failed_count = Column(Integer, default=0, nullable=False)
+    success_rate = Column(Float, nullable=True)
+    input_tokens = Column(Integer, nullable=True)
+    output_tokens = Column(Integer, nullable=True)
+    estimated_cost_usd = Column(Float, nullable=True)
+    latency_ms_avg = Column(Integer, nullable=True)
+    error_code = Column(String(80), nullable=True)
+    metadata_json = Column(Text, nullable=True)
+    created_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at = Column(DateTime, default=utcnow)
+    completed_at = Column(DateTime, nullable=True)
+
+    workspace = relationship("Workspace", foreign_keys=[workspace_id])
+    created_by = relationship("User", foreign_keys=[created_by_user_id])
+    results = relationship(
+        "AIEvaluationResult",
+        back_populates="run",
+        cascade="all, delete-orphan",
+    )
+
+
+class AIEvaluationResult(Base):
+    """One scenario result within an evaluation run."""
+
+    __tablename__ = "ai_evaluation_results"
+    __table_args__ = (
+        Index("ix_ai_evaluation_results_run", "run_id"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    run_id = Column(
+        Integer,
+        ForeignKey("ai_evaluation_runs.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    scenario_key = Column(String(80), nullable=False)
+    category = Column(String(40), nullable=False)
+    status = Column(String(20), nullable=False)
+    score = Column(Float, nullable=True)
+    checks_json = Column(Text, nullable=True)
+    response_text = Column(Text, nullable=True)
+    latency_ms = Column(Integer, nullable=True)
+    input_tokens = Column(Integer, nullable=True)
+    output_tokens = Column(Integer, nullable=True)
+    estimated_cost_usd = Column(Float, nullable=True)
+    tool_call_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+
+    run = relationship("AIEvaluationRun", back_populates="results")

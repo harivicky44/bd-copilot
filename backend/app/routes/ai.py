@@ -82,6 +82,9 @@ def preview_nova_context(
         entity_id=payload.entity_id,
         record_type=payload.record_type,
         context_categories=payload.context_categories,
+        include_free_text=payload.include_free_text,
+        redact_sensitive=payload.redact_sensitive,
+        confirm_unredacted_sensitive=payload.confirm_unredacted_sensitive,
     )
 
 

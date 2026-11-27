@@ -1001,7 +1001,8 @@ def test_openai_verification_failure_is_recorded_without_secret(monkeypatch):
         assert failed.status == "failed"
         assert failed.input_tokens is None
         assert failed.output_tokens is None
-        assert failed.estimated_cost_usd is None
+        assert failed.usage_measurement == "uncertain"
+        assert failed.estimated_cost_usd is not None
 
 
 def test_nova_openai_generation_uses_only_explicit_text(monkeypatch, caplog):

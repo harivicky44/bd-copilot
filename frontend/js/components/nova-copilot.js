@@ -14,6 +14,9 @@ class NovaCopilotComponent {
   static crmPreview = null;
   static crmFingerprint = null;
   static crmContextScope = 'workspace';
+  static crmIncludeFreeText = false;
+  static crmRedactSensitive = true;
+  static crmUnredactedConfirmed = false;
   static crmLoading = false;
   static isGenerating = false;
   static activeStreamController = null;
@@ -106,6 +109,9 @@ class NovaCopilotComponent {
     this.crmPreview = null;
     this.crmFingerprint = null;
     this.crmContextScope = 'workspace';
+    this.crmIncludeFreeText = false;
+    this.crmRedactSensitive = true;
+    this.crmUnredactedConfirmed = false;
   }
 
   static resetForWorkspaceChange() {
@@ -162,6 +168,7 @@ class NovaCopilotComponent {
             <textarea id="nova-source-text" class="form-input" rows="4" placeholder="Paste explicit text, or preview and approve CRM context below. Provider mode does not read CRM records without that approval." oninput="NovaCopilotComponent.updateSourceText(this.value)">${escapeHtml(this.sourceText)}</textarea>
           </div>
           <p id="nova-provider-privacy-note" style="font-size: 9.5px; color: #92400E; line-height: 1.45; margin-top: 6px;">${escapeHtml(this.providerPrivacyNote())}</p>
+          <div id="nova-budget-note" style="font-size: 9.5px; color: var(--text-muted); line-height: 1.45; margin-top: 5px;">${escapeHtml(this.budgetNote())}</div>
           <div id="nova-crm-context-panel">${this.crmContextPanel()}</div>
         </div>
       </div>
@@ -213,8 +220,20 @@ class NovaCopilotComponent {
     return `${provider.display_name} is ${status}. ${contextReady ? 'CRM context is approved for this model and requires a fresh preview.' : 'Explicit text only; CRM context is not approved for this model.'}`;
   }
 
-  static providerPrivacyNote() {
-    if (this.mode === 'openai') {
+  static budgetNote() {
+    const budget = this.providerState?.budget || {};
+    const policy = this.providerState?.spending_policy || {};
+    if (!policy.enforced) return 'Workspace AI spending limits are not enforced for this provider yet.';
+    const remaining = budget.remaining_estimated_usd;
+    const used = budget.used_estimated_usd;
+    const limit = budget.monthly_limit_usd;
+    if (limit === null || limit === undefined) {
+      return 'A non-spending AI budget is enforced. Provider requests may still be blocked by request or token limits.';
+    }
+    return `Workspace AI budget: $${Number(used || 0).toFixed(4)} of $${Number(limit).toFixed(2)} estimated this month; $${Number(remaining || 0).toFixed(4)} remaining.`;
+  }
+
+  static providerPrivacyNote() {    if (this.mode === 'openai') {
       return 'OpenAI mode sends only the text in this panel unless CRM context is separately approved and previewed. API content is not used for training by default, but abuse-monitoring logs may be retained for up to 30 days. store=false avoids application-state storage but is not a zero-retention guarantee.';
     }
     if (this.mode === 'anthropic') {
@@ -265,22 +284,69 @@ class NovaCopilotComponent {
           ${escapeHtml(source.label)} <span style="color: var(--text-subtle);">(${escapeHtml(source.record_type)} #${escapeHtml(String(source.record_id))})</span>
         </li>`).join('')
       : '';
+    const redactionRows = preview && (preview.redactions || []).length
+      ? preview.redactions.slice(0, 20).map((item) => `
+        <li style="font-size: 9.5px; margin-bottom: 2px;">
+          ${escapeHtml(item.category)} in ${escapeHtml(item.record_type)} #${escapeHtml(String(item.record_id || ''))} (${escapeHtml(item.field)}) x${Number(item.count || 1)}
+        </li>`).join('')
+      : '';
+    const freeTextExcluded = preview && (preview.free_text_excluded_fields || []).length
+      ? `<div style="margin-top: 4px; color: #92400E;">Free-text fields excluded by default: ${escapeHtml(preview.free_text_excluded_fields.slice(0, 10).join(', '))}${preview.free_text_excluded_fields.length > 10 ? '...' : ''}</div>`
+      : '';
     return `<div style="margin-top: 8px; padding: 9px; background: #F0FDF4; border: 1px solid #BBF7D0; border-radius: 6px;">
       <div style="font-size: 10px; font-weight: 700; color: #166534;">CRM context available for this provider/model</div>
-      <div style="font-size: 9.5px; color: #166534; margin-top: 2px;">Scope: ${escapeHtml(scopeLabel)}. Sensitive email, phone and internal metadata are excluded.</div>
+      <div style="font-size: 9.5px; color: #166534; margin-top: 2px;">Scope: ${escapeHtml(scopeLabel)}. Structured email, phone, LinkedIn URL and internal metadata fields are excluded.</div>
+      <label style="display: flex; gap: 6px; align-items: flex-start; font-size: 9.5px; color: #166534; margin-top: 7px;">
+        <input id="nova-crm-free-text" type="checkbox" ${this.crmIncludeFreeText ? 'checked' : ''} onchange="NovaCopilotComponent.setCrmFreeText(this.checked)" />
+        Include free-text notes and descriptions (off by default).
+      </label>
+      <label style="display: flex; gap: 6px; align-items: flex-start; font-size: 9.5px; color: #166534; margin-top: 5px;">
+        <input id="nova-crm-redact" type="checkbox" ${this.crmRedactSensitive ? 'checked' : ''} onchange="NovaCopilotComponent.setCrmRedaction(this.checked)" />
+        Redact detected email addresses, phone numbers and LinkedIn profile URLs.
+      </label>
       <div style="display: flex; gap: 7px; flex-wrap: wrap; margin-top: 7px;">
         <button class="btn btn-sm btn-secondary" type="button" onclick="NovaCopilotComponent.previewCRMContext()" ${this.crmLoading ? 'disabled' : ''}>${this.crmLoading ? 'Loading preview...' : 'Preview CRM context'}</button>
         ${this.crmContextEnabled ? `<button class="btn btn-sm btn-secondary" type="button" onclick="NovaCopilotComponent.disableCRMContext()">Remove context</button>` : ''}
       </div>
       ${preview ? `<div style="margin-top: 7px; font-size: 9.5px; color: #166534;">
         <strong>${Number(preview.record_count || 0)} record(s)</strong> · ${Number(preview.estimated_chars || 0).toLocaleString()} characters · policy ${escapeHtml(preview.policy_version)}
+        <div>Free text: <strong>${preview.free_text_included ? 'included' : 'excluded'}</strong> · Redaction: <strong>${preview.redaction_enabled ? 'on' : 'off'}</strong> · Redactions: <strong>${Number(preview.redacted_count || 0)}</strong></div>
         <ul style="margin: 4px 0 0 14px; padding: 0;">${sourceRows}</ul>
+        ${redactionRows ? `<div style="margin-top: 4px; color: #92400E;">Sensitive-pattern detections:</div><ul style="margin: 3px 0 0 14px; padding: 0; color: #92400E;">${redactionRows}</ul>` : ''}
+        ${freeTextExcluded}
+        ${preview.records?.length ? `<details style="margin-top: 5px;"><summary style="font-size: 9.5px; cursor: pointer;">Inspect minimized fields to be sent</summary><pre style="font-size: 8.5px; white-space: pre-wrap; max-height: 180px; overflow: auto; background: #FFFFFF; border: 1px solid #BBF7D0; padding: 6px; border-radius: 4px;">${escapeHtml(JSON.stringify(preview.records, null, 2))}</pre></details>` : ''}
         ${preview.sensitive_fields_excluded?.length ? `<div style="margin-top: 4px; color: #92400E;">Excluded: ${escapeHtml(preview.sensitive_fields_excluded.join(', '))}</div>` : ''}
+        ${preview.unredacted_confirmation_required ? `<label style="display: flex; gap: 6px; align-items: flex-start; font-size: 9.5px; color: #B91C1C; margin-top: 6px; padding: 6px; background: #FEF2F2; border-radius: 4px;">
+          <input id="nova-crm-unredacted" type="checkbox" ${this.crmUnredactedConfirmed ? 'checked' : ''} onchange="NovaCopilotComponent.setCrmUnredactedConfirmed(this.checked)" />
+          I reviewed these detections and explicitly approve sending this context unredacted.
+        </label>` : ''}
         ${this.crmContextEnabled && this.crmFingerprint === preview.fingerprint
           ? '<div style="margin-top: 4px; font-weight: 700;">Context approved for the next send.</div>'
           : `<button class="btn btn-sm btn-primary" style="margin-top: 6px;" type="button" onclick="NovaCopilotComponent.useCRMContext()">Use this context</button>`}
       </div>` : ''}
     </div>`;
+  }
+
+  static setCrmFreeText(value) {
+    this.crmIncludeFreeText = Boolean(value);
+    this.crmPreview = null;
+    this.crmFingerprint = null;
+    this.crmContextEnabled = false;
+    this.crmUnredactedConfirmed = false;
+    this.updateModeControls();
+  }
+
+  static setCrmRedaction(value) {
+    this.crmRedactSensitive = Boolean(value);
+    this.crmPreview = null;
+    this.crmFingerprint = null;
+    this.crmContextEnabled = false;
+    this.crmUnredactedConfirmed = false;
+    this.updateModeControls();
+  }
+
+  static setCrmUnredactedConfirmed(value) {
+    this.crmUnredactedConfirmed = Boolean(value);
   }
 
   static async previewCRMContext() {
@@ -298,10 +364,13 @@ class NovaCopilotComponent {
         context_scope: scope,
         record_type: recordType,
         context_categories: [],
+        include_free_text: this.crmIncludeFreeText,
+        redact_sensitive: this.crmRedactSensitive,
       });
       this.crmPreview = response.context;
       this.crmFingerprint = null;
       this.crmContextEnabled = false;
+      this.crmUnredactedConfirmed = false;
       this.updateModeControls();
     } catch (error) {
       Toast.show(error.message || 'Unable to preview CRM context.', 'error');
@@ -316,6 +385,10 @@ class NovaCopilotComponent {
       Toast.show('Preview the current CRM context before using it.', 'error');
       return;
     }
+    if (this.crmPreview.unredacted_confirmation_required && !this.crmUnredactedConfirmed) {
+      Toast.show('Review and confirm the unredacted sensitive content before using it.', 'error');
+      return;
+    }
     this.crmFingerprint = this.crmPreview.fingerprint;
     this.crmContextEnabled = true;
     this.updateModeControls();
@@ -325,6 +398,7 @@ class NovaCopilotComponent {
   static disableCRMContext() {
     this.crmContextEnabled = false;
     this.crmFingerprint = null;
+    this.crmUnredactedConfirmed = false;
     this.updateModeControls();
   }
 
@@ -382,6 +456,8 @@ class NovaCopilotComponent {
     if (controls) controls.style.display = this.mode === 'template' ? 'none' : 'block';
     if (note) note.textContent = this.modeNote();
     if (privacyNote) privacyNote.textContent = this.providerPrivacyNote();
+    const budgetNote = document.getElementById('nova-budget-note');
+    if (budgetNote) budgetNote.textContent = this.budgetNote();
     const crmPanel = document.getElementById('nova-crm-context-panel');
     if (crmPanel) crmPanel.innerHTML = this.crmContextPanel();
     const provider = this.selectedProvider();
@@ -591,6 +667,9 @@ class NovaCopilotComponent {
       payload.context_scope = this.contextScope();
       payload.context_record_type = this.contextRecordType();
       payload.context_fingerprint = this.crmFingerprint;
+      payload.include_free_text = this.crmIncludeFreeText;
+      payload.redact_sensitive = this.crmRedactSensitive;
+      payload.confirm_unredacted_sensitive = this.crmUnredactedConfirmed;
       payload.max_tool_calls = 6;
       if (this.currentEntityId) payload.entity_id = this.currentEntityId;
     }

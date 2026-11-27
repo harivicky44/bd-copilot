@@ -609,7 +609,8 @@ def test_usage_records_summary_policy_and_workspace_isolation():
     data = summary.json()
     assert data["totals"]["request_count"] == 2
     assert data["totals"]["total_tokens"] == 180
-    assert data["enforcement_status"] == "not_enforced"
+    assert data["enforcement_status"] == "not_configured"
+    assert data["spending_policy"]["enforced"] is False
     assert {item["key"] for item in data["providers"]} == {"gemini", "openai"}
     assert any(item["label"] == "Google Gemini" for item in data["providers"])
     assert data["spending_policy"]["monthly_spending_limit_usd"] is None
@@ -620,7 +621,8 @@ def test_usage_records_summary_policy_and_workspace_isolation():
     )
     assert policy.status_code == 200, policy.text
     assert policy.json()["monthly_spending_limit_usd"] == 25.5
-    assert policy.json()["enforced"] is False
+    assert policy.json()["enforced"] is True
+    assert policy.json()["enforcement_status"] == "enforced"
     with SessionLocal() as db:
         stored = (
             db.query(AIUsagePolicy)
@@ -628,7 +630,7 @@ def test_usage_records_summary_policy_and_workspace_isolation():
             .one()
         )
         assert stored.monthly_spending_limit_usd == 25.5
-        assert stored.hard_limit_enabled is False
+        assert stored.hard_limit_enabled is True
         assert stored.currency == "USD"
         assert (
             db.query(AuditEvent)

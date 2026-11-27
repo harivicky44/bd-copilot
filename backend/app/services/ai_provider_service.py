@@ -12,25 +12,25 @@ from sqlalchemy.orm import Session
 
 from backend.app.ai.credentials import (
     CredentialDecryptionError,
+    CredentialEncryptionUnavailable,
     InvalidCredentialSecret,
     decrypt_secret,
     encrypt_secret,
     encryption_status,
 )
 from backend.app.ai.errors import AIProviderError, AIUnsupportedProviderError
-from backend.app.ai.anthropic_pricing import estimate_cost_usd as estimate_anthropic_cost
-from backend.app.ai.openai_pricing import estimate_cost_usd as estimate_openai_cost
-from backend.app.ai.pricing import estimate_cost_usd
 from backend.app.ai.registry import get_adapter, list_adapters
 from backend.app.models.models import (
     AICrmContextPolicy,
     AIProviderCredential,
-    AIUsagePolicy,
-    AIUsageRecord,
-    User,
     utcnow,
 )
 from backend.app.services.ai_context_policy_service import policy_status
+from backend.app.services.ai_usage_service import (
+    budget_overview,
+    reserve_verification,
+    settle_reservation,
+)
 from backend.app.services.audit_service import record_crm_audit
 
 
@@ -40,15 +40,15 @@ PROVIDER_CONFIGURED_UNVERIFIED = "configured_unverified"
 PROVIDER_VERIFICATION_FAILED = "verification_failed"
 PROVIDER_CONNECTED = "connected"
 
-USAGE_NOT_ENFORCED = "not_enforced"
-USAGE_NOTICE = (
-    "Spending limits are stored for Phase 3F. They are not enforced, and no "
-    "provider request is blocked."
-)
 VERIFICATION_NOTE = (
     "Connection verification is unavailable until the corresponding provider "
     "adapter is implemented."
 )
+VERIFICATION_MAX_OUTPUT_TOKENS = {
+    "gemini": 8,
+    "openai": 256,
+    "anthropic": 2048,
+}
 _SENSITIVE_USAGE_KEYS = (
     "password",
     "passwd",
@@ -227,25 +227,6 @@ def provider_payload(
     }
 
 
-def serialize_policy(policy: Optional[AIUsagePolicy]) -> dict[str, Any]:
-    limit = policy.monthly_spending_limit_usd if policy else None
-    return {
-        "monthly_spending_limit_usd": limit,
-        "currency": "USD",
-        "limit_configured": limit is not None,
-        "enforced": False,
-        "notice": USAGE_NOTICE,
-    }
-
-
-def get_usage_policy(db: Session, workspace_id: int) -> Optional[AIUsagePolicy]:
-    return (
-        db.query(AIUsagePolicy)
-        .filter(AIUsagePolicy.workspace_id == workspace_id)
-        .first()
-    )
-
-
 def build_providers_response(
     db: Session,
     workspace_id: int,
@@ -279,16 +260,140 @@ def build_providers_response(
         )
         for adapter in list_adapters()
     ]
+    budget = budget_overview(db, workspace_id)
     return {
-        "encryption": encryption_status(),
+        "encryption": {
+            **encryption_status(),
+            "key_versions_in_use": credential_key_inventory(db, workspace_id),
+        },
         "providers": providers,
-        "spending_policy": serialize_policy(get_usage_policy(db, workspace_id)),
+        "spending_policy": budget["spending_policy"],
+        "budget": budget["budget"],
+        "alerts": budget["alerts"],
         "notice": (
-            "Workspace credentials are encrypted at rest. A provider is contacted "
-            "only for an explicit verification or Nova provider request. Gemini, "
-            "OpenAI and Anthropic Claude are implemented for explicit-text "
-            "generation. There is no automatic provider fallback, and provider "
-            "requests attach no CRM records in Phase 3D."
+            "Workspace credentials are encrypted at rest. Provider calls are "
+            "budget-checked and attributable. Gemini, OpenAI and Anthropic Claude "
+            "are implemented for explicit-text and approved CRM-context requests. "
+            "There is no automatic provider fallback."
+        ),
+    }
+
+
+def credential_key_inventory(db: Session, workspace_id: int) -> list[dict[str, Any]]:
+    rows = (
+        db.query(
+            AIProviderCredential.encryption_key_version,
+            func.count(AIProviderCredential.id),
+        )
+        .filter(
+            AIProviderCredential.workspace_id == workspace_id,
+            AIProviderCredential.encrypted_secret.is_not(None),
+        )
+        .group_by(AIProviderCredential.encryption_key_version)
+        .all()
+    )
+    return [
+        {
+            "version": int(version) if version is not None else None,
+            "credential_count": int(count),
+        }
+        for version, count in rows
+    ]
+
+
+def reencrypt_workspace_credentials(
+    db: Session,
+    request: Request,
+    *,
+    workspace_id: int,
+    actor_user_id: int,
+) -> dict[str, Any]:
+    status = encryption_status()
+    if not status.get("configured"):
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "credential_encryption_unavailable",
+                "message": status.get(
+                    "message",
+                    "Credential encryption is unavailable on this server.",
+                ),
+            },
+        )
+    active_version = int(status["active_key_version"])
+    records = (
+        db.query(AIProviderCredential)
+        .filter(
+            AIProviderCredential.workspace_id == workspace_id,
+            AIProviderCredential.encrypted_secret.is_not(None),
+        )
+        .order_by(AIProviderCredential.id)
+        .all()
+    )
+    reencrypted = 0
+    current = 0
+    try:
+        for record in records:
+            if record.encryption_key_version == active_version:
+                current += 1
+                continue
+            plaintext = decrypt_secret(
+                record.encrypted_secret,
+                key_version=record.encryption_key_version,
+                workspace_id=workspace_id,
+                provider_key=record.provider_key,
+            )
+            ciphertext, new_version = encrypt_secret(
+                plaintext,
+                workspace_id=workspace_id,
+                provider_key=record.provider_key,
+            )
+            record.encrypted_secret = ciphertext
+            record.encryption_key_version = new_version
+            record.updated_by_user_id = actor_user_id
+            record.updated_at = utcnow()
+            reencrypted += 1
+    except (
+        CredentialEncryptionUnavailable,
+        CredentialDecryptionError,
+        TypeError,
+    ) as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "credential_rotation_key_unavailable",
+                "message": (
+                    "Credential rotation stopped because a stored key version "
+                    "could not be decrypted. Keep retired keys available and "
+                    "replace the affected credential if necessary."
+                ),
+            },
+        ) from exc
+    record_crm_audit(
+        db,
+        request=request,
+        workspace_id=workspace_id,
+        actor_user_id=actor_user_id,
+        action="ai.credentials.reencrypted",
+        entity_type="ai_provider_credential",
+        entity_id=None,
+        extra={
+            "active_key_version": active_version,
+            "reencrypted_count": reencrypted,
+            "already_current_count": current,
+        },
+    )
+    db.commit()
+    return {
+        "status": "success",
+        "active_key_version": active_version,
+        "reencrypted_count": reencrypted,
+        "already_current_count": current,
+        "key_versions_in_use": credential_key_inventory(db, workspace_id),
+        "message": (
+            "Workspace credentials were re-encrypted with the active key version. "
+            "Verify them before removing retired keys from the server key ring."
         ),
     }
 
@@ -680,6 +785,14 @@ def verify_provider(
 
     credential = _decrypt_workspace_credential(record)
     checked_at = datetime.datetime.now(datetime.timezone.utc)
+    reservation_id = reserve_verification(
+        workspace_id=workspace_id,
+        user_id=actor_user_id,
+        provider_key=adapter.provider_key,
+        model_id=selected,
+        max_output_tokens=VERIFICATION_MAX_OUTPUT_TOKENS[adapter.provider_key],
+        estimated_input_tokens=64,
+    )["reservation_id"]
     try:
         result = adapter.verify_connection(
             credential,
@@ -713,17 +826,15 @@ def verify_provider(
         db.commit()
         usage_recorded = True
         try:
-            record_usage(
-                db,
-                workspace_id=workspace_id,
-                user_id=actor_user_id,
-                provider_key=adapter.provider_key,
-                model_id=selected,
-                input_tokens=None,
-                output_tokens=None,
+            usage_recorded = settle_reservation(
+                reservation_id,
+                usage=None,
                 status="failed",
-                request_source="verification",
+                usage_recorder=record_usage,
                 usage_metadata={"error_code": exc.code},
+                request_source="verification",
+                request_type="provider_verification",
+                error_code=exc.code,
             )
         except Exception:
             usage_recorded = False
@@ -757,11 +868,26 @@ def verify_provider(
             },
         )
         db.commit()
+        usage_recorded = True
+        try:
+            usage_recorded = settle_reservation(
+                reservation_id,
+                usage=None,
+                status="failed",
+                usage_recorder=record_usage,
+                usage_metadata={"error_code": "provider_error"},
+                request_source="verification",
+                request_type="provider_verification",
+                error_code="provider_error",
+            )
+        except Exception:
+            usage_recorded = False
         raise HTTPException(
             status_code=502,
             detail={
                 "code": "provider_verification_failed",
                 "message": f"{adapter.display_name} verification failed safely.",
+                "usage_recorded": usage_recorded,
             },
         ) from exc
 
@@ -794,22 +920,15 @@ def verify_provider(
 
     usage_recorded = True
     try:
-        record_usage(
-            db,
-            workspace_id=workspace_id,
-            user_id=actor_user_id,
-            provider_key=adapter.provider_key,
-            model_id=result.model_id,
-            input_tokens=result.usage.input_tokens,
-            output_tokens=result.usage.output_tokens,
-            cached_input_tokens=result.usage.cached_input_tokens,
-            cache_creation_input_tokens=result.usage.cache_creation_input_tokens,
-            reasoning_tokens=result.usage.reasoning_tokens,
-            total_tokens=result.usage.total_tokens,
-            request_source="verification",
+        usage_recorded = settle_reservation(
+            reservation_id,
+            usage=result.usage,
             status="success",
+            usage_recorder=record_usage,
             provider_request_id=result.request_id,
             usage_metadata=result.usage.provider_usage,
+            request_source="verification",
+            request_type="provider_verification",
         )
     except Exception:
         usage_recorded = False
@@ -898,304 +1017,12 @@ def resolve_selection(
     }
 
 
-def update_usage_policy(
-    db: Session,
-    *,
-    workspace_id: int,
-    actor_user_id: int,
-    monthly_spending_limit_usd: Optional[float],
-    has_limit: bool,
-) -> AIUsagePolicy:
-    if not has_limit:
-        raise HTTPException(status_code=422, detail="No usage policy field was supplied.")
-    if monthly_spending_limit_usd is not None and monthly_spending_limit_usd < 0:
-        raise HTTPException(
-            status_code=422,
-            detail="Monthly spending limit cannot be negative.",
-        )
-    policy = get_usage_policy(db, workspace_id)
-    if policy is None:
-        policy = AIUsagePolicy(
-            workspace_id=workspace_id,
-            created_by_user_id=actor_user_id,
-            updated_by_user_id=actor_user_id,
-        )
-        db.add(policy)
-    policy.monthly_spending_limit_usd = monthly_spending_limit_usd
-    policy.currency = "USD"
-    policy.hard_limit_enabled = False
-    policy.updated_by_user_id = actor_user_id
-    policy.updated_at = utcnow()
-    db.flush()
-    return policy
-
-
-def record_usage(
-    db: Session,
-    *,
-    workspace_id: int,
-    user_id: Optional[int],
-    provider_key: str,
-    model_id: str,
-    input_tokens: Optional[int],
-    output_tokens: Optional[int],
-    cached_input_tokens: Optional[int] = None,
-    cache_creation_input_tokens: Optional[int] = None,
-    reasoning_tokens: Optional[int] = None,
-    total_tokens: Optional[int] = None,
-    estimated_cost_usd: Optional[float] = None,
-    request_source: str = "nova",
-    request_type: Optional[str] = None,
-    context_category: Optional[str] = None,
-    crm_record_count: Optional[int] = None,
-    tool_call_count: Optional[int] = None,
-    duration_ms: Optional[int] = None,
-    status: str = "success",
-    provider_request_id: Optional[str] = None,
-    usage_metadata: Optional[dict[str, Any]] = None,
-    commit: bool = True,
-) -> AIUsageRecord:
-    adapter = _adapter_or_422(provider_key)
-    if adapter.get_model(model_id) is None:
-        raise HTTPException(
-            status_code=422,
-            detail={"code": "unsupported_model", "message": "Unknown model."},
-        )
-    for value, label in (
-        (input_tokens, "input_tokens"),
-        (output_tokens, "output_tokens"),
-        (cached_input_tokens, "cached_input_tokens"),
-        (cache_creation_input_tokens, "cache_creation_input_tokens"),
-        (reasoning_tokens, "reasoning_tokens"),
-        (total_tokens, "total_tokens"),
-        (crm_record_count, "crm_record_count"),
-        (tool_call_count, "tool_call_count"),
-        (duration_ms, "duration_ms"),
-    ):
-        if value is not None and int(value) < 0:
-            raise HTTPException(status_code=422, detail=f"{label} cannot be negative.")
-    if (
-        adapter.provider_key != "anthropic"
-        and cached_input_tokens is not None
-        and input_tokens is not None
-        and int(cached_input_tokens) > int(input_tokens)
-    ):
-        raise HTTPException(
-            status_code=422,
-            detail="cached_input_tokens cannot exceed input_tokens.",
-        )
-    if estimated_cost_usd is not None and estimated_cost_usd < 0:
-        raise HTTPException(
-            status_code=422,
-            detail="estimated_cost_usd cannot be negative.",
-        )
-    safe_metadata = _safe_usage_metadata(usage_metadata) or {}
-    if adapter.provider_key == "openai":
-        pricing = estimate_openai_cost(
-            model_id,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            cached_input_tokens=cached_input_tokens,
-        )
-    elif adapter.provider_key == "anthropic":
-        pricing = estimate_anthropic_cost(
-            model_id,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            cached_input_tokens=cached_input_tokens,
-            cache_creation_input_tokens=cache_creation_input_tokens,
-        )
-    else:
-        pricing = estimate_cost_usd(
-            model_id,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            cached_input_tokens=cached_input_tokens,
-        )
-    if estimated_cost_usd is None and pricing is not None:
-        estimated_cost_usd = pricing["estimated_cost_usd"]
-        safe_metadata.update(
-            {
-                "pricing_catalog_version": pricing["pricing_catalog_version"],
-                "pricing_effective_date": pricing["pricing_effective_date"],
-                "pricing_note": pricing["pricing_note"],
-            }
-        )
-    usage = AIUsageRecord(
-        workspace_id=workspace_id,
-        user_id=user_id,
-        provider_key=adapter.provider_key,
-        model_id=model_id,
-        request_source=str(request_source or "nova")[:80],
-        request_type=str(request_type)[:40] if request_type else None,
-        context_category=(
-            str(context_category)[:40] if context_category else None
-        ),
-        crm_record_count=(
-            int(crm_record_count) if crm_record_count is not None else None
-        ),
-        tool_call_count=(
-            int(tool_call_count) if tool_call_count is not None else None
-        ),
-        duration_ms=int(duration_ms) if duration_ms is not None else None,
-        input_tokens=int(input_tokens) if input_tokens is not None else None,
-        output_tokens=int(output_tokens) if output_tokens is not None else None,
-        cached_input_tokens=(
-            int(cached_input_tokens) if cached_input_tokens is not None else None
-        ),
-        cache_creation_input_tokens=(
-            int(cache_creation_input_tokens)
-            if cache_creation_input_tokens is not None
-            else None
-        ),
-        reasoning_tokens=(
-            int(reasoning_tokens) if reasoning_tokens is not None else None
-        ),
-        total_tokens=int(total_tokens) if total_tokens is not None else None,
-        estimated_cost_usd=estimated_cost_usd,
-        status=str(status or "success")[:30],
-        provider_request_id=(str(provider_request_id)[:255] if provider_request_id else None),
-        usage_metadata_json=(
-            json.dumps(safe_metadata, default=str) if safe_metadata else None
-        ),
-    )
-    db.add(usage)
-    if commit:
-        db.commit()
-        db.refresh(usage)
-    else:
-        db.flush()
-    return usage
-
-
-def _usage_window() -> tuple[datetime.datetime, datetime.datetime]:
-    now = datetime.datetime.now(datetime.timezone.utc)
-    start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    if start.month == 12:
-        end = start.replace(year=start.year + 1, month=1)
-    else:
-        end = start.replace(month=start.month + 1)
-    return start, end
-
-
-def _usage_totals(query) -> dict[str, Any]:
-    row = query.with_entities(
-        func.count(AIUsageRecord.id),
-        func.coalesce(func.sum(AIUsageRecord.input_tokens), 0),
-        func.coalesce(func.sum(AIUsageRecord.output_tokens), 0),
-        func.coalesce(func.sum(AIUsageRecord.cached_input_tokens), 0),
-        func.coalesce(func.sum(AIUsageRecord.cache_creation_input_tokens), 0),
-        func.coalesce(func.sum(AIUsageRecord.reasoning_tokens), 0),
-        func.coalesce(func.sum(AIUsageRecord.total_tokens), 0),
-        func.coalesce(func.sum(AIUsageRecord.crm_record_count), 0),
-        func.coalesce(func.sum(AIUsageRecord.tool_call_count), 0),
-        func.sum(AIUsageRecord.estimated_cost_usd),
-    ).one()
-    return {
-        "request_count": int(row[0] or 0),
-        "input_tokens": int(row[1] or 0),
-        "output_tokens": int(row[2] or 0),
-        "cached_input_tokens": int(row[3] or 0),
-        "cache_creation_input_tokens": int(row[4] or 0),
-        "reasoning_tokens": int(row[5] or 0),
-        "total_tokens": int(row[6] or 0),
-        "crm_record_count": int(row[7] or 0),
-        "tool_call_count": int(row[8] or 0),
-        "estimated_cost_usd": float(row[9]) if row[9] is not None else None,
-    }
-
-
-def _usage_breakdown(
-    query,
-    *,
-    group_column,
-    label_resolver,
-) -> list[dict[str, Any]]:
-    rows = (
-        query.with_entities(
-            group_column,
-            func.count(AIUsageRecord.id),
-            func.coalesce(func.sum(AIUsageRecord.input_tokens), 0),
-            func.coalesce(func.sum(AIUsageRecord.output_tokens), 0),
-            func.coalesce(func.sum(AIUsageRecord.cached_input_tokens), 0),
-            func.coalesce(func.sum(AIUsageRecord.cache_creation_input_tokens), 0),
-            func.coalesce(func.sum(AIUsageRecord.reasoning_tokens), 0),
-            func.coalesce(func.sum(AIUsageRecord.total_tokens), 0),
-            func.sum(AIUsageRecord.estimated_cost_usd),
-        )
-        .group_by(group_column)
-        .order_by(func.sum(AIUsageRecord.total_tokens).desc())
-        .all()
-    )
-    result = []
-    for row in rows:
-        key = str(row[0] if row[0] is not None else "unattributed")
-        result.append(
-            {
-                "key": key,
-                "label": label_resolver(key),
-                "request_count": int(row[1] or 0),
-                "input_tokens": int(row[2] or 0),
-                "output_tokens": int(row[3] or 0),
-                "cached_input_tokens": int(row[4] or 0),
-                "cache_creation_input_tokens": int(row[5] or 0),
-                "reasoning_tokens": int(row[6] or 0),
-                "total_tokens": int(row[7] or 0),
-                "estimated_cost_usd": (
-                    float(row[8]) if row[8] is not None else None
-                ),
-            }
-        )
-    return result
-
-
-def usage_summary(db: Session, *, workspace_id: int) -> dict[str, Any]:
-    start, end = _usage_window()
-    query = db.query(AIUsageRecord).filter(
-        AIUsageRecord.workspace_id == workspace_id,
-        AIUsageRecord.created_at >= start.replace(tzinfo=None),
-        AIUsageRecord.created_at < end.replace(tzinfo=None),
-    )
-    adapters = {adapter.provider_key: adapter for adapter in list_adapters()}
-    provider_labels = {
-        key: adapter.display_name for key, adapter in adapters.items()
-    }
-    model_labels = {
-        model.model_id: model.display_name
-        for adapter in adapters.values()
-        for model in adapter.models
-    }
-    users = {
-        user.id: user.name
-        for user in db.query(User)
-        .join(AIUsageRecord, AIUsageRecord.user_id == User.id)
-        .filter(AIUsageRecord.workspace_id == workspace_id)
-        .distinct()
-        .all()
-    }
-    return {
-        "period_start": start,
-        "period_end": end,
-        "currency": "USD",
-        "totals": _usage_totals(query),
-        "providers": _usage_breakdown(
-            query,
-            group_column=AIUsageRecord.provider_key,
-            label_resolver=lambda key: provider_labels.get(key, key),
-        ),
-        "models": _usage_breakdown(
-            query,
-            group_column=AIUsageRecord.model_id,
-            label_resolver=lambda key: model_labels.get(key, key),
-        ),
-        "users": _usage_breakdown(
-            query,
-            group_column=AIUsageRecord.user_id,
-            label_resolver=lambda key: users.get(int(key), "Unattributed")
-            if key.isdigit()
-            else "Unattributed",
-        ),
-        "spending_policy": serialize_policy(get_usage_policy(db, workspace_id)),
-        "enforcement_status": USAGE_NOT_ENFORCED,
-        "notice": USAGE_NOTICE,
-    }
+# Re-export the enforcing usage service under the established provider-service
+# API so existing route/service imports remain stable.
+from backend.app.services.ai_usage_service import (  # noqa: E402
+    get_usage_policy,
+    record_usage,
+    serialize_policy,
+    update_usage_policy,
+    usage_summary,
+)

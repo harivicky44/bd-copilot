@@ -35,12 +35,17 @@ from backend.app.services.ai_provider_service import (
     record_usage,
     resolve_selection,
 )
+from backend.app.services.ai_usage_service import (
+    reserve_request,
+    settle_reservation,
+)
 from backend.app.services.audit_service import record_audit_event
 from backend.app.services.crm_context_service import (
     MAX_CRM_TOOL_CALLS,
     MAX_TOOL_TOTAL_CHARS,
     MAX_TOOL_TIME_SECONDS,
     TOOL_DEFINITIONS,
+    _sanitize_tool_payload,
     build_context_bundle,
     context_prompt_block,
     execute_crm_tool,
@@ -296,6 +301,12 @@ def _context_summary(bundle: Optional[dict[str, Any]]) -> Optional[dict[str, Any
         "policy_version": bundle["policy_version"],
         "fingerprint": bundle["fingerprint"],
         "sensitive_fields_excluded": bundle["sensitive_fields_excluded"],
+        "free_text_included": bundle.get("free_text_included", False),
+        "redaction_enabled": bundle.get("redaction_enabled", True),
+        "redacted_count": bundle.get("redacted_count", 0),
+        "unredacted_confirmation_required": bundle.get(
+            "unredacted_confirmation_required", False
+        ),
         "truncated": bundle["truncated"],
     }
 
@@ -327,6 +338,10 @@ def _resolve_crm_context(
         entity_id=req.entity_id,
         record_type=req.context_record_type,
         context_categories=req.context_categories,
+        include_free_text=req.include_free_text,
+        redact_sensitive=req.redact_sensitive,
+        confirm_unredacted_sensitive=req.confirm_unredacted_sensitive,
+        for_send=True,
     )
     verify_context_fingerprint(bundle, req.context_fingerprint)
     return bundle
@@ -390,6 +405,7 @@ def _plan_crm_tools(
             "tool_call_count": 0,
             "record_count": bundle["record_count"],
             "duration_ms": 0,
+            "reservation_id": None,
         }
     planning_request = build_nova_request(
         req,
@@ -408,7 +424,59 @@ def _plan_crm_tools(
         ),
     )
     started = time.monotonic()
-    response = adapter.generate(planning_request, credential)
+    reservation = reserve_request(
+        workspace_id=ctx.workspace.id,
+        user_id=ctx.user.id,
+        provider_key=selection["provider_key"],
+        model_id=selection["model_id"],
+        request=planning_request,
+        request_source="nova_tool_plan",
+        request_type="crm_tool_plan",
+        context_category=bundle["category"],
+    )
+    if reservation["max_output_tokens"] != planning_request.max_output_tokens:
+        planning_request.max_output_tokens = reservation["max_output_tokens"]
+    try:
+        response = adapter.generate(planning_request, credential)
+    except AIProviderError as exc:
+        recorded = _record_provider_usage(
+            workspace_id=ctx.workspace.id,
+            user_id=ctx.user.id,
+            provider_key=selection["provider_key"],
+            model_id=selection["model_id"],
+            usage=None,
+            request_id=None,
+            status="failed",
+            reservation_id=reservation["reservation_id"],
+            request_source="nova_tool_plan",
+            request_type="crm_tool_plan",
+            context_category=bundle["category"],
+            crm_record_count=bundle["record_count"],
+            duration_ms=int((time.monotonic() - started) * 1000),
+            error_code=exc.code,
+            audit=False,
+        )
+        setattr(exc, "usage_recorded", recorded)
+        raise
+    except Exception:
+        _record_provider_usage(
+            workspace_id=ctx.workspace.id,
+            user_id=ctx.user.id,
+            provider_key=selection["provider_key"],
+            model_id=selection["model_id"],
+            usage=None,
+            request_id=None,
+            status="failed",
+            reservation_id=reservation["reservation_id"],
+            request_source="nova_tool_plan",
+            request_type="crm_tool_plan",
+            context_category=bundle["category"],
+            crm_record_count=bundle["record_count"],
+            duration_ms=int((time.monotonic() - started) * 1000),
+            error_code="provider_error",
+            audit=False,
+        )
+        raise
     duration_ms = int((time.monotonic() - started) * 1000)
     calls = response.tool_calls or []
     if not calls:
@@ -419,6 +487,7 @@ def _plan_crm_tools(
             "tool_call_count": 0,
             "record_count": bundle["record_count"],
             "duration_ms": duration_ms,
+            "reservation_id": reservation["reservation_id"],
         }
     if len(calls) > budget:
         return {
@@ -439,6 +508,7 @@ def _plan_crm_tools(
             "tool_call_count": len(calls),
             "record_count": bundle["record_count"],
             "duration_ms": duration_ms,
+            "reservation_id": reservation["reservation_id"],
         }
     tool_results: list[dict[str, Any]] = []
     tool_sources: list[dict[str, Any]] = []
@@ -468,6 +538,11 @@ def _plan_crm_tools(
             )
         except HTTPException as exc:
             result = _safe_tool_error(call.name, exc)
+        result = _sanitize_tool_payload(
+            result,
+            include_free_text=req.include_free_text,
+            redact_sensitive=req.redact_sensitive,
+        )
         serialized = str(result)
         total_chars += len(serialized)
         if total_chars > MAX_TOOL_TOTAL_CHARS:
@@ -500,7 +575,45 @@ def _plan_crm_tools(
             }
         ),
         "duration_ms": duration_ms,
+        "reservation_id": reservation["reservation_id"],
     }
+
+
+def _record_usage_audit(
+    *,
+    workspace_id: int,
+    user_id: int,
+    provider_key: str,
+    model_id: str,
+    request_type: Optional[str],
+    context_category: Optional[str],
+    crm_record_count: Optional[int],
+    tool_call_count: Optional[int],
+    duration_ms: Optional[int],
+    status: str,
+) -> None:
+    try:
+        with SessionLocal() as audit_db:
+            record_audit_event(
+                audit_db,
+                action="ai.nova.crm_context_used",
+                workspace_id=workspace_id,
+                actor_user_id=user_id,
+                entity_type="ai_provider",
+                metadata={
+                    "provider_key": provider_key,
+                    "model_id": model_id,
+                    "request_type": request_type,
+                    "context_category": context_category,
+                    "crm_record_count": crm_record_count,
+                    "tool_call_count": tool_call_count,
+                    "duration_ms": duration_ms,
+                    "outcome": status,
+                },
+            )
+            audit_db.commit()
+    except Exception:
+        pass
 
 
 def _record_provider_usage(
@@ -512,6 +625,7 @@ def _record_provider_usage(
     usage: Optional[AIUsage],
     request_id: Optional[str],
     status: str,
+    reservation_id: Optional[int] = None,
     request_source: str = "nova",
     request_type: Optional[str] = None,
     context_category: Optional[str] = None,
@@ -526,6 +640,39 @@ def _record_provider_usage(
         metadata["error_code"] = error_code
     if usage is not None and usage.provider_usage:
         metadata["provider_usage"] = usage.provider_usage
+    if reservation_id is not None:
+        try:
+            settled = settle_reservation(
+                reservation_id,
+                usage=usage,
+                status=status,
+                usage_recorder=record_usage,
+                provider_request_id=request_id,
+                usage_metadata=metadata or None,
+                duration_ms=duration_ms,
+                context_category=context_category,
+                crm_record_count=crm_record_count,
+                tool_call_count=tool_call_count,
+                request_type=request_type,
+                request_source=request_source,
+                error_code=error_code,
+            )
+        except Exception:
+            return False
+        if settled and audit:
+            _record_usage_audit(
+                workspace_id=workspace_id,
+                user_id=user_id,
+                provider_key=provider_key,
+                model_id=model_id,
+                request_type=request_type,
+                context_category=context_category,
+                crm_record_count=crm_record_count,
+                tool_call_count=tool_call_count,
+                duration_ms=duration_ms,
+                status=status,
+            )
+        return settled
     try:
         with SessionLocal() as db:
             record_usage(
@@ -616,23 +763,7 @@ def generate_nova(
                 budget=budget,
             )
         except AIProviderError as exc:
-            usage_recorded = _record_provider_usage(
-                workspace_id=ctx.workspace.id,
-                user_id=ctx.user.id,
-                provider_key=selection["provider_key"],
-                model_id=selection["model_id"],
-                usage=None,
-                request_id=None,
-                status="failed",
-                request_source="nova_tool_plan",
-                request_type="crm_tool_plan",
-                context_category=bundle["category"],
-                crm_record_count=bundle["record_count"],
-                tool_call_count=None,
-                duration_ms=int((time.monotonic() - started) * 1000),
-                error_code=exc.code,
-                audit=bool(bundle),
-            )
+            usage_recorded = bool(getattr(exc, "usage_recorded", False))
             raise _provider_http_exception(exc, usage_recorded=usage_recorded) from exc
         if planning["tool_call_count"] > 0:
             _record_provider_usage(
@@ -645,6 +776,7 @@ def generate_nova(
                     planning["response"].request_id if planning["response"] else None
                 ),
                 status="success",
+                reservation_id=planning.get("reservation_id"),
                 request_source="nova_tool_plan",
                 request_type="crm_tool_plan",
                 context_category=bundle["category"],
@@ -654,6 +786,7 @@ def generate_nova(
                 audit=False,
             )
 
+    active_reservation_id: Optional[int] = None
     try:
         if (
             planning is not None
@@ -664,6 +797,7 @@ def generate_nova(
             sources = planning["sources"]
             tool_call_count = 0
             crm_record_count = planning["record_count"]
+            active_reservation_id = planning.get("reservation_id")
         else:
             final_request = build_nova_request(
                 req,
@@ -673,6 +807,19 @@ def generate_nova(
                 tool_results=planning["tool_results"] if planning else None,
                 provider_workspace_id=provider_workspace_id,
             )
+            reservation = reserve_request(
+                workspace_id=ctx.workspace.id,
+                user_id=ctx.user.id,
+                provider_key=selection["provider_key"],
+                model_id=selection["model_id"],
+                request=final_request,
+                request_source="nova",
+                request_type="crm_context" if bundle else "explicit_text",
+                context_category=bundle["category"] if bundle else None,
+            )
+            active_reservation_id = reservation["reservation_id"]
+            if reservation["max_output_tokens"] != final_request.max_output_tokens:
+                final_request.max_output_tokens = reservation["max_output_tokens"]
             response = adapter.generate(final_request, credential)
             if response.tool_calls:
                 raise HTTPException(
@@ -701,6 +848,7 @@ def generate_nova(
             usage=None,
             request_id=None,
             status="failed",
+            reservation_id=active_reservation_id,
             request_source="nova",
             request_type="crm_context" if bundle else "explicit_text",
             context_category=bundle["category"] if bundle else None,
@@ -708,31 +856,55 @@ def generate_nova(
             tool_call_count=planning["tool_call_count"] if planning else None,
             duration_ms=int((time.monotonic() - started) * 1000),
             error_code=exc.code,
-            audit=bool(bundle),
+            audit=bool(bundle) and active_reservation_id is not None,
         )
         raise _provider_http_exception(exc, usage_recorded=usage_recorded) from exc
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, dict) else {}
         error_code = str(detail.get("code") or "provider_protocol_error")[:80]
-        usage_recorded = _record_provider_usage(
-            workspace_id=ctx.workspace.id,
-            user_id=ctx.user.id,
-            provider_key=selection["provider_key"],
-            model_id=selection["model_id"],
-            usage=None,
-            request_id=None,
-            status="failed",
-            request_source="nova",
-            request_type="crm_context" if bundle else "explicit_text",
-            context_category=bundle["category"] if bundle else None,
-            crm_record_count=bundle["record_count"] if bundle else None,
-            tool_call_count=planning["tool_call_count"] if planning else None,
-            duration_ms=int((time.monotonic() - started) * 1000),
-            error_code=error_code,
-            audit=bool(bundle),
-        )
-        if isinstance(exc.detail, dict):
-            exc.detail["usage_recorded"] = usage_recorded
+        usage_recorded = False
+        if active_reservation_id is not None:
+            usage_recorded = _record_provider_usage(
+                workspace_id=ctx.workspace.id,
+                user_id=ctx.user.id,
+                provider_key=selection["provider_key"],
+                model_id=selection["model_id"],
+                usage=None,
+                request_id=None,
+                status="failed",
+                reservation_id=active_reservation_id,
+                request_source="nova",
+                request_type="crm_context" if bundle else "explicit_text",
+                context_category=bundle["category"] if bundle else None,
+                crm_record_count=bundle["record_count"] if bundle else None,
+                tool_call_count=planning["tool_call_count"] if planning else None,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                error_code=error_code,
+                audit=bool(bundle),
+            )
+            if isinstance(exc.detail, dict):
+                exc.detail["usage_recorded"] = usage_recorded
+        raise
+    except Exception:
+        if active_reservation_id is not None:
+            _record_provider_usage(
+                workspace_id=ctx.workspace.id,
+                user_id=ctx.user.id,
+                provider_key=selection["provider_key"],
+                model_id=selection["model_id"],
+                usage=None,
+                request_id=None,
+                status="failed",
+                reservation_id=active_reservation_id,
+                request_source="nova",
+                request_type="crm_context" if bundle else "explicit_text",
+                context_category=bundle["category"] if bundle else None,
+                crm_record_count=bundle["record_count"] if bundle else None,
+                tool_call_count=planning["tool_call_count"] if planning else None,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                error_code="provider_error",
+                audit=bool(bundle),
+            )
         raise
 
     duration_ms = int((time.monotonic() - started) * 1000)
@@ -744,6 +916,7 @@ def generate_nova(
         usage=response.usage,
         request_id=response.request_id,
         status="success",
+        reservation_id=active_reservation_id,
         request_source="nova",
         request_type="crm_context" if bundle else "explicit_text",
         context_category=bundle["category"] if bundle else None,
@@ -831,23 +1004,7 @@ def prepare_nova_stream(
                 budget=budget,
             )
         except AIProviderError as exc:
-            usage_recorded = _record_provider_usage(
-                workspace_id=ctx.workspace.id,
-                user_id=ctx.user.id,
-                provider_key=selection["provider_key"],
-                model_id=selection["model_id"],
-                usage=None,
-                request_id=None,
-                status="failed",
-                request_source="nova_tool_plan",
-                request_type="crm_tool_plan",
-                context_category=bundle["category"],
-                crm_record_count=bundle["record_count"],
-                tool_call_count=None,
-                duration_ms=int((time.monotonic() - started) * 1000),
-                error_code=exc.code,
-                audit=True,
-            )
+            usage_recorded = bool(getattr(exc, "usage_recorded", False))
             raise _provider_http_exception(exc, usage_recorded=usage_recorded) from exc
         tool_call_count = planning["tool_call_count"]
         crm_record_count = planning["record_count"]
@@ -866,6 +1023,7 @@ def prepare_nova_stream(
                     planning["response"].request_id if planning["response"] else None
                 ),
                 status="success",
+                reservation_id=planning.get("reservation_id"),
                 request_source="nova_tool_plan",
                 request_type="crm_tool_plan",
                 context_category=bundle["category"],
@@ -882,6 +1040,21 @@ def prepare_nova_stream(
         tool_results=tool_results,
         provider_workspace_id=provider_workspace_id,
     )
+    reservation_id = planning.get("reservation_id") if precomputed is not None and planning else None
+    if precomputed is None:
+        reservation = reserve_request(
+            workspace_id=ctx.workspace.id,
+            user_id=ctx.user.id,
+            provider_key=selection["provider_key"],
+            model_id=selection["model_id"],
+            request=final_request,
+            request_source="nova",
+            request_type="crm_context" if bundle else "explicit_text",
+            context_category=bundle["category"] if bundle else None,
+        )
+        reservation_id = reservation["reservation_id"]
+        if reservation["max_output_tokens"] != final_request.max_output_tokens:
+            final_request.max_output_tokens = reservation["max_output_tokens"]
     return {
         "adapter": adapter,
         "credential": credential,
@@ -896,6 +1069,7 @@ def prepare_nova_stream(
         "context_category": bundle["category"] if bundle else None,
         "crm_record_count": crm_record_count,
         "tool_call_count": tool_call_count,
+        "reservation_id": reservation_id,
         "started_monotonic": started,
         "precomputed": precomputed,
     }
@@ -915,6 +1089,7 @@ async def stream_nova(prepared: dict[str, Any]) -> AsyncIterator[AIStreamEvent]:
     context_category = prepared.get("context_category")
     crm_record_count = prepared.get("crm_record_count")
     tool_call_count = prepared.get("tool_call_count")
+    reservation_id = prepared.get("reservation_id")
     precomputed = prepared.get("precomputed")
     usage: Optional[AIUsage] = None
     request_id: Optional[str] = None
@@ -948,6 +1123,7 @@ async def stream_nova(prepared: dict[str, Any]) -> AsyncIterator[AIStreamEvent]:
             usage=usage,
             request_id=request_id,
             status="success",
+            reservation_id=reservation_id,
             request_source="nova",
             request_type=request_type,
             context_category=context_category,
@@ -1037,6 +1213,7 @@ async def stream_nova(prepared: dict[str, Any]) -> AsyncIterator[AIStreamEvent]:
                 usage=usage,
                 request_id=request_id,
                 status=status,
+                reservation_id=reservation_id,
                 request_source="nova",
                 request_type=request_type,
                 context_category=context_category,
