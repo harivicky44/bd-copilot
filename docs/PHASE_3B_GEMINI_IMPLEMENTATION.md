@@ -2,7 +2,7 @@
 
 **Status:** implemented and verified locally with mocked provider responses. No live Gemini account credential was available during implementation, so the live connection procedure below remains an operator step.
 
-**Implementation commit:** to be recorded after the verified commit.
+**Implementation commit:** `b3f945f` (`feat: complete phase 3b gemini nova integration`).
 
 **Primary references:** `docs/PHASE_3A_IMPLEMENTATION.md`, `docs/PHASE_2F_IMPLEMENTATION.md`, `docs/PHASE_2_ACCEPTANCE_MATRIX.md`.
 
