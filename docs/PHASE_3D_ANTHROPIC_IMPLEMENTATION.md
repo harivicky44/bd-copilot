@@ -4,9 +4,7 @@
 responses. No live Anthropic credential was available during implementation, so
 the operator live-verification procedure below has not been executed.
 
-**Implementation commit:** the Phase 3D feature commit
-(`feat: complete phase 3d anthropic nova integration`). The documentation
-follow-up records the exact commit hash.
+**Implementation commit:** `a568c20` (`feat: complete phase 3d anthropic nova integration`).
 
 **Primary references:** `docs/PHASE_3A_IMPLEMENTATION.md`,
 `docs/PHASE_3B_GEMINI_IMPLEMENTATION.md`,
