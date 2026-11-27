@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from typing import Optional
+
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session
 
 from backend.app.auth.dependencies import RequestContext
@@ -22,7 +24,6 @@ from backend.app.schemas.ai import (
     AIUsageSummaryOut,
 )
 from backend.app.services.ai_provider_service import (
-    VERIFICATION_NOTE,
     build_providers_response,
     remove_provider_credential,
     resolve_selection,
@@ -30,6 +31,7 @@ from backend.app.services.ai_provider_service import (
     update_provider,
     update_usage_policy,
     usage_summary,
+    verify_provider,
 )
 from backend.app.services.audit_service import record_crm_audit
 
@@ -105,15 +107,18 @@ def delete_ai_provider_credential(
 )
 def verify_ai_provider(
     provider_key: str,
+    request: Request,
+    model: Optional[str] = Query(None, min_length=1, max_length=120),
     ctx: RequestContext = Depends(require_permission(AI_PROVIDERS_MANAGE)),
+    db: Session = Depends(get_db),
 ):
-    raise HTTPException(
-        status_code=501,
-        detail={
-            "code": "provider_verification_unavailable",
-            "message": VERIFICATION_NOTE,
-            "provider_key": provider_key,
-        },
+    return verify_provider(
+        db,
+        request,
+        workspace_id=ctx.workspace.id,
+        actor_user_id=ctx.user.id,
+        provider_key=provider_key,
+        model_id=model,
     )
 
 

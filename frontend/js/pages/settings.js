@@ -406,8 +406,34 @@ class SettingsPage {
       not_configured: { label: 'Not configured', color: '#475569', background: '#F1F5F9' },
       disabled: { label: 'Configured · disabled', color: '#92400E', background: '#FFFBEB' },
       configured_unverified: { label: 'Configured · unverified', color: '#1D4ED8', background: '#EFF6FF' },
+      verification_failed: { label: 'Verification failed', color: '#B91C1C', background: '#FEF2F2' },
       connected: { label: 'Connected', color: '#047857', background: '#ECFDF5' },
     }[status] || { label: status || 'Unknown', color: '#475569', background: '#F1F5F9' };
+  }
+
+  static aiVerificationLabel(provider) {
+    if (!provider || !provider.configured) return 'not configured';
+    if (provider.verification_status === 'connected') return 'connected';
+    if (provider.verification_status === 'failed') return 'failed';
+    return 'not verified';
+  }
+
+  static async verifyAIProvider(providerKey) {
+    const select = document.getElementById(`ai-verify-model-${providerKey}`);
+    const model = select ? select.value : null;
+    const button = document.querySelector(`button[onclick="SettingsPage.verifyAIProvider('${providerKey}')"]`);
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Verifying...';
+    }
+    try {
+      const result = await ApiService.verifyAIProvider(providerKey, model);
+      Toast.show(result.message || 'Gemini connection verified.', 'success');
+      await SettingsPage.loadAIProviders();
+    } catch (error) {
+      Toast.show(error.message || 'Gemini verification failed.', 'error');
+      await SettingsPage.loadAIProviders();
+    }
   }
 
   static async openAIProvidersDrawer() {
@@ -506,6 +532,16 @@ class SettingsPage {
       `;
     }).join('');
 
+    const canVerify = Boolean(
+      provider.verification_available
+      && provider.configured
+      && (provider.allowed_models || []).length
+      && encryptionConfigured
+    );
+    const verificationModels = (provider.available_models || [])
+      .filter((model) => allowed.has(model.model_id))
+      .map((model) => `<option value="${escapeHtml(model.model_id)}" ${provider.verification_model === model.model_id || (!provider.verification_model && provider.recommended_default_model === model.model_id) ? 'selected' : ''}>${escapeHtml(model.display_name)}</option>`)
+      .join('');
     const management = canManage
       ? `
         <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border-light);">
@@ -520,12 +556,21 @@ class SettingsPage {
             <input id="ai-enabled-${escapeHtml(provider.provider_key)}" type="checkbox" ${provider.enabled ? 'checked' : ''} />
             Enable this provider for workspace members
           </label>
+          <div class="form-group" style="margin: 0; max-width: 320px;">
+            <label class="form-label" for="ai-verify-model-${escapeHtml(provider.provider_key)}">Verification model</label>
+            <select id="ai-verify-model-${escapeHtml(provider.provider_key)}" class="form-select" ${canVerify ? '' : 'disabled'}>
+              ${verificationModels || '<option value="">No approved model</option>'}
+            </select>
+            <p style="font-size: 10px; color: var(--text-muted); margin-top: 4px;">Recommended stable default: ${escapeHtml(provider.recommended_default_model || 'none')}</p>
+          </div>
           <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
             <button class="btn btn-primary btn-sm" type="button" ${encryptionConfigured ? '' : 'disabled'} onclick="SettingsPage.saveAIProvider('${escapeHtml(provider.provider_key)}')">Save provider</button>
             ${provider.configured ? `<button class="btn btn-secondary btn-sm" type="button" onclick="SettingsPage.confirmRemoveAIProviderCredential('${escapeHtml(provider.provider_key)}')">Remove credential</button>` : ''}
-            <button class="btn btn-secondary btn-sm" type="button" disabled title="${escapeHtml(provider.verification_note || 'Verification unavailable.')}">Verify connection</button>
+            <button class="btn btn-secondary btn-sm" type="button" ${canVerify ? '' : 'disabled'} title="${escapeHtml(provider.verification_note || 'Verification unavailable.')}" onclick="SettingsPage.verifyAIProvider('${escapeHtml(provider.provider_key)}')">Verify connection</button>
           </div>
           <p style="font-size: 10px; color: var(--text-muted);">${escapeHtml(provider.verification_note || '')}</p>
+          ${provider.verification_checked_at ? `<p style="font-size: 10px; color: var(--text-muted);">Last checked ${escapeHtml(formatDateTime(provider.verification_checked_at))}${provider.verification_model ? ` with ${escapeHtml(provider.verification_model)}` : ''}.</p>` : ''}
+          ${provider.verification_error_message ? `<p style="font-size: 10px; color: #B91C1C;">${escapeHtml(provider.verification_error_message)}</p>` : ''}
         </div>
       `
       : `
@@ -549,7 +594,8 @@ class SettingsPage {
             <span>Credential: <strong>${provider.configured ? 'stored encrypted' : 'not configured'}</strong></span>
             <span>Workspace use: <strong>${provider.enabled ? 'enabled' : 'disabled'}</strong></span>
             <span>Permissions: <strong>${provider.can_manage ? 'Owner/Admin management' : 'Member use only'}</strong></span>
-            <span>Verification: <strong>unavailable until Phase 3B</strong></span>
+            <span>Verification: <strong>${escapeHtml(SettingsPage.aiVerificationLabel(provider))}</strong></span>
+            ${provider.verification_checked_at ? `<span>Checked: ${escapeHtml(formatDateTime(provider.verification_checked_at))}</span>` : ''}
             ${provider.credential_updated_at ? `<span>Updated: ${escapeHtml(formatDateTime(provider.credential_updated_at))}</span>` : ''}
           </div>
           <div style="font-size: 10px; font-weight: 700; color: var(--text-subtle); text-transform: uppercase; letter-spacing: 0.04em; margin-top: 8px;">Models</div>
@@ -698,9 +744,9 @@ class SettingsPage {
           <div class="service-check-row">
             <div>
               <strong>Provider / model selection</strong>
-              <div style="font-size: 11px; color: var(--text-muted);">Workspace allowlists are managed in AI Providers. Credentials are configured but unverified.</div>
+              <div style="font-size: 11px; color: var(--text-muted);">Workspace allowlists and connection verification are managed in AI Providers.</div>
             </div>
-            <span class="badge badge-no_benefit">Not connected</span>
+            <span class="badge badge-no_benefit">Check provider status</span>
           </div>
           <div class="service-check-row">
             <div>

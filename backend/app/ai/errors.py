@@ -46,9 +46,21 @@ class AIAuthenticationError(AIProviderError):
     http_status = 401
 
 
+class AIPermissionDeniedError(AIProviderError):
+    code = "provider_permission_denied"
+    retryable = False
+    http_status = 403
+
+
 class AIRateLimitError(AIProviderError):
     code = "provider_rate_limited"
     retryable = True
+    http_status = 429
+
+
+class AIQuotaExceededError(AIProviderError):
+    code = "provider_quota_exceeded"
+    retryable = False
     http_status = 429
 
 
@@ -62,6 +74,18 @@ class AIInvalidRequestError(AIProviderError):
     code = "provider_invalid_request"
     retryable = False
     http_status = 400
+
+
+class AIModelUnavailableError(AIProviderError):
+    code = "model_unavailable"
+    retryable = False
+    http_status = 404
+
+
+class AIProviderMalformedResponseError(AIProviderError):
+    code = "provider_malformed_response"
+    retryable = False
+    http_status = 502
 
 
 class AIContextLengthError(AIProviderError):

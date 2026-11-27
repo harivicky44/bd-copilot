@@ -12,14 +12,25 @@ from typing import List, Optional
 from pydantic import BaseModel, Field, SecretStr
 
 
+class AIUsageOut(BaseModel):
+    input_tokens: Optional[int] = None
+    output_tokens: Optional[int] = None
+    cached_input_tokens: Optional[int] = None
+    total_tokens: Optional[int] = None
+    provider_usage: dict = Field(default_factory=dict)
+
+
 class AIProviderModelOut(BaseModel):
     model_id: str
     display_name: str
     description: str = ""
     is_preview: bool = False
+    supports_text_generation: bool = True
     supports_streaming: bool = False
     supports_tools: bool = False
     supports_json_schema: bool = False
+    supports_structured_output: bool = False
+    supports_function_calling: bool = False
     supports_vision: bool = False
     max_context_tokens: int
     max_output_tokens: int
@@ -45,8 +56,13 @@ class AIProviderOut(BaseModel):
     available_models: List[AIProviderModelOut] = Field(default_factory=list)
     can_manage: bool = False
     can_use: bool = False
+    recommended_default_model: Optional[str] = None
     verification_available: bool = False
     verification_status: str = "unavailable"
+    verification_checked_at: Optional[datetime.datetime] = None
+    verification_model: Optional[str] = None
+    verification_error_code: Optional[str] = None
+    verification_error_message: Optional[str] = None
     verification_note: str
 
 
@@ -79,8 +95,13 @@ class AIProviderDeleteCredentialResponse(BaseModel):
 
 class AIProviderVerificationOut(BaseModel):
     provider_key: str
-    verification_status: str
-    available: bool = False
+    model_id: str
+    status: str
+    verified: bool
+    request_id: Optional[str] = None
+    usage: AIUsageOut = Field(default_factory=AIUsageOut)
+    checked_at: datetime.datetime
+    usage_recorded: bool = True
     message: str
 
 

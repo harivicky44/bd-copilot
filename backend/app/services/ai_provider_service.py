@@ -11,11 +11,14 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from backend.app.ai.credentials import (
+    CredentialDecryptionError,
     InvalidCredentialSecret,
+    decrypt_secret,
     encrypt_secret,
     encryption_status,
 )
-from backend.app.ai.errors import AIUnsupportedProviderError
+from backend.app.ai.errors import AIProviderError, AIUnsupportedProviderError
+from backend.app.ai.pricing import estimate_cost_usd
 from backend.app.ai.registry import get_adapter, list_adapters
 from backend.app.models.models import (
     AIProviderCredential,
@@ -30,32 +33,44 @@ from backend.app.services.audit_service import record_crm_audit
 PROVIDER_NOT_CONFIGURED = "not_configured"
 PROVIDER_DISABLED = "disabled"
 PROVIDER_CONFIGURED_UNVERIFIED = "configured_unverified"
+PROVIDER_VERIFICATION_FAILED = "verification_failed"
 PROVIDER_CONNECTED = "connected"
 
 USAGE_NOT_ENFORCED = "not_enforced"
 USAGE_NOTICE = (
     "Spending limits are stored for Phase 3F. They are not enforced and no "
-    "provider request is blocked in Phase 3A."
+    "provider request is blocked in Phase 3B."
 )
 VERIFICATION_NOTE = (
     "Connection verification is unavailable until the corresponding provider "
-    "adapter is implemented in Phase 3B."
+    "adapter is implemented."
+)
+GEMINI_VERIFICATION_NOTE = (
+    "Verification performs one minimal Gemini generation request. It may consume "
+    "a small amount of API quota. No CRM data is sent."
 )
 _SENSITIVE_USAGE_KEYS = (
     "password",
     "passwd",
-    "token",
     "secret",
     "api_key",
     "apikey",
     "credential",
     "authorization",
     "cookie",
+    "access_token",
+    "refresh_token",
+    "bearer_token",
+    "id_token",
 )
 
 
-def _safe_usage_metadata(metadata: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
-    if not isinstance(metadata, dict):
+def _safe_usage_metadata(
+    metadata: Optional[dict[str, Any]],
+    *,
+    depth: int = 0,
+) -> Optional[dict[str, Any]]:
+    if not isinstance(metadata, dict) or depth >= 3:
         return None
     safe: dict[str, Any] = {}
     for key, value in metadata.items():
@@ -63,10 +78,25 @@ def _safe_usage_metadata(metadata: Optional[dict[str, Any]]) -> Optional[dict[st
         if any(part in lowered for part in _SENSITIVE_USAGE_KEYS):
             continue
         safe_key = str(key)[:80]
-        if isinstance(value, (str, int, float, bool)) or value is None:
-            safe[safe_key] = value[:300] if isinstance(value, str) else value
-        else:
-            safe[safe_key] = "[omitted]"
+        if isinstance(value, dict):
+            nested = _safe_usage_metadata(value, depth=depth + 1)
+            if nested:
+                safe[safe_key] = nested
+        elif isinstance(value, (list, tuple)):
+            items = []
+            for item in list(value)[:20]:
+                if isinstance(item, dict):
+                    nested = _safe_usage_metadata(item, depth=depth + 1)
+                    if nested:
+                        items.append(nested)
+                elif isinstance(item, (str, int, float, bool)) or item is None:
+                    items.append(item[:300] if isinstance(item, str) else item)
+            if items:
+                safe[safe_key] = items
+        elif isinstance(value, str):
+            safe[safe_key] = value[:300]
+        elif isinstance(value, (int, float, bool)) or value is None:
+            safe[safe_key] = value
     return safe or None
 
 
@@ -87,9 +117,12 @@ def _model_payload(adapter) -> list[dict[str, Any]]:
             "display_name": model.display_name,
             "description": model.description,
             "is_preview": model.is_preview,
+            "supports_text_generation": True,
             "supports_streaming": model.capabilities.streaming,
             "supports_tools": model.capabilities.tools,
             "supports_json_schema": model.capabilities.json_schema,
+            "supports_structured_output": model.capabilities.json_schema,
+            "supports_function_calling": model.capabilities.tools,
             "supports_vision": model.capabilities.vision,
             "max_context_tokens": model.capabilities.max_context_tokens,
             "max_output_tokens": model.capabilities.max_output_tokens,
@@ -120,6 +153,10 @@ def provider_status(
         return PROVIDER_NOT_CONFIGURED
     if not bool(record.is_enabled):
         return PROVIDER_DISABLED
+    if record.verification_status == PROVIDER_CONNECTED:
+        return PROVIDER_CONNECTED
+    if record.verification_status == "failed":
+        return PROVIDER_VERIFICATION_FAILED
     return PROVIDER_CONFIGURED_UNVERIFIED
 
 
@@ -149,9 +186,30 @@ def provider_payload(
         "available_models": _model_payload(adapter),
         "can_manage": can_manage,
         "can_use": can_use,
-        "verification_available": False,
-        "verification_status": "unavailable",
-        "verification_note": VERIFICATION_NOTE,
+        "recommended_default_model": adapter.recommended_default_model,
+        "verification_available": bool(adapter.verification_available),
+        "verification_status": (
+            record.verification_status
+            if configured and record is not None
+            else "unavailable"
+        ),
+        "verification_checked_at": (
+            record.verification_checked_at.replace(tzinfo=datetime.timezone.utc)
+            if configured and record.verification_checked_at is not None
+            else None
+        ),
+        "verification_model": record.verification_model if configured else None,
+        "verification_error_code": (
+            record.verification_error_code if configured else None
+        ),
+        "verification_error_message": (
+            record.verification_error_message if configured else None
+        ),
+        "verification_note": (
+            GEMINI_VERIFICATION_NOTE
+            if adapter.verification_available
+            else VERIFICATION_NOTE
+        ),
     }
 
 
@@ -305,12 +363,29 @@ def update_provider(
         )
         record.encrypted_secret = ciphertext
         record.encryption_key_version = key_version
+        record.verification_status = "unverified"
+        record.verification_checked_at = None
+        record.verification_model = None
+        record.verification_request_id = None
+        record.verification_error_code = None
+        record.verification_error_message = None
         credential_changed = True
 
     if has_allowed_models:
         record.allowed_models_json = json.dumps(
             _validate_models(adapter, allowed_models or [])
         )
+        allowed_after = _allowed_models(record, adapter)
+        if (
+            record.verification_model
+            and record.verification_model not in allowed_after
+        ):
+            record.verification_status = "unverified"
+            record.verification_checked_at = None
+            record.verification_model = None
+            record.verification_request_id = None
+            record.verification_error_code = None
+            record.verification_error_message = None
 
     if has_enabled:
         record.is_enabled = bool(is_enabled)
@@ -356,6 +431,7 @@ def update_provider(
             "allowed_model_count": len(_allowed_models(record, adapter)),
             "credential_changed": credential_changed,
             "encryption_key_version": key_version,
+            "verification_status": record.verification_status,
         },
     )
     db.commit()
@@ -389,6 +465,12 @@ def remove_provider_credential(
     record.encrypted_secret = None
     record.encryption_key_version = None
     record.is_enabled = False
+    record.verification_status = "unverified"
+    record.verification_checked_at = None
+    record.verification_model = None
+    record.verification_request_id = None
+    record.verification_error_code = None
+    record.verification_error_message = None
     record.updated_by_user_id = actor_user_id
     record.updated_at = utcnow()
     record_crm_audit(
@@ -413,6 +495,260 @@ def remove_provider_credential(
         can_manage=True,
         can_use=True,
     )
+
+
+def _decrypt_workspace_credential(record: AIProviderCredential) -> str:
+    if not record.encrypted_secret or record.encryption_key_version is None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "provider_not_configured",
+                "message": "Add a workspace credential before using this provider.",
+            },
+        )
+    try:
+        return decrypt_secret(
+            record.encrypted_secret,
+            key_version=record.encryption_key_version,
+            workspace_id=record.workspace_id,
+            provider_key=record.provider_key,
+        )
+    except CredentialDecryptionError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "credential_decryption_failed",
+                "message": (
+                    "The stored workspace credential could not be decrypted. "
+                    "Replace it in AI Provider settings."
+                ),
+            },
+        ) from exc
+
+
+def get_workspace_credential(
+    db: Session,
+    *,
+    workspace_id: int,
+    provider_key: str,
+) -> str:
+    adapter = _adapter_or_422(provider_key)
+    record = _provider_record(db, workspace_id, adapter.provider_key)
+    if record is None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "provider_not_configured",
+                "message": "This workspace has not configured the selected provider.",
+            },
+        )
+    return _decrypt_workspace_credential(record)
+
+
+def verify_provider(
+    db: Session,
+    request: Request,
+    *,
+    workspace_id: int,
+    actor_user_id: int,
+    provider_key: str,
+    model_id: Optional[str] = None,
+) -> dict[str, Any]:
+    adapter = _adapter_or_422(provider_key)
+    if not adapter.verification_available:
+        raise HTTPException(
+            status_code=501,
+            detail={
+                "code": "provider_verification_unavailable",
+                "message": VERIFICATION_NOTE,
+                "provider_key": adapter.provider_key,
+            },
+        )
+    record = _provider_record(db, workspace_id, adapter.provider_key)
+    if record is None or not record.encrypted_secret:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "provider_not_configured",
+                "message": "Add a workspace credential before verifying this provider.",
+            },
+        )
+    allowed = _allowed_models(record, adapter)
+    selected = (model_id or "").strip() or None
+    if selected is None:
+        if adapter.recommended_default_model in allowed:
+            selected = adapter.recommended_default_model
+        elif allowed:
+            selected = allowed[0]
+    if selected is None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "no_models_enabled",
+                "message": "Enable at least one Gemini model before verifying the connection.",
+            },
+        )
+    if adapter.get_model(selected) is None:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "unsupported_model",
+                "message": "The selected model is not in the Gemini catalog.",
+            },
+        )
+    if selected not in allowed:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "model_not_allowed",
+                "message": "The selected model is not enabled for this workspace.",
+            },
+        )
+
+    credential = _decrypt_workspace_credential(record)
+    checked_at = datetime.datetime.now(datetime.timezone.utc)
+    try:
+        result = adapter.verify_connection(credential, selected)
+    except AIProviderError as exc:
+        record.verification_status = "failed"
+        record.verification_checked_at = checked_at.replace(tzinfo=None)
+        record.verification_model = selected
+        record.verification_request_id = None
+        record.verification_error_code = exc.code
+        record.verification_error_message = exc.message[:500]
+        record.updated_by_user_id = actor_user_id
+        record.updated_at = utcnow()
+        record_crm_audit(
+            db,
+            request=request,
+            workspace_id=workspace_id,
+            actor_user_id=actor_user_id,
+            action="ai.provider.verification_failed",
+            entity_type="ai_provider",
+            entity_id=record.id,
+            extra={
+                "provider_key": adapter.provider_key,
+                "model_id": selected,
+                "verification_status": "failed",
+                "error_code": exc.code,
+            },
+        )
+        db.commit()
+        usage_recorded = True
+        try:
+            record_usage(
+                db,
+                workspace_id=workspace_id,
+                user_id=actor_user_id,
+                provider_key=adapter.provider_key,
+                model_id=selected,
+                input_tokens=None,
+                output_tokens=None,
+                status="failed",
+                request_source="verification",
+                usage_metadata={"error_code": exc.code},
+            )
+        except Exception:
+            usage_recorded = False
+        raise HTTPException(
+            status_code=exc.http_status or 502,
+            detail={**exc.to_dict(), "usage_recorded": usage_recorded},
+        ) from exc
+    except Exception as exc:
+        record.verification_status = "failed"
+        record.verification_checked_at = checked_at.replace(tzinfo=None)
+        record.verification_model = selected
+        record.verification_error_code = "provider_error"
+        record.verification_error_message = (
+            "Gemini verification failed safely."
+        )
+        record.updated_by_user_id = actor_user_id
+        record.updated_at = utcnow()
+        record_crm_audit(
+            db,
+            request=request,
+            workspace_id=workspace_id,
+            actor_user_id=actor_user_id,
+            action="ai.provider.verification_failed",
+            entity_type="ai_provider",
+            entity_id=record.id,
+            extra={
+                "provider_key": adapter.provider_key,
+                "model_id": selected,
+                "verification_status": "failed",
+                "error_code": "provider_error",
+            },
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=502,
+            detail={
+                "code": "provider_verification_failed",
+                "message": "Gemini verification failed safely.",
+            },
+        ) from exc
+
+    record.verification_status = "connected"
+    record.verification_checked_at = checked_at.replace(tzinfo=None)
+    record.verification_model = result.model_id
+    record.verification_request_id = result.request_id
+    record.verification_error_code = None
+    record.verification_error_message = None
+    record.updated_by_user_id = actor_user_id
+    record.updated_at = utcnow()
+    record_crm_audit(
+        db,
+        request=request,
+        workspace_id=workspace_id,
+        actor_user_id=actor_user_id,
+        action="ai.provider.verified",
+        entity_type="ai_provider",
+        entity_id=record.id,
+        extra={
+            "provider_key": adapter.provider_key,
+            "model_id": result.model_id,
+            "verification_status": "connected",
+            "provider_request_id": result.request_id,
+            "input_tokens": result.usage.input_tokens,
+            "output_tokens": result.usage.output_tokens,
+        },
+    )
+    db.commit()
+
+    usage_recorded = True
+    try:
+        record_usage(
+            db,
+            workspace_id=workspace_id,
+            user_id=actor_user_id,
+            provider_key=adapter.provider_key,
+            model_id=result.model_id,
+            input_tokens=result.usage.input_tokens,
+            output_tokens=result.usage.output_tokens,
+            cached_input_tokens=result.usage.cached_input_tokens,
+            total_tokens=result.usage.total_tokens,
+            request_source="verification",
+            status="success",
+            provider_request_id=result.request_id,
+            usage_metadata=result.usage.provider_usage,
+        )
+    except Exception:
+        usage_recorded = False
+
+    return {
+        "provider_key": adapter.provider_key,
+        "model_id": result.model_id,
+        "status": "connected",
+        "verified": True,
+        "request_id": result.request_id,
+        "usage": result.usage.model_dump(),
+        "checked_at": checked_at,
+        "usage_recorded": usage_recorded,
+        "message": (
+            "Gemini responded successfully to a minimal verification request. "
+            "The request may have consumed a small amount of API quota."
+        ),
+    }
 
 
 def resolve_selection(
@@ -508,14 +844,16 @@ def record_usage(
     user_id: Optional[int],
     provider_key: str,
     model_id: str,
-    input_tokens: int,
-    output_tokens: int,
-    cached_input_tokens: int = 0,
+    input_tokens: Optional[int],
+    output_tokens: Optional[int],
+    cached_input_tokens: Optional[int] = None,
+    total_tokens: Optional[int] = None,
     estimated_cost_usd: Optional[float] = None,
     request_source: str = "nova",
     status: str = "success",
     provider_request_id: Optional[str] = None,
     usage_metadata: Optional[dict[str, Any]] = None,
+    commit: bool = True,
 ) -> AIUsageRecord:
     adapter = _adapter_or_422(provider_key)
     if adapter.get_model(model_id) is None:
@@ -527,10 +865,15 @@ def record_usage(
         (input_tokens, "input_tokens"),
         (output_tokens, "output_tokens"),
         (cached_input_tokens, "cached_input_tokens"),
+        (total_tokens, "total_tokens"),
     ):
-        if int(value) < 0:
+        if value is not None and int(value) < 0:
             raise HTTPException(status_code=422, detail=f"{label} cannot be negative.")
-    if int(cached_input_tokens) > int(input_tokens):
+    if (
+        cached_input_tokens is not None
+        and input_tokens is not None
+        and int(cached_input_tokens) > int(input_tokens)
+    ):
         raise HTTPException(
             status_code=422,
             detail="cached_input_tokens cannot exceed input_tokens.",
@@ -540,28 +883,47 @@ def record_usage(
             status_code=422,
             detail="estimated_cost_usd cannot be negative.",
         )
-    total_tokens = int(input_tokens) + int(output_tokens)
-    safe_metadata = _safe_usage_metadata(usage_metadata)
+    safe_metadata = _safe_usage_metadata(usage_metadata) or {}
+    pricing = estimate_cost_usd(
+        model_id,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cached_input_tokens=cached_input_tokens,
+    )
+    if estimated_cost_usd is None and pricing is not None:
+        estimated_cost_usd = pricing["estimated_cost_usd"]
+        safe_metadata.update(
+            {
+                "pricing_catalog_version": pricing["pricing_catalog_version"],
+                "pricing_effective_date": pricing["pricing_effective_date"],
+                "pricing_note": pricing["pricing_note"],
+            }
+        )
     usage = AIUsageRecord(
         workspace_id=workspace_id,
         user_id=user_id,
         provider_key=adapter.provider_key,
         model_id=model_id,
         request_source=str(request_source or "nova")[:80],
-        input_tokens=int(input_tokens),
-        output_tokens=int(output_tokens),
-        cached_input_tokens=int(cached_input_tokens),
-        total_tokens=total_tokens,
+        input_tokens=int(input_tokens) if input_tokens is not None else None,
+        output_tokens=int(output_tokens) if output_tokens is not None else None,
+        cached_input_tokens=(
+            int(cached_input_tokens) if cached_input_tokens is not None else None
+        ),
+        total_tokens=int(total_tokens) if total_tokens is not None else None,
         estimated_cost_usd=estimated_cost_usd,
         status=str(status or "success")[:30],
         provider_request_id=(str(provider_request_id)[:255] if provider_request_id else None),
         usage_metadata_json=(
-            json.dumps(safe_metadata, default=str) if safe_metadata is not None else None
+            json.dumps(safe_metadata, default=str) if safe_metadata else None
         ),
     )
     db.add(usage)
-    db.commit()
-    db.refresh(usage)
+    if commit:
+        db.commit()
+        db.refresh(usage)
+    else:
+        db.flush()
     return usage
 
 

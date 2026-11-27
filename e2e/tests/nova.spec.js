@@ -7,7 +7,7 @@ test.describe('Nova and integration honesty', () => {
     await page.waitForSelector('.master-item-row');
     await expect(page.locator('#app-sidebar')).toContainText('Templates');
     await expect(page.locator('#app-sidebar')).not.toContainText('Online');
-    await expect(page.locator('#copilot-stream')).toContainText('does not send messages');
+    await expect(page.locator('#copilot-stream')).toContainText('never sends messages');
 
     await page.getByRole('button', { name: 'Follow-up draft' }).click();
     await expect(page.locator('.copilot-response-bubble')).toBeVisible({ timeout: 15000 });

@@ -929,6 +929,17 @@ class AIProviderCredential(Base):
     encryption_key_version = Column(Integer, nullable=True)
     is_enabled = Column(Boolean, default=False, nullable=False)
     allowed_models_json = Column(Text, nullable=False, default="[]")
+    verification_status = Column(
+        String(30),
+        nullable=False,
+        default="unverified",
+        server_default="unverified",
+    )
+    verification_checked_at = Column(DateTime, nullable=True)
+    verification_model = Column(String(120), nullable=True)
+    verification_request_id = Column(String(255), nullable=True)
+    verification_error_code = Column(String(80), nullable=True)
+    verification_error_message = Column(String(500), nullable=True)
     created_by_user_id = Column(
         Integer,
         ForeignKey("users.id", ondelete="SET NULL"),
@@ -985,10 +996,10 @@ class AIUsageRecord(Base):
     provider_key = Column(String(40), nullable=False)
     model_id = Column(String(120), nullable=False)
     request_source = Column(String(80), default="nova", nullable=False)
-    input_tokens = Column(Integer, default=0, nullable=False)
-    output_tokens = Column(Integer, default=0, nullable=False)
-    cached_input_tokens = Column(Integer, default=0, nullable=False)
-    total_tokens = Column(Integer, default=0, nullable=False)
+    input_tokens = Column(Integer, nullable=True)
+    output_tokens = Column(Integer, nullable=True)
+    cached_input_tokens = Column(Integer, nullable=True)
+    total_tokens = Column(Integer, nullable=True)
     estimated_cost_usd = Column(Float, nullable=True)
     status = Column(String(30), default="success", nullable=False)
     provider_request_id = Column(String(255), nullable=True)

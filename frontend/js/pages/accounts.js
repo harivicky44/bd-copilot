@@ -15,8 +15,10 @@ class AccountsPage {
   static pendingCompanyUpdate = null;
   static pagination = { page: 1, page_size: 25, total: 0, total_pages: 0 };
   static workspaceId = null;
+  static renderToken = 0;
 
   static async render(container, params = {}) {
+    const renderToken = ++this.renderToken;
     if (this.workspaceId !== AppState.workspaceId) {
       this.workspaceId = AppState.workspaceId;
       this.pagination = { page: 1, page_size: 25, total: 0, total_pages: 0 };
@@ -46,6 +48,7 @@ class AccountsPage {
       if (this.filters.priority) query.priority = this.filters.priority;
       if (this.filters.relationship_status) query.relationship_status = this.filters.relationship_status;
       const result = await ApiService.getCompanies(query);
+      if (renderToken !== this.renderToken) return;
       const companies = ApiService.items(result);
       if (!Array.isArray(result)) {
         this.pagination = {
@@ -86,9 +89,11 @@ class AccountsPage {
       }
 
       const detail = await ApiService.getCompanyDetail(this.selectedCompanyId);
+      if (renderToken !== this.renderToken) return;
       NovaCopilotComponent.setContext('accounts', detail.id);
       this.renderSplitView(container, companies, detail);
     } catch (err) {
+      if (renderToken !== this.renderToken) return;
       container.innerHTML = `
         <div class="card" style="padding: 24px; text-align: center; color: #DC2626;">
           <h3>Failed to load Accounts</h3>

@@ -58,6 +58,7 @@ class AIRequest(BaseModel):
     messages: List[AIMessage]
     temperature: Optional[float] = Field(default=None, ge=0, le=2)
     max_output_tokens: Optional[int] = Field(default=None, ge=1)
+    thinking_level: Optional[Literal["minimal", "low", "medium", "high", "xhigh"]] = None
     response_format: Literal["text", "json_object", "json_schema"] = "text"
     json_schema: Optional[Dict[str, Any]] = None
     tools: List[Dict[str, Any]] = Field(default_factory=list)
@@ -66,11 +67,20 @@ class AIRequest(BaseModel):
 
 
 class AIUsage(BaseModel):
-    input_tokens: int = Field(default=0, ge=0)
-    output_tokens: int = Field(default=0, ge=0)
-    cached_input_tokens: int = Field(default=0, ge=0)
-    total_tokens: int = Field(default=0, ge=0)
+    input_tokens: Optional[int] = Field(default=None, ge=0)
+    output_tokens: Optional[int] = Field(default=None, ge=0)
+    cached_input_tokens: Optional[int] = Field(default=None, ge=0)
+    total_tokens: Optional[int] = Field(default=None, ge=0)
     provider_usage: Dict[str, Any] = Field(default_factory=dict)
+
+
+class AIProviderVerification(BaseModel):
+    provider_key: str
+    model_id: str
+    status: str
+    request_id: Optional[str] = None
+    usage: AIUsage = Field(default_factory=AIUsage)
+    checked_at: datetime.datetime
 
 
 class AIResponse(BaseModel):
@@ -90,6 +100,8 @@ class AIStreamEvent(BaseModel):
     usage: Optional[AIUsage] = None
     error: Optional["ProviderErrorInfo"] = None
     request_id: Optional[str] = None
+    usage_recorded: Optional[bool] = None
+    warning: Optional[str] = None
 
 
 class ProviderErrorInfo(BaseModel):

@@ -38,7 +38,7 @@ from backend.app.services.ai_provider_service import record_usage
 
 PASSWORD = "Phase3A-Test-Password!2026"
 PASSWORD_HASH = hash_password(PASSWORD)
-GEMINI_MODEL = "gemini-3.5-flash"
+GEMINI_MODEL = "gemini-4-hydrogen"
 GEMINI_ALT_MODEL = "gemini-3.1-flash-lite"
 SECRET = "gemini-test-credential-0123456789"
 SECRET_TWO = "gemini-replacement-credential-9876543210"
@@ -208,7 +208,7 @@ def test_provider_registry_excludes_local_inference_and_exposes_capabilities():
     with pytest.raises(AIUnsupportedProviderError):
         get_adapter("ollama")
 
-    adapter = get_adapter("gemini")
+    adapter = get_adapter("openai")
     request = AIRequest(
         model=adapter.models[0].model_id,
         messages=[AIMessage(role="user", content="hello")],
@@ -231,7 +231,7 @@ def test_owner_configures_replaces_and_removes_encrypted_credential():
     gemini = next(item for item in payload["providers"] if item["provider_key"] == "gemini")
     assert gemini["status"] == "not_configured"
     assert gemini["can_manage"] is True
-    assert gemini["verification_available"] is False
+    assert gemini["verification_available"] is True
     assert "no provider is connected" in payload["notice"].lower()
 
     configured = _configure_gemini(client, models=[GEMINI_MODEL])
@@ -444,6 +444,9 @@ def test_provider_management_permissions_and_member_visibility():
     assert member["client"].delete(
         "/api/ai/providers/gemini/credential"
     ).status_code == 403
+    assert member["client"].post(
+        "/api/ai/providers/gemini/verify"
+    ).status_code == 403
     assert member["client"].get("/api/ai/usage").status_code == 403
     assert manager["client"].put(
         "/api/ai/providers/openai",
@@ -453,7 +456,7 @@ def test_provider_management_permissions_and_member_visibility():
 
     assert workspace["client"].get("/api/ai/usage").status_code == 200
     assert workspace["client"].post(
-        "/api/ai/providers/gemini/verify"
+        "/api/ai/providers/openai/verify"
     ).status_code == 501
 
 
@@ -587,6 +590,7 @@ def test_usage_records_summary_policy_and_workspace_isolation():
         model_id=GEMINI_MODEL,
         input_tokens=100,
         output_tokens=50,
+        total_tokens=150,
         estimated_cost_usd=0.0125,
         request_source="phase3a-test",
     )
@@ -598,6 +602,7 @@ def test_usage_records_summary_policy_and_workspace_isolation():
         model_id="gpt-6.2-sol",
         input_tokens=20,
         output_tokens=10,
+        total_tokens=30,
         estimated_cost_usd=0.001,
     )
 

@@ -14,7 +14,7 @@ test.describe('Phase 3A AI provider management', () => {
     await expect(body).toContainText('Credential:');
     await expect(page.getByRole('button', { name: 'Verify connection' }).first()).toBeDisabled();
 
-    await page.locator('input[data-ai-provider="gemini"][value="gemini-3.5-flash"]').check();
+    await page.locator('input[data-ai-provider="gemini"][value="gemini-4-hydrogen"]').check();
     await page.locator('#ai-enabled-gemini').check();
     await page.locator('#ai-key-gemini').fill(secret);
     await page.getByRole('button', { name: 'Save provider' }).first().click();

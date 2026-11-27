@@ -85,7 +85,7 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
     connection = sqlite3.connect(database_path)
     connection.execute("PRAGMA foreign_keys=ON")
 
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0008",)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0009",)
     tables = {
         row[0]
         for row in connection.execute(
@@ -159,7 +159,24 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
         "encryption_key_version",
         "is_enabled",
         "allowed_models_json",
+        "verification_status",
+        "verification_checked_at",
+        "verification_model",
+        "verification_request_id",
+        "verification_error_code",
+        "verification_error_message",
     } <= provider_columns
+    usage_columns = {
+        row[1]: row
+        for row in connection.execute('PRAGMA table_info("ai_usage_records")')
+    }
+    for column in (
+        "input_tokens",
+        "output_tokens",
+        "cached_input_tokens",
+        "total_tokens",
+    ):
+        assert usage_columns[column][3] == 0
     assert connection.execute("SELECT COUNT(*) FROM ai_provider_credentials").fetchone()[0] == 0
     assert connection.execute("SELECT COUNT(*) FROM ai_usage_records").fetchone()[0] == 0
     assert connection.execute("SELECT COUNT(*) FROM ai_usage_policies").fetchone()[0] == 0
@@ -198,7 +215,7 @@ def test_existing_database_upgrade_preserves_rows_ids_and_relationships(tmp_path
     connection = sqlite3.connect(database_path)
     connection.execute("PRAGMA foreign_keys=ON")
 
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0008",)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0009",)
     assert connection.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0] == 1
     assert connection.execute("SELECT COUNT(*) FROM workspace_memberships").fetchone()[0] == 1
     assert connection.execute(

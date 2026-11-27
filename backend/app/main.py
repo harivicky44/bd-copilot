@@ -87,6 +87,8 @@ def _ensure_database_schema() -> None:
             "provider_key",
             "encrypted_secret",
             "is_enabled",
+            "verification_status",
+            "verification_checked_at",
         },
         "ai_usage_records": {
             "workspace_id",

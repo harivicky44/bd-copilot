@@ -492,6 +492,77 @@ class ApiService {
     return this.request('/ai/outreach', { method: 'POST', body: JSON.stringify(payload) });
   }
 
+  static async novaStream(payload, onEvent, options = {}) {
+    const headers = { 'Content-Type': 'application/json' };
+    const csrf = this.getCsrfToken();
+    if (csrf) headers['X-CSRF-Token'] = csrf;
+
+    let response;
+    try {
+      response = await fetch(`${API_BASE}/ai/chat/stream`, {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        body: JSON.stringify(payload),
+        signal: options.signal,
+      });
+    } catch (error) {
+      if (error.name === 'AbortError') throw error;
+      throw new ApiError('Unable to reach the server. Check that the application is running.', 0);
+    }
+
+    if (!response.ok) {
+      let data = null;
+      try {
+        data = await response.json();
+      } catch (error) {
+        data = null;
+      }
+      const message = this._errorMessage(data, response.statusText || 'Nova streaming failed');
+      if (response.status === 401) {
+        window.dispatchEvent(new CustomEvent('auth:required', { detail: { message } }));
+      }
+      throw new ApiError(message, response.status, data);
+    }
+
+    const reader = response.body?.getReader();
+    if (!reader) {
+      throw new ApiError('Streaming is not supported by this browser.', 0);
+    }
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let boundary = buffer.indexOf('\n\n');
+        while (boundary >= 0) {
+          const block = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          const dataLines = block
+            .split('\n')
+            .filter((line) => line.startsWith('data:'))
+            .map((line) => line.slice(5).trimStart());
+          if (dataLines.length) {
+            try {
+              onEvent(JSON.parse(dataLines.join('\n')));
+            } catch (error) {
+              // Ignore malformed transport fragments; the next server event is authoritative.
+            }
+          }
+          boundary = buffer.indexOf('\n\n');
+        }
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch (error) {
+        // Reader may already be closed by an abort.
+      }
+    }
+  }
+
   static novaCompany(payload) {
     return this.request('/ai/company', { method: 'POST', body: JSON.stringify(payload) });
   }
@@ -513,10 +584,12 @@ class ApiService {
     });
   }
 
-  static verifyAIProvider(providerKey) {
-    return this.request(`/ai/providers/${encodeURIComponent(providerKey)}/verify`, {
-      method: 'POST',
-    });
+  static verifyAIProvider(providerKey, model = null) {
+    const query = model ? `?model=${encodeURIComponent(model)}` : '';
+    return this.request(
+      `/ai/providers/${encodeURIComponent(providerKey)}/verify${query}`,
+      { method: 'POST' },
+    );
   }
 
   static validateAISelection(payload) {

@@ -29,6 +29,7 @@ from backend.app.crm_constants import (
     normalize_currency,
     normalize_currency_pair,
 )
+from backend.app.schemas.ai import AIUsageOut
 from backend.app.schemas.common import APIModel as BaseModel
 from backend.app.schemas.team import AuditEventOut
 
@@ -1338,9 +1339,18 @@ class SettingsPayload(BaseModel):
 # --- AI & NOVA COPILOT SCHEMAS ---
 class NovaChatRequest(BaseModel):
     context_page: str  # mission_control, relationships, accounts, intelligence, reports, settings
-    entity_id: Optional[int] = None  # lead_id or company_id
+    entity_id: Optional[int] = None  # lead_id or company_id for template mode only
     prompt_action: Optional[str] = None  # connection_note, first_message, follow_up, email_draft, meeting_agenda, proposal_note, company_intel, pitch_strategy, etc.
-    custom_message: Optional[str] = None
+    custom_message: Optional[str] = Field(default=None, max_length=8000)
+    mode: Optional[str] = Field(default="template", pattern="^(template|provider)$")
+    provider: Optional[str] = Field(default=None, max_length=40)
+    model: Optional[str] = Field(default=None, max_length=120)
+    source_text: Optional[str] = Field(default=None, max_length=16000)
+
+class NovaReportAnalysisRequest(NovaChatRequest):
+    context_page: str = "reports"
+    prompt_action: Optional[str] = "analysis"
+
 
 class NovaChatResponse(BaseModel):
     status: str = "success"
@@ -1349,6 +1359,12 @@ class NovaChatResponse(BaseModel):
     content: str
     suggested_actions: List[str] = []
     metadata: Optional[Dict[str, Any]] = None
+    mode: str = "template"
+    provider_key: Optional[str] = None
+    model_id: Optional[str] = None
+    usage: Optional[AIUsageOut] = None
+    request_id: Optional[str] = None
+    usage_recorded: Optional[bool] = None
 
 # --- SEARCH & IMPORT/EXPORT ---
 class GlobalSearchResult(BaseModel):
