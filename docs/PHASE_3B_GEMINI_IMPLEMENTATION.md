@@ -215,6 +215,8 @@ Phase 3B therefore:
 
 The existing provider settings and usage APIs remain unchanged except for Gemini verification availability/state and model catalog updates.
 
+A small Accounts page render-token guard was added while integrating the additional Nova provider-status refresh. It prevents an older company-detail request from overwriting a newer company selection after create/edit, without changing CRM behavior.
+
 ## 11. Tests and exact results
 
 Run from the project root:
