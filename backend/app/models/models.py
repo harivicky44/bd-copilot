@@ -274,6 +274,19 @@ class AuditEvent(Base):
         Index("ix_audit_events_workspace_created", "workspace_id", "created_at"),
         Index("ix_audit_events_workspace_actor", "workspace_id", "actor_user_id"),
         Index("ix_audit_events_action_created", "action", "created_at"),
+        Index(
+            "ix_audit_events_workspace_entity_created",
+            "workspace_id",
+            "entity_type",
+            "entity_id",
+            "created_at",
+        ),
+        Index(
+            "ix_audit_events_workspace_action_created",
+            "workspace_id",
+            "action",
+            "created_at",
+        ),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -354,6 +367,12 @@ class Company(Base):
         Index("ix_companies_workspace_name", "workspace_id", "company_name"),
         Index("ix_companies_workspace_code", "workspace_id", "company_code"),
         Index("ix_companies_workspace_deleted", "workspace_id", "deleted_at"),
+        Index(
+            "ix_companies_workspace_deleted_updated",
+            "workspace_id",
+            "deleted_at",
+            "updated_at",
+        ),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -398,8 +417,11 @@ class Company(Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
+    version = Column(Integer, nullable=False, default=1, server_default="1")
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+    __mapper_args__ = {"version_id_col": version}
 
     workspace = relationship("Workspace", foreign_keys=[workspace_id])
     owner = relationship("User", foreign_keys=[owner_id])
@@ -421,6 +443,12 @@ class Lead(Base):
         Index("ix_leads_workspace_email", "workspace_id", "email"),
         Index("ix_leads_workspace_linkedin", "workspace_id", "linkedin_url"),
         Index("ix_leads_workspace_deleted", "workspace_id", "deleted_at"),
+        Index(
+            "ix_leads_workspace_deleted_updated",
+            "workspace_id",
+            "deleted_at",
+            "updated_at",
+        ),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -460,8 +488,11 @@ class Lead(Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
+    version = Column(Integer, nullable=False, default=1, server_default="1")
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+    __mapper_args__ = {"version_id_col": version}
 
     workspace = relationship("Workspace", foreign_keys=[workspace_id])
     company = relationship("Company", back_populates="leads")
@@ -481,6 +512,12 @@ class Activity(Base):
         Index("ix_activities_workspace_opportunity", "workspace_id", "opportunity_id"),
         Index("ix_activities_workspace_date", "workspace_id", "activity_date"),
         Index("ix_activities_workspace_deleted", "workspace_id", "deleted_at"),
+        Index(
+            "ix_activities_workspace_deleted_date",
+            "workspace_id",
+            "deleted_at",
+            "activity_date",
+        ),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -515,6 +552,9 @@ class Activity(Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
+    version = Column(Integer, nullable=False, default=1, server_default="1")
+
+    __mapper_args__ = {"version_id_col": version}
 
     workspace = relationship("Workspace", foreign_keys=[workspace_id])
     lead = relationship("Lead", back_populates="activities")
@@ -533,6 +573,13 @@ class Opportunity(Base):
         Index("ix_opportunities_workspace_owner", "workspace_id", "owner_id"),
         Index("ix_opportunities_workspace_currency", "workspace_id", "currency"),
         Index("ix_opportunities_workspace_deleted", "workspace_id", "deleted_at"),
+        Index(
+            "ix_opportunities_workspace_deleted_updated",
+            "workspace_id",
+            "deleted_at",
+            "updated_at",
+        ),
+        Index("ix_opportunities_workspace_lead", "workspace_id", "lead_id"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -584,8 +631,11 @@ class Opportunity(Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
+    version = Column(Integer, nullable=False, default=1, server_default="1")
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+    __mapper_args__ = {"version_id_col": version}
 
     workspace = relationship("Workspace", foreign_keys=[workspace_id])
     company = relationship("Company", back_populates="opportunities")
@@ -656,7 +706,14 @@ class Task(Base):
         Index("ix_tasks_workspace_due", "workspace_id", "due_date"),
         Index("ix_tasks_workspace_owner", "workspace_id", "owner_id"),
         Index("ix_tasks_workspace_opportunity", "workspace_id", "opportunity_id"),
+        Index("ix_tasks_workspace_lead_deleted", "workspace_id", "lead_id", "deleted_at"),
         Index("ix_tasks_workspace_deleted", "workspace_id", "deleted_at"),
+        Index(
+            "ix_tasks_workspace_deleted_due",
+            "workspace_id",
+            "deleted_at",
+            "due_date",
+        ),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -691,8 +748,11 @@ class Task(Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
+    version = Column(Integer, nullable=False, default=1, server_default="1")
     created_at = Column(DateTime, default=utcnow)
     completed_at = Column(DateTime, nullable=True)
+
+    __mapper_args__ = {"version_id_col": version}
 
     workspace = relationship("Workspace", foreign_keys=[workspace_id])
     lead = relationship("Lead", back_populates="tasks")
@@ -757,7 +817,10 @@ class Goal(Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
+    version = Column(Integer, nullable=False, default=1, server_default="1")
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+    __mapper_args__ = {"version_id_col": version}
 
     workspace = relationship("Workspace", foreign_keys=[workspace_id])
     owner = relationship("User", foreign_keys=[owner_user_id])
@@ -769,6 +832,8 @@ class Signal(Base):
     __tablename__ = "signals"
     __table_args__ = (
         Index("ix_signals_workspace_date", "workspace_id", "signal_date"),
+        Index("ix_signals_workspace_company", "workspace_id", "company_id"),
+        Index("ix_signals_workspace_deleted", "workspace_id", "deleted_at"),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -791,11 +856,18 @@ class Signal(Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
+    deleted_at = Column(DateTime, nullable=True)
+    deleted_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     created_at = Column(DateTime, default=utcnow)
 
     workspace = relationship("Workspace", foreign_keys=[workspace_id])
     company = relationship("Company", back_populates="signals")
     created_by_user = relationship("User", foreign_keys=[created_by_user_id])
+    deleted_by = relationship("User", foreign_keys=[deleted_by_user_id])
 
 
 class Setting(Base):

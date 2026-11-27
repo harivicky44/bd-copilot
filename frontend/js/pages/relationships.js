@@ -13,8 +13,14 @@ class RelationshipsPage {
   static searchTimer = null;
   static pendingLeadPayload = null;
   static pendingLeadUpdate = null;
+  static pagination = { page: 1, page_size: 25, total: 0, total_pages: 0 };
+  static workspaceId = null;
 
   static async render(container, params = {}) {
+    if (this.workspaceId !== AppState.workspaceId) {
+      this.workspaceId = AppState.workspaceId;
+      this.pagination = { page: 1, page_size: 25, total: 0, total_pages: 0 };
+    }
     if (params.id) {
       this.selectedLeadId = parseInt(params.id, 10);
     }
@@ -31,24 +37,53 @@ class RelationshipsPage {
     `;
 
     try {
-      const allLeads = await ApiService.getLeads();
       const query = {
         sort_by: this.filters.sort_by,
         sort_dir: this.filters.sort_dir,
+        page: this.pagination.page,
+        page_size: this.pagination.page_size,
       };
       if (this.filters.stage !== 'all') query.stage = this.filters.stage;
       if (this.filters.search) query.search = this.filters.search;
       if (this.filters.owner_id) query.owner_id = this.filters.owner_id;
-      const leads = await ApiService.getLeads(query);
-      const companies = await ApiService.getCompanies();
+      const [summary, leadResult, companyResult] = await Promise.all([
+        ApiService.getLeadSummary(),
+        ApiService.getLeads(query),
+        ApiService.getCompanies({ page: 1, page_size: 100 }),
+      ]);
+      const leads = ApiService.items(leadResult);
+      const companies = ApiService.items(companyResult);
+      if (!Array.isArray(leadResult)) {
+        this.pagination = {
+          page: leadResult.page,
+          page_size: leadResult.page_size,
+          total: leadResult.total,
+          total_pages: leadResult.total_pages,
+        };
+      } else {
+        this.pagination = {
+          page: 1,
+          page_size: leads.length || 25,
+          total: leads.length,
+          total_pages: leads.length ? 1 : 0,
+        };
+      }
+      if (
+        this.pagination.total_pages > 0 &&
+        this.pagination.page > this.pagination.total_pages
+      ) {
+        this.pagination.page = this.pagination.total_pages;
+        this.render(container, { id: this.selectedLeadId });
+        return;
+      }
 
-      if (!allLeads.length) {
+      if (!summary.total) {
         this.renderEmpty(container, 'No leads in this workspace', 'Add a decision maker to start tracking relationships, activities and opportunities.');
         return;
       }
 
       if (!leads.length) {
-        this.renderStageEmpty(container, allLeads);
+        this.renderStageEmpty(container, summary);
         return;
       }
 
@@ -61,7 +96,7 @@ class RelationshipsPage {
       const detail = await ApiService.getLeadDetail(this.selectedLeadId);
       NovaCopilotComponent.setContext('relationships', detail.id);
       this.companies = companies;
-      this.renderSplitView(container, leads, allLeads, detail, companies);
+      this.renderSplitView(container, leads, summary, detail, companies);
     } catch (err) {
       container.innerHTML = `
         <div class="card" style="padding: 24px; text-align: center; color: #DC2626;">
@@ -127,11 +162,12 @@ class RelationshipsPage {
     `;
   }
 
-  static renderStageEmpty(container, allLeads) {
+  static renderStageEmpty(container, summary) {
+    const total = Number(summary.total || 0);
     container.innerHTML = `
       <div class="page-header-block">
         <h1 class="page-main-title">Relationships</h1>
-        <p class="page-subtitle">${allLeads.length} lead${allLeads.length === 1 ? '' : 's'} in this workspace.</p>
+        <p class="page-subtitle">${total} lead${total === 1 ? '' : 's'} in this workspace.</p>
       </div>
       <div class="card">
         <div class="card-body team-empty-state">
@@ -143,6 +179,21 @@ class RelationshipsPage {
     `;
   }
 
+  static goToPage(page) {
+    this.pagination.page = Math.max(1, Number(page || 1));
+    this.render(App.workspaceContainer(), { id: this.selectedLeadId });
+  }
+
+  static changePageSize(size) {
+    this.pagination.page_size = Number(size || 25);
+    this.pagination.page = 1;
+    this.render(App.workspaceContainer(), { id: this.selectedLeadId });
+  }
+
+  static resetPage() {
+    this.pagination.page = 1;
+  }
+
   static clearFilters() {
     this.filters = {
       search: '',
@@ -152,10 +203,11 @@ class RelationshipsPage {
       sort_dir: 'desc',
     };
     this.activeFilterStage = 'all';
+    this.resetPage();
     this.render(App.workspaceContainer());
   }
 
-  static renderSplitView(container, leads, allLeads, lead, companies) {
+  static renderSplitView(container, leads, summary, lead, companies) {
     this.currentLead = lead;
     container.innerHTML = `
       <div class="split-workspace-layout">
@@ -184,11 +236,11 @@ class RelationshipsPage {
           </div>
 
           <div class="master-filter-pills">
-            <button class="filter-pill-btn ${this.activeFilterStage === 'all' ? 'active' : ''}" onclick="RelationshipsPage.setStageFilter('all')">All (${allLeads.length})</button>
-            <button class="filter-pill-btn ${this.activeFilterStage === 'in_conversation' ? 'active' : ''}" onclick="RelationshipsPage.setStageFilter('in_conversation')">In Conversation (${this.stageCount(allLeads, 'in_conversation')})</button>
-            <button class="filter-pill-btn ${this.activeFilterStage === 'follow_up' ? 'active' : ''}" onclick="RelationshipsPage.setStageFilter('follow_up')">Follow-up (${this.stageCount(allLeads, 'follow_up')})</button>
-            <button class="filter-pill-btn ${this.activeFilterStage === 'connected' ? 'active' : ''}" onclick="RelationshipsPage.setStageFilter('connected')">Connected (${this.stageCount(allLeads, 'connected')})</button>
-            <button class="filter-pill-btn ${this.activeFilterStage === 'connection_pending' ? 'active' : ''}" onclick="RelationshipsPage.setStageFilter('connection_pending')">Pending (${this.stageCount(allLeads, 'connection_pending')})</button>
+            <button class="filter-pill-btn ${this.activeFilterStage === 'all' ? 'active' : ''}" onclick="RelationshipsPage.setStageFilter('all')">All (${Number(summary.total || 0)})</button>
+            <button class="filter-pill-btn ${this.activeFilterStage === 'in_conversation' ? 'active' : ''}" onclick="RelationshipsPage.setStageFilter('in_conversation')">In Conversation (${Number(summary.stage_counts?.in_conversation || 0)})</button>
+            <button class="filter-pill-btn ${this.activeFilterStage === 'follow_up' ? 'active' : ''}" onclick="RelationshipsPage.setStageFilter('follow_up')">Follow-up (${Number(summary.stage_counts?.follow_up || 0)})</button>
+            <button class="filter-pill-btn ${this.activeFilterStage === 'connected' ? 'active' : ''}" onclick="RelationshipsPage.setStageFilter('connected')">Connected (${Number(summary.stage_counts?.connected || 0)})</button>
+            <button class="filter-pill-btn ${this.activeFilterStage === 'connection_pending' ? 'active' : ''}" onclick="RelationshipsPage.setStageFilter('connection_pending')">Pending (${Number(summary.stage_counts?.connection_pending || 0)})</button>
           </div>
 
           <div class="master-items-scroll" id="leads-list-scroll">
@@ -208,6 +260,7 @@ class RelationshipsPage {
                 </div>
               `).join('')}
           </div>
+          ${PaginationComponent.render(this.pagination, 'RelationshipsPage.goToPage', 'RelationshipsPage.changePageSize')}
         </div>
 
         <!-- Right Relationship Workspace Center -->
@@ -366,6 +419,7 @@ class RelationshipsPage {
         Toast.show('You cannot edit this activity.', 'error');
         return;
       }
+      this.currentActivityVersion = activity.version;
       ModalManager.open({
         title: 'Edit Activity',
         contentHtml: `
@@ -397,6 +451,7 @@ class RelationshipsPage {
       activity_date: document.getElementById('activity-edit-date').value
         ? zonedDateTimeToUtcISO(document.getElementById('activity-edit-date').value)
         : null,
+      expected_version: this.currentActivityVersion,
     };
     try {
       await ApiService.updateActivity(activityId, payload);
@@ -404,7 +459,9 @@ class RelationshipsPage {
       Toast.show('Activity updated.', 'success');
       this.render(App.workspaceContainer(), { id: this.selectedLeadId });
     } catch (error) {
-      Toast.show(error.message || 'Unable to update activity.', 'error');
+      if (!showVersionConflict(error, () => this.render(App.workspaceContainer(), { id: this.selectedLeadId }))) {
+        Toast.show(error.message || 'Unable to update activity.', 'error');
+      }
     }
   }
 
@@ -465,7 +522,7 @@ class RelationshipsPage {
               <div class="timeline-event-card">
                 <div class="timeline-event-top">
                   <span class="timeline-event-title">${escapeHtml(label)}</span>
-                  <span class="timeline-event-time">${escapeHtml(formatDateTime(event.created_at))} • ${escapeHtml(AppState.memberName(event.actor_user_id))}</span>
+                  <span class="timeline-event-time">${escapeHtml(formatDateTime(event.created_at))} • ${escapeHtml(event.actor_name || AppState.memberName(event.actor_user_id))}</span>
                 </div>
                 <p class="timeline-event-desc">${escapeHtml(details.join(' • '))}</p>
               </div>
@@ -662,6 +719,7 @@ class RelationshipsPage {
 
   static onSearchInput(value) {
     this.filters.search = String(value || '').trim();
+    this.resetPage();
     window.clearTimeout(this.searchTimer);
     this.searchTimer = window.setTimeout(() => {
       this.render(App.workspaceContainer(), { id: this.selectedLeadId });
@@ -670,6 +728,7 @@ class RelationshipsPage {
 
   static onOwnerFilterChange(value) {
     this.filters.owner_id = value;
+    this.resetPage();
     this.render(App.workspaceContainer(), { id: this.selectedLeadId });
   }
 
@@ -677,12 +736,14 @@ class RelationshipsPage {
     const [sortBy, sortDir] = String(value || 'updated_at:desc').split(':');
     this.filters.sort_by = sortBy;
     this.filters.sort_dir = sortDir;
+    this.resetPage();
     this.render(App.workspaceContainer(), { id: this.selectedLeadId });
   }
 
   static setStageFilter(stage) {
     this.activeFilterStage = stage;
     this.filters.stage = stage;
+    this.resetPage();
     this.render(App.workspaceContainer(), { id: this.selectedLeadId });
   }
 
@@ -697,12 +758,16 @@ class RelationshipsPage {
       return;
     }
     try {
-      await ApiService.updateLead(leadId, { relationship_stage: newStage });
+      await ApiService.updateLead(leadId, {
+        relationship_stage: newStage,
+        ...expectedVersion(this.currentLead),
+      });
       Toast.show(`Stage updated to ${newStage}`, 'success');
       this.render(App.workspaceContainer(), { id: leadId });
     } catch (e) {
-      Toast.show(e.message, 'error');
-      this.render(App.workspaceContainer(), { id: leadId });
+      if (!showVersionConflict(e, () => this.render(App.workspaceContainer(), { id: leadId }))) {
+        Toast.show(e.message, 'error');
+      }
     }
   }
 
@@ -1093,13 +1158,19 @@ class RelationshipsPage {
     }
 
     try {
-      await ApiService.updateLead(leadId, { ...payload, allow_duplicate: allowDuplicate });
+      await ApiService.updateLead(leadId, {
+        ...payload,
+        allow_duplicate: allowDuplicate,
+        ...expectedVersion(this.currentLead),
+      });
       this.pendingLeadUpdate = null;
       ModalManager.close();
       Toast.show('Lead updated.', 'success');
       this.render(App.workspaceContainer(), { id: leadId });
     } catch (error) {
-      Toast.show(error.message || 'Unable to update the lead.', 'error');
+      if (!showVersionConflict(error, () => this.render(App.workspaceContainer(), { id: leadId }))) {
+        Toast.show(error.message || 'Unable to update the lead.', 'error');
+      }
     }
   }
 
@@ -1132,12 +1203,17 @@ class RelationshipsPage {
     }
     const ownerId = parseInt(document.getElementById('assign-lead-owner').value, 10);
     try {
-      await ApiService.updateLead(leadId, { owner_id: ownerId });
+      await ApiService.updateLead(leadId, {
+        owner_id: ownerId,
+        ...expectedVersion(this.currentLead),
+      });
       ModalManager.close();
       Toast.show('Lead owner updated.', 'success');
       this.render(App.workspaceContainer(), { id: leadId });
     } catch (error) {
-      Toast.show(error.message || 'Unable to reassign the lead.', 'error');
+      if (!showVersionConflict(error, () => this.render(App.workspaceContainer(), { id: leadId }))) {
+        Toast.show(error.message || 'Unable to reassign the lead.', 'error');
+      }
     }
   }
 
@@ -1314,12 +1390,17 @@ class RelationshipsPage {
     }
     const notes = document.getElementById('lead-notes-input').value;
     try {
-      await ApiService.updateLead(leadId, { notes });
+      await ApiService.updateLead(leadId, {
+        notes,
+        ...expectedVersion(this.currentLead),
+      });
       ModalManager.close();
       Toast.show('Notes saved.', 'success');
       this.render(App.workspaceContainer(), { id: leadId });
     } catch (error) {
-      Toast.show(error.message || 'Unable to save notes.', 'error');
+      if (!showVersionConflict(error, () => this.render(App.workspaceContainer(), { id: leadId }))) {
+        Toast.show(error.message || 'Unable to save notes.', 'error');
+      }
     }
   }
 

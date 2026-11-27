@@ -12,10 +12,16 @@ class OpportunitiesPage {
   static currentDetail = null;
   static companies = [];
   static leads = [];
+  static pagination = { page: 1, page_size: 25, total: 0, total_pages: 0 };
+  static workspaceId = null;
   static stages = ['Qualification', 'Discovery', 'In Discussion', 'Proposal Sent', 'Pilot/Test', 'Won', 'Lost'];
   static currencies = ['USD', 'GBP', 'EUR', 'CAD', 'AUD', 'AED', 'INR', 'JPY', 'NZD', 'SGD'];
 
   static async render(container, params = {}) {
+    if (this.workspaceId !== AppState.workspaceId) {
+      this.workspaceId = AppState.workspaceId;
+      this.pagination = { page: 1, page_size: 25, total: 0, total_pages: 0 };
+    }
     if (Object.keys(params).length) {
       this.filters = {
         search: '',
@@ -40,17 +46,45 @@ class OpportunitiesPage {
       const query = {
         sort_by: this.filters.sort_by,
         sort_dir: this.filters.sort_dir,
+        page: this.pagination.page,
+        page_size: this.pagination.page_size,
       };
       if (this.filters.search) query.search = this.filters.search;
       if (this.filters.owner_id) query.owner_id = this.filters.owner_id;
       if (this.filters.status) query.status = this.filters.status;
       if (this.filters.currency) query.currency = this.filters.currency;
       if (this.filters.company_id) query.company_id = this.filters.company_id;
-      const [opportunities, companies, leads] = await Promise.all([
+      const [result, companyResult, leadResult] = await Promise.all([
         ApiService.getOpportunities(query),
-        ApiService.getCompanies(),
-        ApiService.getLeads(),
+        ApiService.getCompanies({ page: 1, page_size: 100 }),
+        ApiService.getLeads({ page: 1, page_size: 100 }),
       ]);
+      const opportunities = ApiService.items(result);
+      const companies = ApiService.items(companyResult);
+      const leads = ApiService.items(leadResult);
+      if (!Array.isArray(result)) {
+        this.pagination = {
+          page: result.page,
+          page_size: result.page_size,
+          total: result.total,
+          total_pages: result.total_pages,
+        };
+      } else {
+        this.pagination = {
+          page: 1,
+          page_size: opportunities.length || 25,
+          total: opportunities.length,
+          total_pages: opportunities.length ? 1 : 0,
+        };
+      }
+      if (
+        this.pagination.total_pages > 0 &&
+        this.pagination.page > this.pagination.total_pages
+      ) {
+        this.pagination.page = this.pagination.total_pages;
+        this.render(container, params);
+        return;
+      }
       this.companies = companies;
       this.leads = leads;
       this.renderPage(container, opportunities);
@@ -174,7 +208,8 @@ class OpportunitiesPage {
               </div>
             `).join('')}
           </div>`}
-      <p style="font-size: 11px; color: var(--text-subtle); margin-top: 12px;">${totalValue} opportunit${totalValue === 1 ? 'y' : 'ies'} in the current view. Amounts without a recorded currency are never combined into one monetary total.</p>
+      <p style="font-size: 11px; color: var(--text-subtle); margin-top: 12px;">${Number(this.pagination.total || totalValue)} opportunit${Number(this.pagination.total || totalValue) === 1 ? 'y' : 'ies'} match the current filters. Amounts without a recorded currency are never combined into one monetary total.</p>
+      ${PaginationComponent.render(this.pagination, 'OpportunitiesPage.goToPage', 'OpportunitiesPage.changePageSize')}
     `;
   }
 
@@ -200,14 +235,31 @@ class OpportunitiesPage {
     `;
   }
 
+  static goToPage(page) {
+    this.pagination.page = Math.max(1, Number(page || 1));
+    this.render(App.workspaceContainer());
+  }
+
+  static changePageSize(size) {
+    this.pagination.page_size = Number(size || 25);
+    this.pagination.page = 1;
+    this.render(App.workspaceContainer());
+  }
+
+  static resetPage() {
+    this.pagination.page = 1;
+  }
+
   static onSearchInput(value) {
     this.filters.search = String(value || '').trim();
+    this.resetPage();
     window.clearTimeout(this.searchTimer);
     this.searchTimer = window.setTimeout(() => this.render(App.workspaceContainer()), 300);
   }
 
   static onFilterChange(key, value) {
     this.filters[key] = value;
+    this.resetPage();
     this.render(App.workspaceContainer());
   }
 
@@ -215,6 +267,7 @@ class OpportunitiesPage {
     const [sortBy, sortDir] = String(value || 'updated_at:desc').split(':');
     this.filters.sort_by = sortBy;
     this.filters.sort_dir = sortDir || 'asc';
+    this.resetPage();
     this.render(App.workspaceContainer());
   }
 
@@ -399,7 +452,10 @@ class OpportunitiesPage {
     }
     try {
       if (opportunityId) {
-        await ApiService.updateOpportunity(opportunityId, payload);
+        await ApiService.updateOpportunity(opportunityId, {
+          ...payload,
+          ...expectedVersion(this.currentDetail),
+        });
         Toast.show('Opportunity updated.', 'success');
         ModalManager.close();
         await this.openDetail(opportunityId);
@@ -437,6 +493,19 @@ class OpportunitiesPage {
           <td>${escapeHtml(event.outcome_reason || event.note || '')}</td>
         </tr>
       `).join('');
+      const auditRows = (detail.audit_events || []).slice(0, 50).map((event) => {
+        const changes = event.metadata && event.metadata.changes
+          ? Object.keys(event.metadata.changes).join(', ')
+          : 'Recorded event';
+        return `
+          <tr>
+            <td>${escapeHtml(formatDateTime(event.created_at))}</td>
+            <td>${escapeHtml(event.action)}</td>
+            <td>${escapeHtml(event.actor_name || AppState.memberName(event.actor_user_id) || 'System')}</td>
+            <td>${escapeHtml(changes)}</td>
+          </tr>
+        `;
+      }).join('');
       const activities = (detail.activities || []).slice(0, 5).map((activity) => `
         <div class="action-item-row" style="background: #FFFFFF; border: 1px solid var(--border-color);">
           <div>
@@ -500,6 +569,13 @@ class OpportunitiesPage {
               </tbody></table>
             </div>
           </div>
+          <div class="card" style="margin-top: 12px;"><div class="card-header"><h3 class="card-title">Audit History</h3><span style="font-size: 10px; color: var(--text-muted);">Latest 50 events</span></div>
+            <div class="card-body" style="padding: 0; max-height: 220px; overflow: auto;">
+              <table class="data-table"><thead><tr><th>When</th><th>Action</th><th>Actor</th><th>Changed fields</th></tr></thead><tbody>
+                ${auditRows || '<tr><td colspan="4" style="text-align:center; color:var(--text-muted);">No audit events recorded.</td></tr>'}
+              </tbody></table>
+            </div>
+          </div>
           <div class="card" style="margin-top: 12px;"><div class="card-header"><h3 class="card-title">Recent Activities</h3></div><div class="card-body" style="display: flex; flex-direction: column; gap: 8px;">${activities || '<p style="font-size: 12px; color: var(--text-muted);">No activities recorded for this opportunity.</p>'}</div></div>
           <div class="card" style="margin-top: 12px;"><div class="card-header"><h3 class="card-title">Linked Tasks</h3><a href="#tasks?opportunity_id=${detail.id}" style="font-size: 11px; font-weight: 700;">Open Tasks →</a></div><div class="card-body" style="display: flex; flex-direction: column; gap: 8px;">${tasks || '<p style="font-size: 12px; color: var(--text-muted);">No tasks linked to this opportunity.</p>'}</div></div>
         `,
@@ -514,15 +590,18 @@ class OpportunitiesPage {
   static async changeStage(opportunityId, stage) {
     if (!stage) return;
     try {
-      await ApiService.transitionOpportunityStage(opportunityId, { stage });
+      await ApiService.transitionOpportunityStage(opportunityId, {
+        stage,
+        ...expectedVersion(this.currentDetail),
+      });
       Toast.show('Opportunity stage updated.', 'success');
       ModalManager.close();
       await this.openDetail(opportunityId);
       this.render(App.workspaceContainer());
     } catch (error) {
-      Toast.show(error.message || 'Unable to change stage.', 'error');
-      ModalManager.close();
-      await this.openDetail(opportunityId);
+      if (!showVersionConflict(error, () => this.openDetail(opportunityId))) {
+        Toast.show(error.message || 'Unable to change stage.', 'error');
+      }
     }
   }
 
@@ -562,13 +641,16 @@ class OpportunitiesPage {
         status,
         outcome_reason: reason,
         outcome_at: zonedDateTimeToUtcISO(dateInput),
+        ...expectedVersion(this.currentDetail),
       });
       Toast.show(`Opportunity marked ${status}.`, 'success');
       ModalManager.close();
       await this.openDetail(opportunityId);
       this.render(App.workspaceContainer());
     } catch (error) {
-      Toast.show(error.message || 'Unable to record outcome.', 'error');
+      if (!showVersionConflict(error, () => this.openDetail(opportunityId))) {
+        Toast.show(error.message || 'Unable to record outcome.', 'error');
+      }
     }
   }
 

@@ -10,6 +10,7 @@ import calendar
 import datetime
 from collections import defaultdict
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
 from backend.app.crm_constants import canonical_goal_metric
@@ -459,6 +460,7 @@ def calculate_monthly_report(
         db.query(OpportunityHistory)
         .join(Opportunity, OpportunityHistory.opportunity_id == Opportunity.id)
         .join(Company, Opportunity.company_id == Company.id)
+        .outerjoin(Lead, Opportunity.lead_id == Lead.id)
         .options(joinedload(OpportunityHistory.opportunity))
         .filter(
             OpportunityHistory.workspace_id == workspace_id,
@@ -466,6 +468,7 @@ def calculate_monthly_report(
             OpportunityHistory.occurred_at < trend_end_utc,
             Opportunity.deleted_at.is_(None),
             Company.deleted_at.is_(None),
+            or_(Opportunity.lead_id.is_(None), Lead.deleted_at.is_(None)),
         )
         .all()
     )
@@ -473,6 +476,7 @@ def calculate_monthly_report(
         db.query(OpportunityHistory)
         .join(Opportunity, OpportunityHistory.opportunity_id == Opportunity.id)
         .join(Company, Opportunity.company_id == Company.id)
+        .outerjoin(Lead, Opportunity.lead_id == Lead.id)
         .options(joinedload(OpportunityHistory.opportunity))
         .filter(
             OpportunityHistory.workspace_id == workspace_id,
@@ -480,6 +484,7 @@ def calculate_monthly_report(
             OpportunityHistory.to_status == "Won",
             Opportunity.deleted_at.is_(None),
             Company.deleted_at.is_(None),
+            or_(Opportunity.lead_id.is_(None), Lead.deleted_at.is_(None)),
         )
         .all()
     )

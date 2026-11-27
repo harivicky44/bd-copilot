@@ -428,11 +428,13 @@ def calculate_analytics(
         db.query(OpportunityHistory)
         .join(Opportunity, OpportunityHistory.opportunity_id == Opportunity.id)
         .join(Company, Opportunity.company_id == Company.id)
+        .outerjoin(Lead, Opportunity.lead_id == Lead.id)
         .options(joinedload(OpportunityHistory.opportunity))
         .filter(
             OpportunityHistory.workspace_id == workspace_id,
             Opportunity.deleted_at.is_(None),
             Company.deleted_at.is_(None),
+            or_(Opportunity.lead_id.is_(None), Lead.deleted_at.is_(None)),
         )
         .order_by(
             OpportunityHistory.occurred_at.asc(),
@@ -487,10 +489,12 @@ def calculate_analytics(
     opportunities_query = (
         db.query(Opportunity)
         .join(Company, Opportunity.company_id == Company.id)
+        .outerjoin(Lead, Opportunity.lead_id == Lead.id)
         .filter(
             Opportunity.workspace_id == workspace_id,
             Opportunity.deleted_at.is_(None),
             Company.deleted_at.is_(None),
+            or_(Opportunity.lead_id.is_(None), Lead.deleted_at.is_(None)),
         )
     )
     if owner_id is not None:
@@ -867,6 +871,7 @@ def goal_result(
     owner_user_id = getattr(goal, "owner_user_id", None)
     return {
         "id": goal.id,
+        "version": getattr(goal, "version", 1),
         "goal_key": goal.goal_key,
         "metric_key": metric_key,
         "title": goal.title,

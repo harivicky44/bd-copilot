@@ -12,6 +12,7 @@ import re
 from collections import Counter
 from typing import Any
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session, joinedload
 
 from backend.app.models.models import (
@@ -121,11 +122,13 @@ def _active_opportunities(db: Session, workspace_id: int) -> list[Opportunity]:
     return (
         db.query(Opportunity)
         .join(Company, Opportunity.company_id == Company.id)
+        .outerjoin(Lead, Opportunity.lead_id == Lead.id)
         .filter(
             Opportunity.workspace_id == workspace_id,
             Opportunity.deleted_at.is_(None),
             Opportunity.status == "Active",
             Company.deleted_at.is_(None),
+            or_(Opportunity.lead_id.is_(None), Lead.deleted_at.is_(None)),
         )
         .all()
     )
@@ -574,6 +577,7 @@ def get_intelligence_overview(db: Session, workspace_id: int, timezone_name: str
         .join(Company, Signal.company_id == Company.id)
         .filter(
             Signal.workspace_id == workspace_id,
+            Signal.deleted_at.is_(None),
             Company.deleted_at.is_(None),
         )
         .order_by(Signal.signal_date.desc())
@@ -804,6 +808,7 @@ def process_natural_language_search(query_text: str, db: Session, workspace_id: 
         .join(Company, Signal.company_id == Company.id)
         .filter(
             Signal.workspace_id == workspace_id,
+            Signal.deleted_at.is_(None),
             Company.deleted_at.is_(None),
         )
         .all()

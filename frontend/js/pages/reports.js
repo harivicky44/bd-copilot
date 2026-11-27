@@ -829,6 +829,9 @@ class ReportsPage {
     if (!goalId || !existingGoal || unit !== existingGoal.unit) {
       payload.unit = unit;
     }
+    if (existingGoal) {
+      payload.expected_version = existingGoal.version;
+    }
     if (period === 'Custom') {
       payload.start_date = `${start}T00:00:00Z`;
       payload.end_date = `${end}T00:00:00Z`;
@@ -856,7 +859,9 @@ class ReportsPage {
       ModalManager.close();
       await this.render(App.workspaceContainer());
     } catch (error) {
-      Toast.show(error.message || 'Unable to save the goal.', 'error');
+      if (!showVersionConflict(error, () => this.render(App.workspaceContainer()))) {
+        Toast.show(error.message || 'Unable to save the goal.', 'error');
+      }
     }
   }
 

@@ -14,6 +14,10 @@ class ApiError extends Error {
 class ApiService {
   static csrfToken = null;
 
+  static items(result) {
+    return Array.isArray(result) ? result : (result && Array.isArray(result.items) ? result.items : []);
+  }
+
   static getCookie(name) {
     if (!document.cookie) return null;
     const prefix = `${name}=`;
@@ -173,8 +177,12 @@ class ApiService {
     });
   }
 
-  static getAudit(workspaceId, limit = 100) {
-    return this.request(`/workspaces/${workspaceId}/audit?limit=${encodeURIComponent(limit)}`);
+  static getAudit(workspaceId, params = {}) {
+    const normalized = typeof params === 'number' ? { limit: params } : params;
+    const query = new URLSearchParams(
+      Object.entries(normalized).filter(([, value]) => value !== '' && value !== null && value !== undefined)
+    ).toString();
+    return this.request(`/workspaces/${workspaceId}/audit${query ? `?${query}` : ''}`);
   }
 
   // Invitations
@@ -224,6 +232,10 @@ class ApiService {
   static getLeads(params = {}) {
     const query = new URLSearchParams(params).toString();
     return this.request(`/leads${query ? `?${query}` : ''}`);
+  }
+
+  static getLeadSummary() {
+    return this.request('/leads/summary');
   }
 
   static getLeadDetail(leadId) {
@@ -405,9 +417,42 @@ class ApiService {
     return this.request(`/goals/${goalId}`, { method: 'DELETE' });
   }
 
+  static restoreCompany(companyId) {
+    return this.request(`/companies/${companyId}/restore`, { method: 'POST' });
+  }
+
+  static restoreLead(leadId) {
+    return this.request(`/leads/${leadId}/restore`, { method: 'POST' });
+  }
+
+  static restoreOpportunity(opportunityId) {
+    return this.request(`/opportunities/${opportunityId}/restore`, { method: 'POST' });
+  }
+
+  static restoreTask(taskId) {
+    return this.request(`/tasks/${taskId}/restore`, { method: 'POST' });
+  }
+
+  static restoreActivity(activityId) {
+    return this.request(`/activities/${activityId}/restore`, { method: 'POST' });
+  }
+
+  static restoreGoal(goalId) {
+    return this.request(`/goals/${goalId}/restore`, { method: 'POST' });
+  }
+
+  static restoreSignal(signalId) {
+    return this.request(`/intelligence/signals/${signalId}/restore`, { method: 'POST' });
+  }
+
   // Nova Intelligence
   static getIntelligence() {
     return this.request('/intelligence');
+  }
+
+  static getSignals(params = {}) {
+    const query = new URLSearchParams(params).toString();
+    return this.request(`/intelligence/signals${query ? `?${query}` : ''}`);
   }
 
   static intelligenceSearch(query) {
@@ -457,10 +502,14 @@ class ApiService {
   }
 
   // Import / Export
-  static importFile(type, file) {
+  static importFile(type, file, { preview = false, allowDuplicates = false } = {}) {
     const formData = new FormData();
     formData.append('file', file);
-    return this.request(`/import-export/import/${type}`, {
+    const query = new URLSearchParams();
+    if (preview) query.set('preview', 'true');
+    if (allowDuplicates) query.set('allow_duplicates', 'true');
+    const suffix = query.toString();
+    return this.request(`/import-export/import/${type}${suffix ? `?${suffix}` : ''}`, {
       method: 'POST',
       body: formData,
     });

@@ -13,8 +13,14 @@ class AccountsPage {
   static searchTimer = null;
   static pendingCompanyPayload = null;
   static pendingCompanyUpdate = null;
+  static pagination = { page: 1, page_size: 25, total: 0, total_pages: 0 };
+  static workspaceId = null;
 
   static async render(container, params = {}) {
+    if (this.workspaceId !== AppState.workspaceId) {
+      this.workspaceId = AppState.workspaceId;
+      this.pagination = { page: 1, page_size: 25, total: 0, total_pages: 0 };
+    }
     if (params.id) {
       this.selectedCompanyId = parseInt(params.id);
     }
@@ -29,23 +35,48 @@ class AccountsPage {
     `;
 
     try {
-      const allCompanies = await ApiService.getCompanies();
       const query = {
         sort_by: this.filters.sort_by,
         sort_dir: this.filters.sort_dir,
+        page: this.pagination.page,
+        page_size: this.pagination.page_size,
       };
       if (this.filters.search) query.search = this.filters.search;
       if (this.filters.owner_id) query.owner_id = this.filters.owner_id;
       if (this.filters.priority) query.priority = this.filters.priority;
       if (this.filters.relationship_status) query.relationship_status = this.filters.relationship_status;
-      const companies = await ApiService.getCompanies(query);
+      const result = await ApiService.getCompanies(query);
+      const companies = ApiService.items(result);
+      if (!Array.isArray(result)) {
+        this.pagination = {
+          page: result.page,
+          page_size: result.page_size,
+          total: result.total,
+          total_pages: result.total_pages,
+        };
+      } else {
+        this.pagination = {
+          page: 1,
+          page_size: companies.length || 25,
+          total: companies.length,
+          total_pages: companies.length ? 1 : 0,
+        };
+      }
+      if (
+        this.pagination.total_pages > 0 &&
+        this.pagination.page > this.pagination.total_pages
+      ) {
+        this.pagination.page = this.pagination.total_pages;
+        this.render(container, { id: this.selectedCompanyId });
+        return;
+      }
 
-      if (!allCompanies.length) {
+      if (!this.pagination.total) {
         this.renderEmpty(container);
         return;
       }
       if (!companies.length) {
-        this.renderFilterEmpty(container, allCompanies.length);
+        this.renderFilterEmpty(container, this.pagination.total);
         return;
       }
       let selected = companies.find(c => c.id === this.selectedCompanyId);
@@ -84,6 +115,21 @@ class AccountsPage {
     `;
   }
 
+  static goToPage(page) {
+    this.pagination.page = Math.max(1, Number(page || 1));
+    this.render(App.workspaceContainer(), { id: this.selectedCompanyId });
+  }
+
+  static changePageSize(size) {
+    this.pagination.page_size = Number(size || 25);
+    this.pagination.page = 1;
+    this.render(App.workspaceContainer(), { id: this.selectedCompanyId });
+  }
+
+  static resetPage() {
+    this.pagination.page = 1;
+  }
+
   static clearFilters() {
     this.filters = {
       search: '',
@@ -93,6 +139,7 @@ class AccountsPage {
       sort_by: 'updated_at',
       sort_dir: 'desc',
     };
+    this.resetPage();
     this.render(App.workspaceContainer(), { id: this.selectedCompanyId });
   }
 
@@ -191,7 +238,7 @@ class AccountsPage {
               <div class="timeline-event-card">
                 <div class="timeline-event-top">
                   <span class="timeline-event-title">${escapeHtml(label)}</span>
-                  <span class="timeline-event-time">${escapeHtml(formatDateTime(event.created_at))} • ${escapeHtml(AppState.memberName(event.actor_user_id))}</span>
+                  <span class="timeline-event-time">${escapeHtml(formatDateTime(event.created_at))} • ${escapeHtml(event.actor_name || AppState.memberName(event.actor_user_id))}</span>
                 </div>
                 <p class="timeline-event-desc">${escapeHtml(details.join(' • '))}</p>
               </div>
@@ -208,6 +255,7 @@ class AccountsPage {
         Toast.show('You cannot edit this activity.', 'error');
         return;
       }
+      this.currentActivityVersion = activity.version;
       ModalManager.open({
         title: 'Edit Activity',
         contentHtml: `
@@ -239,6 +287,7 @@ class AccountsPage {
       activity_date: document.getElementById('account-activity-date').value
         ? zonedDateTimeToUtcISO(document.getElementById('account-activity-date').value)
         : null,
+      expected_version: this.currentActivityVersion,
     };
     try {
       await ApiService.updateActivity(activityId, payload);
@@ -246,7 +295,9 @@ class AccountsPage {
       Toast.show('Activity updated.', 'success');
       this.render(App.workspaceContainer(), { id: this.selectedCompanyId });
     } catch (error) {
-      Toast.show(error.message || 'Unable to update activity.', 'error');
+      if (!showVersionConflict(error, () => this.render(App.workspaceContainer(), { id: this.selectedCompanyId }))) {
+        Toast.show(error.message || 'Unable to update activity.', 'error');
+      }
     }
   }
 
@@ -332,6 +383,7 @@ class AccountsPage {
               </div>
             `).join('')}
           </div>
+          ${PaginationComponent.render(this.pagination, 'AccountsPage.goToPage', 'AccountsPage.changePageSize')}
         </div>
 
         <!-- Right Account Workspace Center -->
@@ -766,6 +818,7 @@ class AccountsPage {
 
   static onSearchInput(value) {
     this.filters.search = String(value || '').trim();
+    this.resetPage();
     window.clearTimeout(this.searchTimer);
     this.searchTimer = window.setTimeout(() => {
       this.render(App.workspaceContainer(), { id: this.selectedCompanyId });
@@ -774,16 +827,19 @@ class AccountsPage {
 
   static onOwnerFilterChange(value) {
     this.filters.owner_id = value;
+    this.resetPage();
     this.render(App.workspaceContainer(), { id: this.selectedCompanyId });
   }
 
   static onStatusFilterChange(value) {
     this.filters.relationship_status = value;
+    this.resetPage();
     this.render(App.workspaceContainer(), { id: this.selectedCompanyId });
   }
 
   static onPriorityFilterChange(value) {
     this.filters.priority = value;
+    this.resetPage();
     this.render(App.workspaceContainer(), { id: this.selectedCompanyId });
   }
 
@@ -791,6 +847,7 @@ class AccountsPage {
     const [sortBy, sortDir] = String(value || 'updated_at:desc').split(':');
     this.filters.sort_by = sortBy;
     this.filters.sort_dir = sortDir;
+    this.resetPage();
     this.render(App.workspaceContainer(), { id: this.selectedCompanyId });
   }
 
@@ -828,11 +885,15 @@ class AccountsPage {
     }
     const code = document.getElementById('edit-comp-code-input').value.trim();
     try {
-      await ApiService.updateCompany(companyId, { company_code: code });
+      await ApiService.updateCompany(companyId, {
+        company_code: code,
+        ...expectedVersion(this.currentCompany),
+      });
       ModalManager.close();
       Toast.show(`Company Code updated to "${code}"!`, 'success');
       this.render(App.workspaceContainer(), { id: companyId });
     } catch (e) {
+      if (showVersionConflict(e, () => this.render(App.workspaceContainer(), { id: companyId }))) return;
       Toast.show(e.message, 'error');
     }
   }
@@ -1023,13 +1084,19 @@ class AccountsPage {
     }
 
     try {
-      await ApiService.updateCompany(company.id, { ...payload, allow_duplicate: allowDuplicate });
+      await ApiService.updateCompany(company.id, {
+        ...payload,
+        allow_duplicate: allowDuplicate,
+        ...expectedVersion(company),
+      });
       this.pendingCompanyUpdate = null;
       ModalManager.close();
       Toast.show('Company updated.', 'success');
       this.render(App.workspaceContainer(), { id: company.id });
     } catch (error) {
-      Toast.show(error.message || 'Unable to update the company.', 'error');
+      if (!showVersionConflict(error, () => this.render(App.workspaceContainer(), { id: company.id }))) {
+        Toast.show(error.message || 'Unable to update the company.', 'error');
+      }
     }
   }
 
@@ -1062,12 +1129,17 @@ class AccountsPage {
     }
     const ownerId = parseInt(document.getElementById('assign-comp-owner').value, 10);
     try {
-      await ApiService.updateCompany(companyId, { owner_id: ownerId });
+      await ApiService.updateCompany(companyId, {
+        owner_id: ownerId,
+        ...expectedVersion(this.currentCompany),
+      });
       ModalManager.close();
       Toast.show('Company owner updated.', 'success');
       this.render(App.workspaceContainer(), { id: companyId });
     } catch (error) {
-      Toast.show(error.message || 'Unable to reassign the company.', 'error');
+      if (!showVersionConflict(error, () => this.render(App.workspaceContainer(), { id: companyId }))) {
+        Toast.show(error.message || 'Unable to reassign the company.', 'error');
+      }
     }
   }
 

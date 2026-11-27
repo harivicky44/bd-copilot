@@ -1,26 +1,44 @@
-from typing import List, Optional
+from typing import List, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import asc, desc, or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from backend.app.auth.dependencies import RequestContext, get_current_workspace
 from backend.app.auth.permissions import (
     ensure_can_delete_record,
     ensure_can_update_record,
+    ensure_permission,
     require_permission,
 )
-from backend.app.auth.roles import CRM_CREATE
+from backend.app.auth.roles import CRM_CREATE, CRM_DELETE
 from backend.app.crm_constants import ACTIVITY_TYPES
 from backend.app.database import get_db
 from backend.app.models.models import Activity, Lead, utcnow
 from backend.app.schemas.schemas import (
+    PaginatedResponse,
     ActivityCreate,
     ActivityDetailOut,
     ActivityOut,
     ActivityUpdate,
 )
 from backend.app.schemas.team import AuditEventOut
+from backend.app.services.archive_service import (
+    get_archived_or_404,
+    require_active_company,
+    require_active_lead,
+    require_active_opportunity,
+    restore_fields,
+)
+from backend.app.services.concurrency import ensure_expected_version
+from backend.app.services.pagination import (
+    is_paginated_request,
+    normalize_page,
+    paginated_response,
+    set_pagination_headers,
+    tie_breaker_order,
+    set_legacy_cap_headers,
+)
 from backend.app.services.audit_service import (
     audit_changes,
     audit_event_dict,
@@ -95,8 +113,12 @@ def _activity_out(
     return out
 
 
-@router.get("", response_model=List[ActivityOut])
+@router.get(
+    "",
+    response_model=Union[List[ActivityOut], PaginatedResponse[ActivityOut]],
+)
 def get_activities(
+    response: Response,
     lead_id: Optional[int] = Query(None),
     company_id: Optional[int] = Query(None),
     opportunity_id: Optional[int] = Query(None),
@@ -106,10 +128,34 @@ def get_activities(
     sort_by: str = Query("activity_date"),
     sort_dir: str = Query("desc"),
     limit: int = Query(50, ge=1, le=500),
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=100),
+    archived_only: bool = Query(False),
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
-    query = exclude_archived_parents(scoped_query(db, Activity, ctx), Activity)
+    eager = (
+        joinedload(Activity.company),
+        joinedload(Activity.lead),
+        joinedload(Activity.opportunity),
+    )
+    if archived_only:
+        ensure_permission(ctx, CRM_DELETE)
+        query = (
+            db.query(Activity)
+            .outerjoin(Company, Activity.company_id == Company.id)
+            .outerjoin(Lead, Activity.lead_id == Lead.id)
+            .outerjoin(Opportunity, Activity.opportunity_id == Opportunity.id)
+            .filter(
+                Activity.workspace_id == ctx.workspace.id,
+                Activity.deleted_at.is_not(None),
+            )
+            .options(*eager)
+        )
+    else:
+        query = exclude_archived_parents(
+            scoped_query(db, Activity, ctx), Activity
+        ).options(*eager)
     if lead_id:
         query = query.filter(Activity.lead_id == lead_id)
     if company_id:
@@ -143,7 +189,23 @@ def get_activities(
     if direction not in {"asc", "desc"}:
         raise HTTPException(status_code=422, detail="sort_dir must be asc or desc.")
     ordering = asc(sort_column) if direction == "asc" else desc(sort_column)
-    activities = query.order_by(ordering, Activity.id.asc()).limit(limit).all()
+    ordered_query = query.order_by(
+        ordering, tie_breaker_order(Activity.id, direction)
+    )
+    paginated = is_paginated_request(page, page_size)
+    if paginated:
+        resolved_page, resolved_size = normalize_page(page, page_size)
+        total = ordered_query.order_by(None).count()
+        activities = (
+            ordered_query.offset((resolved_page - 1) * resolved_size)
+            .limit(resolved_size)
+            .all()
+        )
+        set_pagination_headers(response, total, resolved_page, resolved_size)
+    else:
+        total = ordered_query.order_by(None).count()
+        activities = ordered_query.limit(limit).all()
+        set_legacy_cap_headers(response, total, len(activities))
 
     provenance = get_provenance_many(
         db,
@@ -151,7 +213,7 @@ def get_activities(
         entity_type="activity",
         entity_ids=[activity.id for activity in activities],
     )
-    return [
+    results = [
         _activity_out(
             activity,
             ctx.workspace.id,
@@ -159,6 +221,9 @@ def get_activities(
         )
         for activity in activities
     ]
+    if paginated:
+        return paginated_response(results, total, resolved_page, resolved_size)
+    return results
 
 
 @router.get("/{activity_id}", response_model=ActivityDetailOut)
@@ -296,6 +361,23 @@ def update_activity(
         activity_update.model_dump(exclude_unset=True),
         ("activity_date",),
     )
+    expected_version = data.pop("expected_version", None)
+    if ensure_expected_version(
+        activity,
+        expected_version,
+        entity_type="activity",
+        changes=data,
+    ):
+        return _activity_out(
+            activity,
+            ctx.workspace.id,
+            get_provenance(
+                db,
+                workspace_id=ctx.workspace.id,
+                entity_type="activity",
+                entity_id=activity.id,
+            ),
+        )
     relationship_fields = {"lead_id", "company_id", "opportunity_id"}
     if relationship_fields & set(data):
         merged_company_id = data.get("company_id", activity.company_id)
@@ -355,6 +437,49 @@ def update_activity(
             entity_id=activity.id,
         ),
     )
+
+
+@router.post("/{activity_id}/restore")
+def restore_activity(
+    activity_id: int,
+    request: Request,
+    ctx: RequestContext = Depends(require_permission(CRM_DELETE)),
+    db: Session = Depends(get_db),
+):
+    activity = get_archived_or_404(db, Activity, ctx.workspace.id, activity_id)
+    require_active_company(db, ctx.workspace.id, activity.company_id)
+    require_active_lead(db, ctx.workspace.id, activity.lead_id)
+    require_active_opportunity(db, ctx.workspace.id, activity.opportunity_id)
+    previous_deleted_at = activity.deleted_at
+    restore_fields(activity, ctx.user.id)
+    record_crm_audit(
+        db,
+        request=request,
+        workspace_id=ctx.workspace.id,
+        actor_user_id=ctx.user.id,
+        action="activity.restored",
+        entity_type="activity",
+        entity_id=activity.id,
+        changes={"deleted_at": {"from": previous_deleted_at, "to": None}},
+        extra={"soft_delete_restore": True},
+    )
+    db.commit()
+    db.refresh(activity)
+    return {
+        "status": "success",
+        "message": f"Activity {activity_id} restored.",
+        "restored": True,
+        "record": _activity_out(
+            activity,
+            ctx.workspace.id,
+            get_provenance(
+                db,
+                workspace_id=ctx.workspace.id,
+                entity_type="activity",
+                entity_id=activity.id,
+            ),
+        ).model_dump(mode="json"),
+    }
 
 
 @router.delete("/{activity_id}")

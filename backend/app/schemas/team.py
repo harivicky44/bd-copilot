@@ -177,5 +177,6 @@ class AuditEventOut(BaseModel):
     entity_type: Optional[str] = None
     entity_id: Optional[int] = None
     actor_user_id: Optional[int] = None
+    actor_name: Optional[str] = None
     metadata: dict = Field(default_factory=dict)
     created_at: datetime

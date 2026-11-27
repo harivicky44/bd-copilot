@@ -7,10 +7,26 @@ class TeamPage {
     audit: [],
   };
   static pendingConfirm = null;
+  static auditFilters = {
+    actor_user_id: '',
+    entity_type: '',
+    action: '',
+    date_from: '',
+    date_to: '',
+  };
+  static auditPagination = { page: 1, page_size: 25, total: 0, total_pages: 0 };
 
   static clearCache() {
     TeamPage.data = { members: [], invitations: [], audit: [] };
     TeamPage.pendingConfirm = null;
+    TeamPage.auditFilters = {
+      actor_user_id: '',
+      entity_type: '',
+      action: '',
+      date_from: '',
+      date_to: '',
+    };
+    TeamPage.auditPagination = { page: 1, page_size: 25, total: 0, total_pages: 0 };
   }
 
   static get isOwner() {
@@ -122,7 +138,7 @@ class TeamPage {
         TeamPage.bindInvitationForm();
       } else if (tab === 'audit') {
         if (!TeamPage.canReadAudit()) throw new Error('You do not have permission to view audit history.');
-        TeamPage.data.audit = await ApiService.getAudit(AppState.workspaceId, 100);
+        await TeamPage.loadAudit();
         box.innerHTML = TeamPage.renderAudit();
       } else {
         TeamPage.data.members = await ApiService.getMembers(AppState.workspaceId);
@@ -443,20 +459,84 @@ class TeamPage {
     });
   }
 
+  static async loadAudit() {
+    const params = {
+      ...TeamPage.auditFilters,
+      page: TeamPage.auditPagination.page,
+      page_size: TeamPage.auditPagination.page_size,
+    };
+    const result = await ApiService.getAudit(AppState.workspaceId, params);
+    TeamPage.data.audit = ApiService.items(result);
+    if (!Array.isArray(result)) {
+      TeamPage.auditPagination = {
+        page: result.page,
+        page_size: result.page_size,
+        total: result.total,
+        total_pages: result.total_pages,
+      };
+    } else {
+      TeamPage.auditPagination = {
+        page: 1,
+        page_size: TeamPage.data.audit.length || 25,
+        total: TeamPage.data.audit.length,
+        total_pages: TeamPage.data.audit.length ? 1 : 0,
+      };
+    }
+  }
+
+  static auditActorOptions(selected) {
+    return [
+      '<option value="">All actors</option>',
+      ...AppState.activeMembers.map((member) => `
+        <option value="${member.user_id}" ${String(selected) === String(member.user_id) ? 'selected' : ''}>${escapeHtml(member.name)}</option>
+      `),
+    ].join('');
+  }
+
   static renderAudit() {
     const events = TeamPage.data.audit;
+    const filters = TeamPage.auditFilters;
     return `
       <div class="card team-card">
         <div class="card-header">
           <div>
             <h3 class="card-title">Audit history</h3>
-            <p class="team-card-subtitle">Latest 100 workspace events. Sensitive values and secret material are never logged.</p>
+            <p class="team-card-subtitle">Workspace-scoped, append-only events. Sensitive values and secret material are never logged.</p>
           </div>
           <button class="btn btn-sm btn-secondary" type="button" onclick="TeamPage.loadActiveTab()">Refresh</button>
         </div>
+        <div class="card-body" style="border-bottom: 1px solid var(--border-light);">
+          <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: end;">
+            <div class="form-group" style="min-width: 150px; margin: 0;">
+              <label class="form-label">Actor</label>
+              <select id="audit-filter-actor" class="form-select">${TeamPage.auditActorOptions(filters.actor_user_id)}</select>
+            </div>
+            <div class="form-group" style="min-width: 140px; margin: 0;">
+              <label class="form-label">Entity</label>
+              <select id="audit-filter-entity" class="form-select">
+                <option value="">All entities</option>
+                ${['company', 'lead', 'opportunity', 'task', 'activity', 'goal', 'signal', 'setting', 'workspace', 'membership', 'invitation'].map((value) => `<option value="${value}" ${filters.entity_type === value ? 'selected' : ''}>${value}</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-group" style="min-width: 170px; margin: 0;">
+              <label class="form-label">Action contains</label>
+              <input id="audit-filter-action" class="form-input" value="${escapeHtml(filters.action)}" placeholder="e.g. lead." />
+            </div>
+            <div class="form-group" style="min-width: 135px; margin: 0;">
+              <label class="form-label">From</label>
+              <input id="audit-filter-from" class="form-input" type="date" value="${escapeHtml(filters.date_from)}" />
+            </div>
+            <div class="form-group" style="min-width: 135px; margin: 0;">
+              <label class="form-label">To</label>
+              <input id="audit-filter-to" class="form-input" type="date" value="${escapeHtml(filters.date_to)}" />
+            </div>
+            <button class="btn btn-primary" type="button" onclick="TeamPage.applyAuditFilters()">Apply</button>
+            <button class="btn btn-secondary" type="button" onclick="TeamPage.resetAuditFilters()">Clear</button>
+          </div>
+        </div>
         <div class="card-body" style="padding: 0;">
           ${events.length === 0
-            ? TeamPage.emptyState('No audit events', 'Workspace activity will appear here after members, invitations or records change.')
+            ? TeamPage.emptyState('No audit events', 'No events match these filters. Audit activity will appear after members, invitations or records change.')
             : `
               <div class="team-table-scroll">
                 <table class="data-table team-table team-audit-table">
@@ -466,7 +546,7 @@ class TeamPage {
                       <th>Action</th>
                       <th>Actor</th>
                       <th>Target</th>
-                      <th>Details</th>
+                      <th>Changed fields / details</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -476,29 +556,75 @@ class TeamPage {
               </div>
             `}
         </div>
+        ${PaginationComponent.render(TeamPage.auditPagination, 'TeamPage.goToAuditPage', 'TeamPage.changeAuditPageSize')}
       </div>
-      <p class="team-footnote">Audit history is scoped to this workspace and visible to Owners and Admins only.</p>
+      <p class="team-footnote">Workspace audit is visible to Owners and Admins. Record-level history follows the permission of the record detail page.</p>
     `;
   }
 
   static renderAuditRow(event) {
-    const actor = event.actor_user_id
-      ? AppState.memberName(event.actor_user_id)
-      : 'System';
-    const metadata = event.metadata && Object.keys(event.metadata).length
+    const actor = event.actor_name
+      || (event.actor_user_id ? AppState.memberName(event.actor_user_id) : 'System');
+    const changes = event.metadata && event.metadata.changes
+      ? Object.entries(event.metadata.changes).map(([field, change]) => {
+        if (!change || typeof change !== 'object') return `${field}: changed`;
+        if (change.changed) return `${field}: changed`;
+        if (Object.prototype.hasOwnProperty.call(change, 'from') || Object.prototype.hasOwnProperty.call(change, 'to')) {
+          return `${field}: ${change.from ?? '—'} → ${change.to ?? '—'}`;
+        }
+        return `${field}: changed`;
+      })
+      : [];
+    const extras = event.metadata
       ? Object.entries(event.metadata)
+        .filter(([key]) => key !== 'changes')
         .map(([key, value]) => `${key}: ${typeof value === 'object' ? JSON.stringify(value) : value}`)
-        .join(' · ')
-      : '—';
+      : [];
+    const details = [...changes, ...extras].join(' · ') || '—';
     return `
       <tr>
         <td class="team-audit-date">${escapeHtml(formatDateTime(event.created_at))}</td>
         <td><code class="team-audit-action">${escapeHtml(event.action)}</code></td>
         <td>${escapeHtml(actor)}</td>
         <td>${event.entity_type ? `${escapeHtml(event.entity_type)}${event.entity_id ? ` #${event.entity_id}` : ''}` : '—'}</td>
-        <td class="team-audit-meta">${escapeHtml(metadata)}</td>
+        <td class="team-audit-meta">${escapeHtml(details)}</td>
       </tr>
     `;
+  }
+
+  static goToAuditPage(page) {
+    TeamPage.auditPagination.page = Math.max(1, Number(page || 1));
+    TeamPage.loadActiveTab();
+  }
+
+  static changeAuditPageSize(size) {
+    TeamPage.auditPagination.page_size = Number(size || 25);
+    TeamPage.auditPagination.page = 1;
+    TeamPage.loadActiveTab();
+  }
+
+  static async applyAuditFilters() {
+    TeamPage.auditFilters = {
+      actor_user_id: document.getElementById('audit-filter-actor')?.value || '',
+      entity_type: document.getElementById('audit-filter-entity')?.value || '',
+      action: document.getElementById('audit-filter-action')?.value.trim() || '',
+      date_from: document.getElementById('audit-filter-from')?.value || '',
+      date_to: document.getElementById('audit-filter-to')?.value || '',
+    };
+    TeamPage.auditPagination.page = 1;
+    await TeamPage.loadActiveTab();
+  }
+
+  static async resetAuditFilters() {
+    TeamPage.auditFilters = {
+      actor_user_id: '',
+      entity_type: '',
+      action: '',
+      date_from: '',
+      date_to: '',
+    };
+    TeamPage.auditPagination.page = 1;
+    await TeamPage.loadActiveTab();
   }
 
   static renderWorkspace() {

@@ -16,8 +16,10 @@ from backend.app.services.import_service import (
     export_leads_csv,
     import_companies_csv,
     import_leads_csv,
+    safe_csv_cell,
 )
 from backend.app.services.report_calculator import calculate_monthly_report
+from backend.app.schemas.schemas import ImportSummaryResponse
 
 router = APIRouter(prefix="/import-export", tags=["Import & Export"])
 
@@ -30,17 +32,25 @@ async def _read_csv_upload(file: UploadFile) -> str:
     content = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="CSV upload exceeds the size limit.")
-    return content.decode("utf-8", errors="replace")
+    try:
+        return content.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail="CSV must be UTF-8 encoded. Re-export the file as UTF-8 and retry.",
+        ) from exc
 
 
 def _csv_data_rows(csv_data: str) -> int:
     return max(len(csv_data.splitlines()) - 1, 0)
 
 
-@router.post("/import/companies")
+@router.post("/import/companies", response_model=ImportSummaryResponse)
 async def import_companies(
     request: Request,
     file: UploadFile = File(...),
+    preview: bool = Query(False),
+    allow_duplicates: bool = Query(False),
     ctx: RequestContext = Depends(require_permission(CRM_IMPORT)),
     db: Session = Depends(get_db),
 ):
@@ -51,20 +61,32 @@ async def import_companies(
         ctx.workspace.id,
         ctx.user.id,
         source_detail=f"CSV company import from {file.filename or 'uploaded file'}.",
+        dry_run=preview,
+        allow_duplicates=allow_duplicates,
     )
     record_crm_audit(
         db,
         request=request,
         workspace_id=ctx.workspace.id,
         actor_user_id=ctx.user.id,
-        action="crm.import.completed",
+        action=(
+            "crm.import.previewed"
+            if preview
+            else "crm.import.failed"
+            if result.get("status") == "failed"
+            else "crm.import.completed"
+        ),
         entity_type="company",
         entity_id=None,
         extra={
             "filename": file.filename,
+            "preview": preview,
+            "allow_duplicates": allow_duplicates,
+            "status": result.get("status"),
+            "processed_count": result["processed_count"],
             "imported_count": result["imported_count"],
             "skipped_duplicates_count": result["skipped_duplicates_count"],
-            "error_count": len(result["errors"]),
+            "failed_count": result.get("failed_count", 0),
             "warning_count": len(result.get("warnings", [])),
         },
     )
@@ -72,10 +94,12 @@ async def import_companies(
     return result
 
 
-@router.post("/import/leads")
+@router.post("/import/leads", response_model=ImportSummaryResponse)
 async def import_leads(
     request: Request,
     file: UploadFile = File(...),
+    preview: bool = Query(False),
+    allow_duplicates: bool = Query(False),
     ctx: RequestContext = Depends(require_permission(CRM_IMPORT)),
     db: Session = Depends(get_db),
 ):
@@ -86,20 +110,32 @@ async def import_leads(
         ctx.workspace.id,
         ctx.user.id,
         source_detail=f"CSV lead import from {file.filename or 'uploaded file'}.",
+        dry_run=preview,
+        allow_duplicates=allow_duplicates,
     )
     record_crm_audit(
         db,
         request=request,
         workspace_id=ctx.workspace.id,
         actor_user_id=ctx.user.id,
-        action="crm.import.completed",
+        action=(
+            "crm.import.previewed"
+            if preview
+            else "crm.import.failed"
+            if result.get("status") == "failed"
+            else "crm.import.completed"
+        ),
         entity_type="lead",
         entity_id=None,
         extra={
             "filename": file.filename,
+            "preview": preview,
+            "allow_duplicates": allow_duplicates,
+            "status": result.get("status"),
+            "processed_count": result["processed_count"],
             "imported_count": result["imported_count"],
             "skipped_duplicates_count": result["skipped_duplicates_count"],
-            "error_count": len(result["errors"]),
+            "failed_count": result.get("failed_count", 0),
             "warning_count": len(result.get("warnings", [])),
         },
     )
@@ -184,7 +220,7 @@ def export_reports(
     writer.writerow(
         [
             "Workspace",
-            ctx.workspace.name,
+            safe_csv_cell(ctx.workspace.name),
             "Data classification",
             "Sample/demonstration data" if ctx.workspace.is_demo else "Live workspace data",
             "Period",
@@ -203,7 +239,7 @@ def export_reports(
             "Won opportunity value",
             value_or_na(overview["revenue_current"]),
             value_or_na(overview["revenue_target"]),
-            overview["revenue_source"],
+            safe_csv_cell(overview["revenue_source"]),
         ]
     )
     writer.writerow(
@@ -257,13 +293,13 @@ def export_reports(
     for goal in data["goals"]:
         writer.writerow(
             [
-                goal["title"],
-                goal.get("metric_key") or goal["goal_key"],
+                safe_csv_cell(goal["title"]),
+                safe_csv_cell(goal.get("metric_key") or goal["goal_key"]),
                 value_or_na(goal.get("actual_value")),
                 goal["target_value"],
                 value_or_na(goal.get("progress_percentage")),
-                goal.get("period"),
-                goal.get("status"),
+                safe_csv_cell(goal.get("period")),
+                safe_csv_cell(goal.get("status")),
             ]
         )
     csv_data = output.getvalue()

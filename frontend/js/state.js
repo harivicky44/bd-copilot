@@ -163,6 +163,54 @@ function formatMoney(value) {
   return `$${amount.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
 }
 
+// Preserve the user's open form and offer an explicit reload when an
+// optimistic-concurrency update is rejected.
+function expectedVersion(record) {
+  return record && record.version !== undefined && record.version !== null
+    ? { expected_version: record.version }
+    : {};
+}
+
+function showVersionConflict(error, reload) {
+  const detail = error && error.data && error.data.detail ? error.data.detail : {};
+  if (!error || error.status !== 409 || detail.code !== 'version_conflict') {
+    return false;
+  }
+  document.getElementById('version-conflict-banner')?.remove();
+  const banner = document.createElement('div');
+  banner.id = 'version-conflict-banner';
+  banner.style.cssText = 'padding: 10px 12px; margin-bottom: 12px; border-left: 4px solid #F59E0B; background: #FFFBEB; font-size: 11px; color: #92400E;';
+  const text = document.createElement('div');
+  text.textContent = detail.message || 'This record changed in another session. Reload the latest version before saving.';
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'btn btn-sm btn-secondary';
+  button.style.marginTop = '6px';
+  button.textContent = 'Reload latest';
+  button.addEventListener('click', () => {
+    ModalManager.close();
+    if (typeof reload === 'function') reload();
+  });
+  banner.appendChild(text);
+  banner.appendChild(button);
+
+  const modalBody = document.querySelector('#active-modal .card-body');
+  if (modalBody) {
+    modalBody.prepend(banner);
+  } else {
+    ModalManager.open({
+      title: 'Record changed elsewhere',
+      contentHtml: '<p style="font-size: 12px; color: var(--text-muted);">The server has a newer version. Reload it before trying again.</p>',
+      footerHtml: '<button type="button" class="btn btn-primary" onclick="window.__conflictReload && window.__conflictReload()">Reload latest</button>',
+    });
+    window.__conflictReload = () => {
+      ModalManager.close();
+      if (typeof reload === 'function') reload();
+    };
+  }
+  return true;
+}
+
 // Prevent accidental duplicate submissions from rapid double-clicks. The
 // inline form handlers are asynchronous, so the browser's native submit event
 // can otherwise fire more than once before a modal closes or a request ends.

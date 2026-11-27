@@ -1,9 +1,10 @@
 import os
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import inspect
+from sqlalchemy.orm.exc import StaleDataError
 from backend.app.auth.dependencies import get_current_workspace
 from backend.app.auth.permissions import require_permission
 from backend.app.auth.roles import AI_USE
@@ -29,6 +30,7 @@ from backend.app.routes import (
     import_export,
     workspaces,
     invitations,
+    audit,
 )
 
 # Initialize database schema
@@ -67,12 +69,12 @@ def _ensure_database_schema() -> None:
 
     required_columns = {
         "users": {"password_hash", "is_active", "failed_login_count"},
-        "companies": {"workspace_id", "owner_id", "created_by_user_id"},
-        "leads": {"workspace_id", "created_by_user_id"},
-        "activities": {"workspace_id", "created_by_user_id"},
-        "opportunities": {"workspace_id", "owner_id", "created_by_user_id"},
-        "tasks": {"workspace_id", "created_by_user_id"},
-        "goals": {"workspace_id", "created_by_user_id"},
+        "companies": {"workspace_id", "owner_id", "created_by_user_id", "version"},
+        "leads": {"workspace_id", "created_by_user_id", "version"},
+        "activities": {"workspace_id", "created_by_user_id", "version"},
+        "opportunities": {"workspace_id", "owner_id", "created_by_user_id", "version"},
+        "tasks": {"workspace_id", "created_by_user_id", "version"},
+        "goals": {"workspace_id", "created_by_user_id", "version"},
         "signals": {"workspace_id", "created_by_user_id"},
         "settings": {"workspace_id", "updated_by_user_id"},
     }
@@ -99,6 +101,22 @@ app = FastAPI(
     version=settings.VERSION,
     description="StressFree BD Copilot - AI-powered Business Development Operating System for VFX & Creative Studios"
 )
+
+
+@app.exception_handler(StaleDataError)
+async def stale_data_handler(request: Request, exc: StaleDataError):
+    return JSONResponse(
+        status_code=409,
+        content={
+            "detail": {
+                "code": "version_conflict",
+                "message": (
+                    "This record changed in another session. Reload the latest "
+                    "version before saving your changes."
+                ),
+            }
+        },
+    )
 
 # Setup CORS
 app.add_middleware(
@@ -128,6 +146,7 @@ for router_module in (
     settings_router,
     search,
     import_export,
+    audit,
 ):
     app.include_router(
         router_module.router,

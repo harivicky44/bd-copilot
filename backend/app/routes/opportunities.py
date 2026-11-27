@@ -1,17 +1,18 @@
 import datetime
-from typing import List, Optional
+from typing import List, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import asc, desc, or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, contains_eager, joinedload
 
 from backend.app.auth.dependencies import RequestContext, get_current_workspace
 from backend.app.auth.permissions import (
     ensure_can_delete_record,
     ensure_can_update_record,
+    ensure_permission,
     require_permission,
 )
-from backend.app.auth.roles import CRM_CREATE
+from backend.app.auth.roles import CRM_CREATE, CRM_DELETE
 from backend.app.crm_constants import (
     OPPORTUNITY_OUTCOME_STAGES,
     OPPORTUNITY_OUTCOME_STATUSES,
@@ -26,6 +27,7 @@ from backend.app.crm_constants import (
 from backend.app.database import get_db
 from backend.app.models.models import Activity, Company, Lead, Opportunity, Task, utcnow
 from backend.app.schemas.schemas import (
+    PaginatedResponse,
     ActivityOut,
     DeletionImpact,
     OpportunityCreate,
@@ -38,6 +40,22 @@ from backend.app.schemas.schemas import (
     TaskOut,
 )
 from backend.app.schemas.team import AuditEventOut
+from backend.app.services.archive_service import (
+    get_archived_or_404,
+    require_active_company,
+    require_active_lead,
+    restore_fields,
+)
+from backend.app.services.concurrency import ensure_expected_version
+from backend.app.services.pagination import (
+    LEGACY_PAGE_CAP,
+    is_paginated_request,
+    normalize_page,
+    paginated_response,
+    set_pagination_headers,
+    tie_breaker_order,
+    set_legacy_cap_headers,
+)
 from backend.app.services.audit_service import (
     audit_changes,
     audit_event_dict,
@@ -305,8 +323,12 @@ def _record_outcome(
     return True
 
 
-@router.get("", response_model=List[OpportunityOut])
+@router.get(
+    "",
+    response_model=Union[List[OpportunityOut], PaginatedResponse[OpportunityOut]],
+)
 def get_opportunities(
+    response: Response,
     company_id: Optional[int] = Query(None),
     lead_id: Optional[int] = Query(None),
     owner_id: Optional[int] = Query(None),
@@ -316,15 +338,47 @@ def get_opportunities(
     search: Optional[str] = Query(None),
     sort_by: str = Query("updated_at"),
     sort_dir: str = Query("desc"),
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=100),
+    archived_only: bool = Query(False),
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
-    query = (
-        scoped_query(db, Opportunity, ctx)
-        .join(Company, Opportunity.company_id == Company.id)
-        .outerjoin(Lead, Opportunity.lead_id == Lead.id)
-        .filter(Company.deleted_at.is_(None))
-    )
+    if archived_only:
+        ensure_permission(ctx, CRM_DELETE)
+        query = (
+            db.query(Opportunity)
+            .join(Company, Opportunity.company_id == Company.id)
+            .outerjoin(Lead, Opportunity.lead_id == Lead.id)
+            .filter(
+                Opportunity.workspace_id == ctx.workspace.id,
+                Opportunity.deleted_at.is_not(None),
+            )
+            .options(
+                contains_eager(Opportunity.company),
+                contains_eager(Opportunity.lead),
+                joinedload(Opportunity.owner),
+                joinedload(Opportunity.created_by_user),
+                joinedload(Opportunity.outcome_by),
+            )
+        )
+    else:
+        query = (
+            scoped_query(db, Opportunity, ctx)
+            .join(Company, Opportunity.company_id == Company.id)
+            .outerjoin(Lead, Opportunity.lead_id == Lead.id)
+            .filter(
+                Company.deleted_at.is_(None),
+                or_(Opportunity.lead_id.is_(None), Lead.deleted_at.is_(None)),
+            )
+            .options(
+                contains_eager(Opportunity.company),
+                contains_eager(Opportunity.lead),
+                joinedload(Opportunity.owner),
+                joinedload(Opportunity.created_by_user),
+                joinedload(Opportunity.outcome_by),
+            )
+        )
     if company_id:
         query = query.filter(Opportunity.company_id == company_id)
     if lead_id:
@@ -365,7 +419,23 @@ def get_opportunities(
     if direction not in {"asc", "desc"}:
         raise HTTPException(status_code=422, detail="sort_dir must be asc or desc.")
     ordering = asc(sort_column) if direction == "asc" else desc(sort_column)
-    opps = query.order_by(ordering, Opportunity.id.asc()).all()
+    ordered_query = query.order_by(
+        ordering, tie_breaker_order(Opportunity.id, direction)
+    )
+    paginated = is_paginated_request(page, page_size)
+    if paginated:
+        resolved_page, resolved_size = normalize_page(page, page_size)
+        total = ordered_query.order_by(None).count()
+        opps = (
+            ordered_query.offset((resolved_page - 1) * resolved_size)
+            .limit(resolved_size)
+            .all()
+        )
+        set_pagination_headers(response, total, resolved_page, resolved_size)
+    else:
+        total = ordered_query.order_by(None).count()
+        opps = ordered_query.limit(LEGACY_PAGE_CAP).all()
+        set_legacy_cap_headers(response, total, len(opps))
 
     provenance = get_provenance_many(
         db,
@@ -373,10 +443,13 @@ def get_opportunities(
         entity_type="opportunity",
         entity_ids=[opp.id for opp in opps],
     )
-    return [
+    results = [
         _opportunity_out(opp, ctx.workspace.id, provenance.get(opp.id, {}))
         for opp in opps
     ]
+    if paginated:
+        return paginated_response(results, total, resolved_page, resolved_size)
+    return results
 
 
 @router.get("/{opportunity_id}", response_model=OpportunityDetailOut)
@@ -582,6 +655,23 @@ def update_opportunity(
         opp_update.model_dump(exclude_unset=True),
         ("expected_close_date", "outcome_at"),
     )
+    expected_version = data.pop("expected_version", None)
+    if ensure_expected_version(
+        opp,
+        expected_version,
+        entity_type="opportunity",
+        changes=data,
+    ):
+        return _opportunity_out(
+            opp,
+            ctx.workspace.id,
+            get_provenance(
+                db,
+                workspace_id=ctx.workspace.id,
+                entity_type="opportunity",
+                entity_id=opp.id,
+            ),
+        )
     if "owner_id" in data:
         data["owner_id"] = validate_assignee(db, ctx, data["owner_id"])
 
@@ -790,6 +880,11 @@ def transition_opportunity_stage(
 ):
     opp = get_opportunity_or_404(db, ctx, opportunity_id)
     ensure_can_update_record(ctx, opp)
+    ensure_expected_version(
+        opp,
+        transition.expected_version,
+        entity_type="opportunity",
+    )
     _record_stage_transition(
         db,
         opp,
@@ -822,6 +917,11 @@ def record_opportunity_outcome(
 ):
     opp = get_opportunity_or_404(db, ctx, opportunity_id)
     ensure_can_update_record(ctx, opp)
+    ensure_expected_version(
+        opp,
+        outcome.expected_version,
+        entity_type="opportunity",
+    )
 
     outcome_aware = ensure_utc(outcome.outcome_at)
     now = datetime.datetime.now(datetime.timezone.utc)
@@ -872,6 +972,59 @@ def record_opportunity_outcome(
             entity_id=opp.id,
         ),
     )
+
+
+@router.post("/{opportunity_id}/restore")
+def restore_opportunity(
+    opportunity_id: int,
+    request: Request,
+    ctx: RequestContext = Depends(require_permission(CRM_DELETE)),
+    db: Session = Depends(get_db),
+):
+    opp = get_archived_or_404(db, Opportunity, ctx.workspace.id, opportunity_id)
+    require_active_company(db, ctx.workspace.id, opp.company_id)
+    require_active_lead(db, ctx.workspace.id, opp.lead_id)
+    previous_deleted_at = opp.deleted_at
+    restore_fields(opp, ctx.user.id)
+    record_history(
+        db,
+        opportunity=opp,
+        event_type="restored",
+        actor_user_id=ctx.user.id,
+        from_stage=opp.stage,
+        to_stage=opp.stage,
+        from_status=opp.status,
+        to_status=opp.status,
+        note="Opportunity restored from the archive.",
+    )
+    record_crm_audit(
+        db,
+        request=request,
+        workspace_id=ctx.workspace.id,
+        actor_user_id=ctx.user.id,
+        action="opportunity.restored",
+        entity_type="opportunity",
+        entity_id=opp.id,
+        changes={"deleted_at": {"from": previous_deleted_at, "to": None}},
+        extra={"soft_delete_restore": True},
+    )
+    db.commit()
+    db.refresh(opp)
+    return {
+        "status": "success",
+        "message": f"Opportunity {opportunity_id} restored.",
+        "restored": True,
+        "record": _opportunity_out(
+            opp,
+            ctx.workspace.id,
+            get_provenance(
+                db,
+                workspace_id=ctx.workspace.id,
+                entity_type="opportunity",
+                entity_id=opp.id,
+            ),
+        ).model_dump(mode="json"),
+    }
 
 
 @router.delete("/{opportunity_id}")

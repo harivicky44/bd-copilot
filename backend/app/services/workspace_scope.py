@@ -115,6 +115,13 @@ def get_opportunity_or_404(
         opportunity.company is None
         or opportunity.company.deleted_at is not None
         or opportunity.company.workspace_id != ctx.workspace.id
+        or (
+            opportunity.lead is not None
+            and (
+                opportunity.lead.deleted_at is not None
+                or opportunity.lead.workspace_id != ctx.workspace.id
+            )
+        )
     ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

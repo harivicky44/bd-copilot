@@ -9,7 +9,7 @@ import json
 from typing import Any, Optional
 
 from fastapi import Request
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from backend.app.models.models import AuditEvent, utcnow
 
@@ -172,15 +172,59 @@ def record_audit_event(
     return event
 
 
+def audit_event_query(
+    db: Session,
+    workspace_id: int,
+    *,
+    actor_user_id: Optional[int] = None,
+    entity_type: Optional[str] = None,
+    entity_id: Optional[int] = None,
+    action: Optional[str] = None,
+    start_utc: Optional[datetime.datetime] = None,
+    end_utc: Optional[datetime.datetime] = None,
+):
+    query = db.query(AuditEvent).options(joinedload(AuditEvent.actor)).filter(
+        AuditEvent.workspace_id == workspace_id
+    )
+    if actor_user_id is not None:
+        query = query.filter(AuditEvent.actor_user_id == actor_user_id)
+    if entity_type:
+        query = query.filter(AuditEvent.entity_type == entity_type)
+    if entity_id is not None:
+        query = query.filter(AuditEvent.entity_id == entity_id)
+    if action:
+        cleaned_action = str(action).strip()[:100]
+        query = query.filter(AuditEvent.action.ilike(f"%{cleaned_action}%"))
+    if start_utc is not None:
+        query = query.filter(AuditEvent.created_at >= start_utc)
+    if end_utc is not None:
+        query = query.filter(AuditEvent.created_at < end_utc)
+    return query
+
+
 def list_audit_events(
     db: Session,
     workspace_id: int,
     *,
     limit: int = 100,
+    actor_user_id: Optional[int] = None,
+    entity_type: Optional[str] = None,
+    entity_id: Optional[int] = None,
+    action: Optional[str] = None,
+    start_utc: Optional[datetime.datetime] = None,
+    end_utc: Optional[datetime.datetime] = None,
 ) -> list[AuditEvent]:
     return (
-        db.query(AuditEvent)
-        .filter(AuditEvent.workspace_id == workspace_id)
+        audit_event_query(
+            db,
+            workspace_id,
+            actor_user_id=actor_user_id,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            action=action,
+            start_utc=start_utc,
+            end_utc=end_utc,
+        )
         .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
         .limit(max(1, min(limit, 500)))
         .all()
@@ -195,16 +239,12 @@ def list_entity_audit_events(
     *,
     limit: int = 100,
 ) -> list[AuditEvent]:
-    return (
-        db.query(AuditEvent)
-        .filter(
-            AuditEvent.workspace_id == workspace_id,
-            AuditEvent.entity_type == entity_type,
-            AuditEvent.entity_id == entity_id,
-        )
-        .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
-        .limit(max(1, min(limit, 500)))
-        .all()
+    return list_audit_events(
+        db,
+        workspace_id,
+        limit=limit,
+        entity_type=entity_type,
+        entity_id=entity_id,
     )
 
 
@@ -224,6 +264,7 @@ def audit_event_dict(event: AuditEvent) -> dict[str, Any]:
         "entity_type": event.entity_type,
         "entity_id": event.entity_id,
         "actor_user_id": event.actor_user_id,
+        "actor_name": event.actor.name if event.actor else None,
         "metadata": metadata,
         "created_at": event.created_at,
     }

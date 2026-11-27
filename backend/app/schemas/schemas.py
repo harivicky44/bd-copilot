@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import List, Optional, Dict, Any
+from typing import Generic, List, Optional, Dict, Any, TypeVar
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
@@ -31,6 +31,16 @@ from backend.app.crm_constants import (
 )
 from backend.app.schemas.common import APIModel as BaseModel
 from backend.app.schemas.team import AuditEventOut
+
+T = TypeVar("T")
+
+
+class PaginatedResponse(BaseModel, Generic[T]):
+    items: List[T]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
 
 # --- USER SCHEMAS ---
 class UserBase(BaseModel):
@@ -89,6 +99,7 @@ class ActivityCreate(BaseModel):
 
 
 class ActivityUpdate(BaseModel):
+    expected_version: Optional[int] = Field(default=None, ge=1)
     activity_type: Optional[str] = None
     channel: Optional[str] = None
     subject: Optional[str] = None
@@ -128,6 +139,9 @@ class ActivityUpdate(BaseModel):
 
 
 class ActivityOut(BaseModel):
+    version: int = 1
+    deleted_at: Optional[datetime] = None
+    deleted_by_user_id: Optional[int] = None
     activity_type: str
     channel: Optional[str] = None
     subject: Optional[str] = None
@@ -240,6 +254,7 @@ class OpportunityCreate(OpportunityBase):
 
 
 class OpportunityUpdate(BaseModel):
+    expected_version: Optional[int] = Field(default=None, ge=1)
     opportunity_type: Optional[str] = None
     subtype: Optional[str] = None
     title: Optional[str] = None
@@ -322,6 +337,9 @@ class OpportunityHistoryOut(BaseModel):
 
 class OpportunityOut(OpportunityBase):
     id: int
+    version: int = 1
+    deleted_at: Optional[datetime] = None
+    deleted_by_user_id: Optional[int] = None
     company_id: int
     lead_id: Optional[int] = None
     owner_id: Optional[int] = None
@@ -343,6 +361,7 @@ class OpportunityOut(OpportunityBase):
 
 class StageTransitionRequest(BaseModel):
     stage: str
+    expected_version: Optional[int] = Field(default=None, ge=1)
     note: Optional[str] = Field(default=None, max_length=500)
 
     @field_validator("stage")
@@ -356,6 +375,7 @@ class StageTransitionRequest(BaseModel):
 
 class OutcomeRequest(BaseModel):
     status: str
+    expected_version: Optional[int] = Field(default=None, ge=1)
     outcome_reason: str = Field(min_length=1, max_length=2000)
     outcome_at: datetime
     final_value: Optional[float] = None
@@ -433,6 +453,7 @@ class TaskCreate(TaskBase):
     owner_id: Optional[int] = None
 
 class TaskUpdate(BaseModel):
+    expected_version: Optional[int] = Field(default=None, ge=1)
     title: Optional[str] = None
     description: Optional[str] = None
     task_type: Optional[str] = None
@@ -480,6 +501,9 @@ class TaskUpdate(BaseModel):
 
 class TaskOut(TaskBase):
     id: int
+    version: int = 1
+    deleted_at: Optional[datetime] = None
+    deleted_by_user_id: Optional[int] = None
     lead_id: Optional[int] = None
     company_id: Optional[int] = None
     opportunity_id: Optional[int] = None
@@ -572,6 +596,7 @@ class LeadCreate(LeadBase):
     allow_duplicate: bool = False
 
 class LeadUpdate(BaseModel):
+    expected_version: Optional[int] = Field(default=None, ge=1)
     first_name: Optional[str] = None
     last_name: Optional[str] = None
     designation: Optional[str] = None
@@ -634,6 +659,9 @@ class LeadUpdate(BaseModel):
 
 class LeadOut(LeadBase):
     id: int
+    version: int = 1
+    deleted_at: Optional[datetime] = None
+    deleted_by_user_id: Optional[int] = None
     company_id: int
     company_name: Optional[str] = None
     company_code: Optional[str] = None
@@ -651,6 +679,11 @@ class LeadOut(LeadBase):
     provenance: Dict[str, str] = Field(default_factory=dict)
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class LeadSummaryOut(BaseModel):
+    total: int
+    stage_counts: Dict[str, int] = Field(default_factory=dict)
 
 
 class LeadDetailOut(LeadOut):
@@ -750,6 +783,7 @@ class CompanyCreate(CompanyBase):
     allow_duplicate: bool = False
 
 class CompanyUpdate(BaseModel):
+    expected_version: Optional[int] = Field(default=None, ge=1)
     company_code: Optional[str] = None
     company_name: Optional[str] = None
     website: Optional[str] = None
@@ -839,6 +873,9 @@ class CompanyUpdate(BaseModel):
 
 class CompanyOut(CompanyBase):
     id: int
+    version: int = 1
+    deleted_at: Optional[datetime] = None
+    deleted_by_user_id: Optional[int] = None
     owner_id: Optional[int] = None
     owner_name: Optional[str] = None
     created_by_user_id: Optional[int] = None
@@ -976,12 +1013,15 @@ class SignalOut(SignalBase):
     company_id: int
     company_name: Optional[str] = None
     provenance: Dict[str, str] = Field(default_factory=dict)
+    deleted_at: Optional[datetime] = None
+    deleted_by_user_id: Optional[int] = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
 
 # --- GOAL SCHEMAS ---
 class GoalBase(BaseModel):
+    version: int = 1
     goal_key: str
     title: str
     description: Optional[str] = None
@@ -1049,6 +1089,7 @@ class GoalCreate(GoalBase):
 
 
 class GoalUpdate(BaseModel):
+    expected_version: Optional[int] = Field(default=None, ge=1)
     title: Optional[str] = None
     description: Optional[str] = None
     target_value: Optional[float] = None
@@ -1320,10 +1361,17 @@ class GlobalSearchResult(BaseModel):
 
 class ImportSummaryResponse(BaseModel):
     success: bool
-    imported_count: int
-    skipped_duplicates_count: int
+    status: str = "completed"
+    preview: bool = False
+    processed_count: int = 0
+    imported_count: int = 0
+    would_import_count: int = 0
+    skipped_duplicates_count: int = 0
+    failed_count: int = 0
     errors: List[str] = []
     warnings: List[str] = []
+    row_errors: List[Dict[str, Any]] = []
+    row_warnings: List[Dict[str, Any]] = []
 
 
 # --- LIFECYCLE / DUPLICATE SCHEMAS ---

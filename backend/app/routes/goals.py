@@ -1,6 +1,6 @@
-from typing import List, Optional
+from typing import List, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -10,8 +10,20 @@ from backend.app.auth.roles import GOALS_MANAGE
 from backend.app.database import get_db
 from backend.app.crm_constants import validate_goal_metric_unit
 from backend.app.models.models import Goal, utcnow
-from backend.app.schemas.schemas import GoalCreate, GoalOut, GoalUpdate
+from backend.app.schemas.schemas import (
+    GoalCreate,
+    GoalOut,
+    GoalUpdate,
+    PaginatedResponse,
+)
 from backend.app.schemas.team import AuditEventOut
+from backend.app.services.concurrency import ensure_expected_version
+from backend.app.services.pagination import (
+    is_paginated_request,
+    normalize_page,
+    paginated_response,
+    set_pagination_headers,
+)
 from backend.app.services.audit_service import (
     audit_changes,
     audit_event_dict,
@@ -98,11 +110,17 @@ def _validate_goal_update(goal: Goal, data: dict) -> None:
         _validate_custom_dates(goal)
 
 
-@router.get("", response_model=List[GoalOut])
+@router.get(
+    "",
+    response_model=Union[List[GoalOut], PaginatedResponse[GoalOut]],
+)
 def get_goals(
+    response: Response,
     include_archived: bool = Query(False),
     owner_id: Optional[int] = Query(None),
     workspace_only: bool = Query(False),
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=100),
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
@@ -111,7 +129,7 @@ def get_goals(
             status_code=403,
             detail="You do not have permission to view another member's individual goals.",
         )
-    return computed_goal_list(
+    goals = computed_goal_list(
         db,
         ctx.workspace.id,
         ctx.user.timezone or "UTC",
@@ -121,6 +139,18 @@ def get_goals(
         can_view_all_individual=GOALS_MANAGE in ctx.permissions,
         workspace_only=workspace_only,
     )
+    if is_paginated_request(page, page_size):
+        resolved_page, resolved_size = normalize_page(page, page_size)
+        total = len(goals)
+        start = (resolved_page - 1) * resolved_size
+        set_pagination_headers(response, total, resolved_page, resolved_size)
+        return paginated_response(
+            goals[start : start + resolved_size],
+            total,
+            resolved_page,
+            resolved_size,
+        )
+    return goals
 
 
 @router.get("/{goal_id}", response_model=GoalOut)
@@ -144,6 +174,7 @@ def create_goal(
         goal_in.model_dump(),
         ("start_date", "end_date"),
     )
+    data.pop("version", None)
     owner_id = _optional_goal_owner(db, ctx, data.pop("owner_user_id", None))
     goal = Goal(
         **data,
@@ -240,6 +271,14 @@ def update_goal(
         goal_update.model_dump(exclude_unset=True),
         ("start_date", "end_date"),
     )
+    expected_version = data.pop("expected_version", None)
+    if ensure_expected_version(
+        goal,
+        expected_version,
+        entity_type="goal",
+        changes=data,
+    ):
+        return _detail(db, ctx, goal)
     if "owner_user_id" in data:
         data["owner_user_id"] = _optional_goal_owner(db, ctx, data["owner_user_id"])
 
@@ -289,6 +328,49 @@ def update_goal(
                 "Edit the existing goal instead."
             ),
         ) from exc
+    db.refresh(goal)
+    return _detail(db, ctx, goal)
+
+
+@router.post("/{goal_id}/restore")
+def restore_goal(
+    goal_id: int,
+    request: Request,
+    expected_version: Optional[int] = Query(None, ge=1),
+    ctx: RequestContext = Depends(require_permission(GOALS_MANAGE)),
+    db: Session = Depends(get_db),
+):
+    goal = (
+        db.query(Goal)
+        .filter(
+            Goal.id == goal_id,
+            Goal.workspace_id == ctx.workspace.id,
+            Goal.is_active.is_(False),
+        )
+        .first()
+    )
+    if goal is None:
+        raise HTTPException(status_code=404, detail="Archived goal not found.")
+    ensure_expected_version(
+        goal,
+        expected_version,
+        entity_type="goal",
+    )
+    goal.is_active = True
+    goal.archived_at = None
+    goal.archived_by_user_id = None
+    record_crm_audit(
+        db,
+        request=request,
+        workspace_id=ctx.workspace.id,
+        actor_user_id=ctx.user.id,
+        action="goal.restored",
+        entity_type="goal",
+        entity_id=goal.id,
+        changes={"is_active": {"from": False, "to": True}},
+        extra={"soft_delete_restore": True},
+    )
+    db.commit()
     db.refresh(goal)
     return _detail(db, ctx, goal)
 

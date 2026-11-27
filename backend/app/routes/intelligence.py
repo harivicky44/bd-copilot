@@ -1,22 +1,35 @@
-from typing import List, Optional
+from typing import List, Optional, Union
 
-from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from sqlalchemy import asc, desc
+from sqlalchemy.orm import Session, joinedload
 
 from backend.app.auth.dependencies import RequestContext, get_current_workspace
 from backend.app.auth.permissions import (
     ensure_can_delete_record,
     ensure_can_update_record,
+    ensure_permission,
     require_permission,
 )
-from backend.app.auth.roles import CRM_CREATE
+from backend.app.auth.roles import CRM_CREATE, CRM_DELETE
 from backend.app.database import get_db
-from backend.app.models.models import Signal
+from backend.app.models.models import Signal, utcnow
 from backend.app.schemas.schemas import (
     IntelligenceCenterResponse,
+    PaginatedResponse,
     SignalCreate,
     SignalOut,
     SignalUpdate,
+)
+from backend.app.services.archive_service import get_archived_or_404
+from backend.app.services.pagination import (
+    LEGACY_PAGE_CAP,
+    is_paginated_request,
+    normalize_page,
+    paginated_response,
+    set_pagination_headers,
+    tie_breaker_order,
+    set_legacy_cap_headers,
 )
 from backend.app.services.audit_service import (
     audit_changes,
@@ -109,30 +122,83 @@ def get_intelligence(
     )
 
 
-@router.get("/signals", response_model=List[SignalOut])
+@router.get(
+    "/signals",
+    response_model=Union[List[SignalOut], PaginatedResponse[SignalOut]],
+)
 def get_signals(
+    response: Response,
     signal_type: Optional[str] = Query(None),
     company_id: Optional[int] = Query(None),
+    sort_by: str = Query("signal_date"),
+    sort_dir: str = Query("desc"),
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=100),
+    archived_only: bool = Query(False),
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
-    query = exclude_archived_parents(scoped_query(db, Signal, ctx), Signal)
+    if archived_only:
+        ensure_permission(ctx, CRM_DELETE)
+        query = (
+            db.query(Signal)
+            .filter(
+                Signal.workspace_id == ctx.workspace.id,
+                Signal.deleted_at.is_not(None),
+            )
+            .options(joinedload(Signal.company))
+        )
+    else:
+        query = exclude_archived_parents(
+            scoped_query(db, Signal, ctx), Signal
+        ).options(joinedload(Signal.company))
     if signal_type:
         query = query.filter(Signal.signal_type.ilike(f"%{signal_type}%"))
     if company_id:
         query = query.filter(Signal.company_id == company_id)
 
-    signals = query.order_by(Signal.signal_date.desc()).all()
+    sort_fields = {
+        "signal_date": Signal.signal_date,
+        "signal_type": Signal.signal_type,
+        "title": Signal.title,
+        "relevance_score": Signal.relevance_score,
+    }
+    sort_column = sort_fields.get(sort_by)
+    if sort_column is None:
+        raise HTTPException(status_code=422, detail="Unsupported signal sort field.")
+    direction = sort_dir.lower()
+    if direction not in {"asc", "desc"}:
+        raise HTTPException(status_code=422, detail="sort_dir must be asc or desc.")
+    ordering = asc(sort_column) if direction == "asc" else desc(sort_column)
+    ordered_query = query.order_by(ordering, tie_breaker_order(Signal.id, direction))
+    paginated = is_paginated_request(page, page_size)
+    if paginated:
+        resolved_page, resolved_size = normalize_page(page, page_size)
+        total = ordered_query.order_by(None).count()
+        signals = (
+            ordered_query.offset((resolved_page - 1) * resolved_size)
+            .limit(resolved_size)
+            .all()
+        )
+        set_pagination_headers(response, total, resolved_page, resolved_size)
+    else:
+        total = ordered_query.order_by(None).count()
+        signals = ordered_query.limit(LEGACY_PAGE_CAP).all()
+        set_legacy_cap_headers(response, total, len(signals))
+
     provenance = get_provenance_many(
         db,
         workspace_id=ctx.workspace.id,
         entity_type="signal",
         entity_ids=[signal.id for signal in signals],
     )
-    return [
+    results = [
         _signal_out(signal, ctx.workspace.id, provenance.get(signal.id, {}))
         for signal in signals
     ]
+    if paginated:
+        return paginated_response(results, total, resolved_page, resolved_size)
+    return results
 
 
 @router.post("/signals", response_model=SignalOut)
@@ -269,6 +335,8 @@ def delete_signal(
     signal = get_scoped_or_404(db, Signal, ctx, signal_id, detail="Signal not found")
     get_company_or_404(db, ctx, signal.company_id)
     ensure_can_delete_record(ctx)
+    signal.deleted_at = utcnow()
+    signal.deleted_by_user_id = ctx.user.id
     record_crm_audit(
         db,
         request=request,
@@ -278,10 +346,56 @@ def delete_signal(
         entity_type="signal",
         entity_id=signal.id,
         changes={"title": {"from": signal.title, "to": None}},
+        extra={"soft_delete": True},
     )
-    db.delete(signal)
     db.commit()
-    return {"status": "success", "message": f"Signal {signal_id} deleted"}
+    return {
+        "status": "success",
+        "message": f"Signal {signal_id} archived. History was preserved.",
+        "soft_delete": True,
+    }
+
+
+@router.post("/signals/{signal_id}/restore")
+def restore_signal(
+    signal_id: int,
+    request: Request,
+    ctx: RequestContext = Depends(require_permission(CRM_DELETE)),
+    db: Session = Depends(get_db),
+):
+    signal = get_archived_or_404(db, Signal, ctx.workspace.id, signal_id)
+    get_company_or_404(db, ctx, signal.company_id)
+    previous_deleted_at = signal.deleted_at
+    signal.deleted_at = None
+    signal.deleted_by_user_id = None
+    record_crm_audit(
+        db,
+        request=request,
+        workspace_id=ctx.workspace.id,
+        actor_user_id=ctx.user.id,
+        action="signal.restored",
+        entity_type="signal",
+        entity_id=signal.id,
+        changes={"deleted_at": {"from": previous_deleted_at, "to": None}},
+        extra={"soft_delete_restore": True},
+    )
+    db.commit()
+    db.refresh(signal)
+    return {
+        "status": "success",
+        "message": f"Signal {signal_id} restored.",
+        "restored": True,
+        "record": _signal_out(
+            signal,
+            ctx.workspace.id,
+            get_provenance(
+                db,
+                workspace_id=ctx.workspace.id,
+                entity_type="signal",
+                entity_id=signal.id,
+            ),
+        ).model_dump(mode="json"),
+    }
 
 
 @router.get("/search")

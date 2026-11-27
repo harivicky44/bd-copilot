@@ -1,16 +1,17 @@
-from typing import List, Optional
+from typing import List, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import asc, desc, or_
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from sqlalchemy import asc, desc, func, or_
+from sqlalchemy.orm import Session, joinedload
 
 from backend.app.auth.dependencies import RequestContext, get_current_workspace
 from backend.app.auth.permissions import (
     ensure_can_delete_record,
     ensure_can_update_record,
+    ensure_permission,
     require_permission,
 )
-from backend.app.auth.roles import CRM_CREATE
+from backend.app.auth.roles import CRM_CREATE, CRM_DELETE
 from backend.app.crm_constants import (
     COMPANY_PRIORITIES,
     COMPANY_RELATIONSHIP_STATUSES,
@@ -19,6 +20,7 @@ from backend.app.crm_constants import (
 from backend.app.database import get_db
 from backend.app.models.models import Activity, Company, Lead, Opportunity, Signal
 from backend.app.schemas.schemas import (
+    PaginatedResponse,
     ActivityOut,
     CompanyCreate,
     CompanyDetailOut,
@@ -31,6 +33,20 @@ from backend.app.schemas.schemas import (
     OpportunityOut,
 )
 from backend.app.schemas.team import AuditEventOut
+from backend.app.services.archive_service import (
+    get_archived_or_404,
+    restore_fields,
+)
+from backend.app.services.concurrency import ensure_expected_version
+from backend.app.services.pagination import (
+    LEGACY_PAGE_CAP,
+    is_paginated_request,
+    normalize_page,
+    paginated_response,
+    set_pagination_headers,
+    tie_breaker_order,
+    set_legacy_cap_headers,
+)
 from backend.app.services.audit_service import (
     audit_changes,
     audit_event_dict,
@@ -126,8 +142,12 @@ def _validate_company_filter(value: str, allowed: frozenset[str], label: str) ->
     return cleaned
 
 
-@router.get("", response_model=List[CompanyOut])
+@router.get(
+    "",
+    response_model=Union[List[CompanyOut], PaginatedResponse[CompanyOut]],
+)
 def get_companies(
+    response: Response,
     priority: Optional[str] = Query(None, description="Filter by priority"),
     relationship_status: Optional[str] = Query(None, description="Filter by status"),
     country: Optional[str] = Query(None, description="Filter by country"),
@@ -135,10 +155,30 @@ def get_companies(
     search: Optional[str] = Query(None, description="Search by name or code"),
     sort_by: str = Query("updated_at"),
     sort_dir: str = Query("desc"),
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=100),
+    archived_only: bool = Query(False),
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
-    query = scoped_query(db, Company, ctx)
+    if archived_only:
+        ensure_permission(ctx, CRM_DELETE)
+        query = (
+            db.query(Company)
+            .filter(
+                Company.workspace_id == ctx.workspace.id,
+                Company.deleted_at.is_not(None),
+            )
+            .options(
+                joinedload(Company.owner),
+                joinedload(Company.created_by_user),
+            )
+        )
+    else:
+        query = scoped_query(db, Company, ctx).options(
+            joinedload(Company.owner),
+            joinedload(Company.created_by_user),
+        )
 
     if priority:
         priority_clean = _validate_company_filter(priority, COMPANY_PRIORITIES, "Priority")
@@ -184,13 +224,65 @@ def get_companies(
     if direction not in {"asc", "desc"}:
         raise HTTPException(status_code=422, detail="sort_dir must be asc or desc.")
     ordering = asc(sort_column) if direction == "asc" else desc(sort_column)
-    companies = query.order_by(ordering, Company.id.asc()).all()
+    ordered_query = query.order_by(
+        ordering, tie_breaker_order(Company.id, direction)
+    )
+    paginated = is_paginated_request(page, page_size)
+    if paginated:
+        resolved_page, resolved_size = normalize_page(page, page_size)
+        total = ordered_query.order_by(None).count()
+        companies = (
+            ordered_query.offset((resolved_page - 1) * resolved_size)
+            .limit(resolved_size)
+            .all()
+        )
+        set_pagination_headers(response, total, resolved_page, resolved_size)
+    else:
+        total = ordered_query.order_by(None).count()
+        companies = ordered_query.limit(LEGACY_PAGE_CAP).all()
+        set_legacy_cap_headers(response, total, len(companies))
+
+    company_ids = [company.id for company in companies]
+    lead_counts = {}
+    opportunity_counts = {}
+    signal_counts = {}
+    if company_ids:
+        lead_counts = dict(
+            db.query(Lead.company_id, func.count(Lead.id))
+            .filter(
+                Lead.workspace_id == ctx.workspace.id,
+                Lead.company_id.in_(company_ids),
+                Lead.deleted_at.is_(None),
+            )
+            .group_by(Lead.company_id)
+            .all()
+        )
+        opportunity_counts = dict(
+            db.query(Opportunity.company_id, func.count(Opportunity.id))
+            .filter(
+                Opportunity.workspace_id == ctx.workspace.id,
+                Opportunity.company_id.in_(company_ids),
+                Opportunity.status == "Active",
+                Opportunity.deleted_at.is_(None),
+            )
+            .group_by(Opportunity.company_id)
+            .all()
+        )
+        signal_counts = dict(
+            db.query(Signal.company_id, func.count(Signal.id))
+            .filter(
+                Signal.workspace_id == ctx.workspace.id,
+                Signal.company_id.in_(company_ids),
+            )
+            .group_by(Signal.company_id)
+            .all()
+        )
 
     provenance = get_provenance_many(
         db,
         workspace_id=ctx.workspace.id,
         entity_type="company",
-        entity_ids=[company.id for company in companies],
+        entity_ids=company_ids,
     )
     results = []
     for company in companies:
@@ -199,30 +291,12 @@ def get_companies(
             ctx.workspace.id,
             provenance.get(company.id, {}),
         )
-        c_out.decision_makers_count = (
-            db.query(Lead)
-            .filter(
-                Lead.workspace_id == ctx.workspace.id,
-                Lead.company_id == company.id,
-                Lead.deleted_at.is_(None),
-            )
-            .count()
-        )
-        c_out.active_opportunities_count = (
-            db.query(Opportunity)
-            .filter(
-                Opportunity.workspace_id == ctx.workspace.id,
-                Opportunity.company_id == company.id,
-                Opportunity.status == "Active",
-            )
-            .count()
-        )
-        c_out.signals_count = (
-            db.query(Signal)
-            .filter(Signal.workspace_id == ctx.workspace.id, Signal.company_id == company.id)
-            .count()
-        )
+        c_out.decision_makers_count = lead_counts.get(company.id, 0)
+        c_out.active_opportunities_count = opportunity_counts.get(company.id, 0)
+        c_out.signals_count = signal_counts.get(company.id, 0)
         results.append(c_out)
+    if paginated:
+        return paginated_response(results, total, resolved_page, resolved_size)
     return results
 
 
@@ -539,6 +613,23 @@ def update_company(
     ensure_can_update_record(ctx, comp)
 
     changes_data = update_data.model_dump(exclude_unset=True)
+    expected_version = changes_data.pop("expected_version", None)
+    if ensure_expected_version(
+        comp,
+        expected_version,
+        entity_type="company",
+        changes=changes_data,
+    ):
+        return _company_out(
+            comp,
+            ctx.workspace.id,
+            get_provenance(
+                db,
+                workspace_id=ctx.workspace.id,
+                entity_type="company",
+                entity_id=comp.id,
+            ),
+        )
     allow_duplicate = bool(changes_data.pop("allow_duplicate", False))
     if "owner_id" in changes_data:
         changes_data["owner_id"] = validate_assignee(
@@ -641,6 +732,77 @@ def update_company(
     )
 
 
+@router.post("/{company_id}/restore")
+def restore_company(
+    company_id: int,
+    request: Request,
+    allow_duplicate: bool = Query(False),
+    ctx: RequestContext = Depends(require_permission(CRM_DELETE)),
+    db: Session = Depends(get_db),
+):
+    comp = get_archived_or_404(db, Company, ctx.workspace.id, company_id)
+    duplicate_check = find_company_duplicates(
+        db,
+        ctx.workspace.id,
+        company_name=comp.company_name,
+        website=comp.website,
+        company_code=comp.company_code,
+        linkedin_url=comp.linkedin_url,
+    )
+    if duplicate_check["exact_matches"] and not allow_duplicate:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": (
+                    "An active company now matches this archived record. "
+                    "Rename or merge the active record, or resubmit with "
+                    "allow_duplicate=true after review."
+                ),
+                "duplicate_check": duplicate_check,
+            },
+        )
+    previous_deleted_at = comp.deleted_at
+    restore_fields(comp, ctx.user.id)
+    record_crm_audit(
+        db,
+        request=request,
+        workspace_id=ctx.workspace.id,
+        actor_user_id=ctx.user.id,
+        action="company.restored",
+        entity_type="company",
+        entity_id=comp.id,
+        changes={"deleted_at": {"from": previous_deleted_at, "to": None}},
+        extra={
+            "soft_delete_restore": True,
+            "linked_leads_restored": 0,
+            "note": (
+                "Archived leads remain archived and require individual restore."
+            ),
+        },
+    )
+    db.commit()
+    db.refresh(comp)
+    return {
+        "status": "success",
+        "message": (
+            f"Company {company_id} restored. Linked leads remain archived and "
+            "must be restored individually."
+        ),
+        "restored": True,
+        "linked_leads_restored": 0,
+        "record": _company_out(
+            comp,
+            ctx.workspace.id,
+            get_provenance(
+                db,
+                workspace_id=ctx.workspace.id,
+                entity_type="company",
+                entity_id=comp.id,
+            ),
+        ).model_dump(mode="json"),
+    }
+
+
 @router.delete("/{company_id}")
 def delete_company(
     company_id: int,
@@ -669,6 +831,30 @@ def delete_company(
         )
 
     lead_ids = soft_delete_company(db, comp, ctx.user.id)
+    if lead_ids:
+        archived_leads = (
+            db.query(Lead)
+            .filter(
+                Lead.workspace_id == ctx.workspace.id,
+                Lead.id.in_(lead_ids),
+            )
+            .all()
+        )
+        for lead in archived_leads:
+            record_crm_audit(
+                db,
+                request=request,
+                workspace_id=ctx.workspace.id,
+                actor_user_id=ctx.user.id,
+                action="lead.deleted",
+                entity_type="lead",
+                entity_id=lead.id,
+                changes={"full_name": {"from": lead.full_name, "to": None}},
+                extra={
+                    "soft_delete": True,
+                    "cascade_from_company_id": comp.id,
+                },
+            )
     record_crm_audit(
         db,
         request=request,

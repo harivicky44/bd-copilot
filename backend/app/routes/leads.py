@@ -1,20 +1,23 @@
-from typing import List, Optional
+from typing import List, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import asc, desc, or_
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from sqlalchemy import asc, desc, func, or_
+from sqlalchemy.orm import Session, contains_eager, joinedload
 
 from backend.app.auth.dependencies import RequestContext, get_current_workspace
 from backend.app.auth.permissions import (
     ensure_can_delete_record,
     ensure_can_update_record,
+    ensure_permission,
     require_permission,
 )
-from backend.app.auth.roles import CRM_CREATE
+from backend.app.auth.roles import CRM_CREATE, CRM_DELETE
 from backend.app.crm_constants import LEAD_STAGES, clean_optional_text
 from backend.app.database import get_db
 from backend.app.models.models import Activity, Company, Lead, Opportunity, Task
 from backend.app.schemas.schemas import (
+    LeadSummaryOut,
+    PaginatedResponse,
     ActivityOut,
     DeletionImpact,
     DuplicateCheckResponse,
@@ -27,6 +30,21 @@ from backend.app.schemas.schemas import (
     TaskOut,
 )
 from backend.app.schemas.team import AuditEventOut
+from backend.app.services.archive_service import (
+    get_archived_or_404,
+    require_active_company,
+    restore_fields,
+)
+from backend.app.services.concurrency import ensure_expected_version
+from backend.app.services.pagination import (
+    LEGACY_PAGE_CAP,
+    is_paginated_request,
+    normalize_page,
+    paginated_response,
+    set_pagination_headers,
+    tie_breaker_order,
+    set_legacy_cap_headers,
+)
 from backend.app.services.audit_service import (
     audit_changes,
     audit_event_dict,
@@ -120,8 +138,12 @@ def _lead_duplicate_conflict(check: dict) -> HTTPException:
     )
 
 
-@router.get("", response_model=List[LeadOut])
+@router.get(
+    "",
+    response_model=Union[List[LeadOut], PaginatedResponse[LeadOut]],
+)
 def get_leads(
+    response: Response,
     stage: Optional[str] = Query(None, description="Filter by relationship stage"),
     country: Optional[str] = Query(None, description="Filter by company country"),
     company_id: Optional[int] = Query(None, description="Filter by company ID"),
@@ -130,17 +152,41 @@ def get_leads(
     search: Optional[str] = Query(None, description="Search by name, title, company"),
     sort_by: str = Query("updated_at"),
     sort_dir: str = Query("desc"),
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=100),
+    archived_only: bool = Query(False),
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
-    query = (
-        scoped_query(db, Lead, ctx)
-        .join(Company, Lead.company_id == Company.id)
-        .filter(
-            Company.workspace_id == ctx.workspace.id,
-            Company.deleted_at.is_(None),
+    if archived_only:
+        ensure_permission(ctx, CRM_DELETE)
+        query = (
+            db.query(Lead)
+            .join(Company, Lead.company_id == Company.id)
+            .filter(
+                Lead.workspace_id == ctx.workspace.id,
+                Lead.deleted_at.is_not(None),
+            )
+            .options(
+                contains_eager(Lead.company),
+                joinedload(Lead.owner),
+                joinedload(Lead.created_by_user),
+            )
         )
-    )
+    else:
+        query = (
+            scoped_query(db, Lead, ctx)
+            .join(Company, Lead.company_id == Company.id)
+            .filter(
+                Company.workspace_id == ctx.workspace.id,
+                Company.deleted_at.is_(None),
+            )
+            .options(
+                contains_eager(Lead.company),
+                joinedload(Lead.owner),
+                joinedload(Lead.created_by_user),
+            )
+        )
 
     if stage and stage.lower() != "all":
         query = query.filter(Lead.relationship_stage == _canonical_stage(stage))
@@ -179,13 +225,62 @@ def get_leads(
     if direction not in {"asc", "desc"}:
         raise HTTPException(status_code=422, detail="sort_dir must be asc or desc.")
     ordering = asc(sort_column) if direction == "asc" else desc(sort_column)
-    leads = query.order_by(ordering, Lead.id.asc()).all()
+    ordered_query = query.order_by(ordering, tie_breaker_order(Lead.id, direction))
+    if is_paginated_request(page, page_size):
+        resolved_page, resolved_size = normalize_page(page, page_size)
+        total = ordered_query.order_by(None).count()
+        leads = (
+            ordered_query.offset((resolved_page - 1) * resolved_size)
+            .limit(resolved_size)
+            .all()
+        )
+        set_pagination_headers(response, total, resolved_page, resolved_size)
+    else:
+        total = ordered_query.order_by(None).count()
+        leads = ordered_query.limit(LEGACY_PAGE_CAP).all()
+        set_legacy_cap_headers(response, total, len(leads))
+
+    lead_ids = [lead.id for lead in leads]
+    activity_counts = {}
+    task_counts = {}
+    opportunity_counts = {}
+    if lead_ids:
+        activity_counts = dict(
+            db.query(Activity.lead_id, func.count(Activity.id))
+            .filter(
+                Activity.workspace_id == ctx.workspace.id,
+                Activity.lead_id.in_(lead_ids),
+                Activity.deleted_at.is_(None),
+            )
+            .group_by(Activity.lead_id)
+            .all()
+        )
+        task_counts = dict(
+            db.query(Task.lead_id, func.count(Task.id))
+            .filter(
+                Task.workspace_id == ctx.workspace.id,
+                Task.lead_id.in_(lead_ids),
+                Task.deleted_at.is_(None),
+            )
+            .group_by(Task.lead_id)
+            .all()
+        )
+        opportunity_counts = dict(
+            db.query(Opportunity.lead_id, func.count(Opportunity.id))
+            .filter(
+                Opportunity.workspace_id == ctx.workspace.id,
+                Opportunity.lead_id.in_(lead_ids),
+                Opportunity.deleted_at.is_(None),
+            )
+            .group_by(Opportunity.lead_id)
+            .all()
+        )
 
     provenance = get_provenance_many(
         db,
         workspace_id=ctx.workspace.id,
         entity_type="lead",
-        entity_ids=[lead.id for lead in leads],
+        entity_ids=lead_ids,
     )
     results = []
     for lead in leads:
@@ -195,25 +290,13 @@ def get_leads(
             else None
         )
         lead_out = _lead_out(lead, company, provenance.get(lead.id, {}))
-        lead_out.activities_count = (
-            db.query(Activity)
-            .filter(Activity.workspace_id == ctx.workspace.id, Activity.lead_id == lead.id)
-            .count()
-        )
-        lead_out.tasks_count = (
-            db.query(Task)
-            .filter(Task.workspace_id == ctx.workspace.id, Task.lead_id == lead.id)
-            .count()
-        )
-        lead_out.opportunities_count = (
-            db.query(Opportunity)
-            .filter(
-                Opportunity.workspace_id == ctx.workspace.id,
-                Opportunity.lead_id == lead.id,
-            )
-            .count()
-        )
+        lead_out.activities_count = activity_counts.get(lead.id, 0)
+        lead_out.tasks_count = task_counts.get(lead.id, 0)
+        lead_out.opportunities_count = opportunity_counts.get(lead.id, 0)
         results.append(lead_out)
+    if is_paginated_request(page, page_size):
+        resolved_page, resolved_size = normalize_page(page, page_size)
+        return paginated_response(results, total, resolved_page, resolved_size)
     return results
 
 
@@ -237,6 +320,35 @@ def check_lead_duplicates(
             company_id=company_id,
             exclude_id=exclude_id,
         )
+    )
+
+
+@router.get("/summary", response_model=LeadSummaryOut)
+def get_lead_summary(
+    ctx: RequestContext = Depends(get_current_workspace),
+    db: Session = Depends(get_db),
+):
+    base_query = (
+        scoped_query(db, Lead, ctx)
+        .join(Company, Lead.company_id == Company.id)
+        .filter(
+            Company.workspace_id == ctx.workspace.id,
+            Company.deleted_at.is_(None),
+        )
+    )
+    total = base_query.order_by(None).count()
+    rows = (
+        base_query.with_entities(Lead.relationship_stage, func.count(Lead.id))
+        .group_by(Lead.relationship_stage)
+        .all()
+    )
+    return LeadSummaryOut(
+        total=total,
+        stage_counts={
+            _canonical_stage(stage): count
+            for stage, count in rows
+            if stage
+        },
     )
 
 
@@ -508,6 +620,23 @@ def update_lead(
         update_data.model_dump(exclude_unset=True),
         ("next_follow_up_at",),
     )
+    expected_version = data.pop("expected_version", None)
+    if ensure_expected_version(lead, expected_version, entity_type="lead", changes=data):
+        company = (
+            lead.company
+            if lead.company and lead.company.workspace_id == ctx.workspace.id
+            else None
+        )
+        return _lead_out(
+            lead,
+            company,
+            get_provenance(
+                db,
+                workspace_id=ctx.workspace.id,
+                entity_type="lead",
+                entity_id=lead.id,
+            ),
+        )
     allow_duplicate = bool(data.pop("allow_duplicate", False))
     if "owner_id" in data:
         data["owner_id"] = validate_assignee(db, ctx, data["owner_id"])
@@ -626,6 +755,73 @@ def update_lead(
             entity_id=lead.id,
         ),
     )
+
+
+@router.post("/{lead_id}/restore")
+def restore_lead(
+    lead_id: int,
+    request: Request,
+    allow_duplicate: bool = Query(False),
+    ctx: RequestContext = Depends(require_permission(CRM_DELETE)),
+    db: Session = Depends(get_db),
+):
+    lead = get_archived_or_404(db, Lead, ctx.workspace.id, lead_id)
+    require_active_company(db, ctx.workspace.id, lead.company_id)
+    duplicate_check = find_lead_duplicates(
+        db,
+        ctx.workspace.id,
+        email=lead.email,
+        linkedin_url=lead.linkedin_url,
+        full_name=lead.full_name,
+        company_id=lead.company_id,
+        exclude_id=lead.id,
+    )
+    if duplicate_check["exact_matches"] and not allow_duplicate:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": (
+                    "An active lead now matches this archived record. "
+                    "Review the duplicate or resubmit with allow_duplicate=true."
+                ),
+                "duplicate_check": duplicate_check,
+            },
+        )
+    previous_deleted_at = lead.deleted_at
+    restore_fields(lead, ctx.user.id)
+    record_crm_audit(
+        db,
+        request=request,
+        workspace_id=ctx.workspace.id,
+        actor_user_id=ctx.user.id,
+        action="lead.restored",
+        entity_type="lead",
+        entity_id=lead.id,
+        changes={"deleted_at": {"from": previous_deleted_at, "to": None}},
+        extra={"soft_delete_restore": True},
+    )
+    db.commit()
+    db.refresh(lead)
+    company = (
+        lead.company
+        if lead.company and lead.company.workspace_id == ctx.workspace.id
+        else None
+    )
+    return {
+        "status": "success",
+        "message": f"Lead {lead_id} restored.",
+        "restored": True,
+        "record": _lead_out(
+            lead,
+            company,
+            get_provenance(
+                db,
+                workspace_id=ctx.workspace.id,
+                entity_type="lead",
+                entity_id=lead.id,
+            ),
+        ).model_dump(mode="json"),
+    }
 
 
 @router.delete("/{lead_id}")

@@ -120,6 +120,16 @@ class SettingsPage {
       }));
     }
 
+    if (AppState.can('crm.delete')) {
+      cards.push(this.settingsCard({
+        icon: '♻️',
+        title: 'Archived Records',
+        description: 'Review soft-deleted records and restore them deliberately. Archived history is retained.',
+        action: 'Review archive',
+        onclick: 'SettingsPage.openArchiveDrawer()',
+      }));
+    }
+
     container.innerHTML = `
       <div class="page-header-block">
         <h1 class="page-main-title">Workspace Settings</h1>
@@ -262,14 +272,22 @@ class SettingsPage {
           throw new Error('Goal targets must be greater than zero.');
         }
         if (value !== original) {
-          await ApiService.updateGoal(parseInt(input.dataset.goalId, 10), { target_value: value });
+          const goal = (SettingsPage.currentSettings.business_goals || []).find(
+            (item) => item.id === parseInt(input.dataset.goalId, 10)
+          );
+          await ApiService.updateGoal(parseInt(input.dataset.goalId, 10), {
+            target_value: value,
+            ...expectedVersion(goal),
+          });
         }
       }
       DrawerManager.close();
       Toast.show('Business goals updated.', 'success');
       await SettingsPage.render(App.workspaceContainer());
     } catch (error) {
-      Toast.show(error.message || 'Unable to update goals.', 'error');
+      if (!showVersionConflict(error, () => SettingsPage.render(App.workspaceContainer()))) {
+        Toast.show(error.message || 'Unable to update goals.', 'error');
+      }
     }
   }
 
@@ -467,14 +485,25 @@ class SettingsPage {
               <h4 style="font-size: 13px; font-weight: 700; margin-bottom: 6px;">Import Companies (CSV)</h4>
               <p style="font-size: 11px; color: var(--text-muted); margin-bottom: 8px;">Duplicate checks cover website, LinkedIn URL and company code. Maximum file size is 2 MB.</p>
               <input type="file" id="import-comp-file" accept=".csv" class="form-input" style="font-size: 11px; padding: 4px;" />
-              <button class="btn btn-sm btn-primary" style="margin-top: 8px;" onclick="SettingsPage.handleImport('companies')">Upload & Import</button>
+              <label style="display: flex; gap: 6px; align-items: center; font-size: 11px; color: var(--text-muted); margin-top: 8px;">
+                <input type="checkbox" id="import-allow-duplicates" /> Allow exact duplicates deliberately
+              </label>
+              <div style="display: flex; gap: 8px; margin-top: 8px;">
+                <button class="btn btn-sm btn-secondary" onclick="SettingsPage.handleImport('companies', true)">Preview</button>
+                <button class="btn btn-sm btn-primary" onclick="SettingsPage.handleImport('companies', false)">Upload & Import</button>
+              </div>
+              <div id="import-result-box-companies" style="margin-top: 10px;"></div>
             </div>
 
             <div class="card" style="padding: 14px;">
               <h4 style="font-size: 13px; font-weight: 700; margin-bottom: 6px;">Import Leads & Contacts (CSV)</h4>
               <p style="font-size: 11px; color: var(--text-muted); margin-bottom: 8px;">Duplicate checks cover LinkedIn URL and email address. Rows with invalid data are reported, not silently linked.</p>
               <input type="file" id="import-lead-file" accept=".csv" class="form-input" style="font-size: 11px; padding: 4px;" />
-              <button class="btn btn-sm btn-primary" style="margin-top: 8px;" onclick="SettingsPage.handleImport('leads')">Upload & Import</button>
+              <div style="display: flex; gap: 8px; margin-top: 8px;">
+                <button class="btn btn-sm btn-secondary" onclick="SettingsPage.handleImport('leads', true)">Preview</button>
+                <button class="btn btn-sm btn-primary" onclick="SettingsPage.handleImport('leads', false)">Upload & Import</button>
+              </div>
+              <div id="import-result-box-leads" style="margin-top: 10px;"></div>
             </div>
           ` : ''}
 
@@ -494,25 +523,252 @@ class SettingsPage {
     });
   }
 
-  static async handleImport(type) {
+  static archiveState = {
+    entity: 'company',
+    page: 1,
+    page_size: 25,
+    total: 0,
+    total_pages: 0,
+  };
+  static archiveLoadToken = 0;
+
+  static archiveEntityLabel(entity) {
+    return {
+      company: 'Companies',
+      lead: 'Leads',
+      opportunity: 'Opportunities',
+      task: 'Tasks',
+      activity: 'Activities',
+      goal: 'Goals',
+      signal: 'Signals',
+    }[entity] || entity;
+  }
+
+  static openArchiveDrawer() {
+    if (!AppState.can('crm.delete')) {
+      Toast.show('Your role cannot restore archived records.', 'error');
+      return;
+    }
+    DrawerManager.open({
+      title: 'Archived records',
+      contentHtml: `
+        <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 12px;">
+          Archived records are excluded from normal CRM lists. Restoring preserves the record ID, history and workspace ownership. Parent records may need to be restored first.
+        </p>
+        <div style="display: flex; gap: 10px; align-items: end; margin-bottom: 12px;">
+          <div class="form-group" style="margin: 0; min-width: 180px;">
+            <label class="form-label">Record type</label>
+            <select id="archive-entity" class="form-select" onchange="SettingsPage.changeArchiveEntity(this.value)">
+              ${['company', 'lead', 'opportunity', 'task', 'activity', 'goal', 'signal'].map((entity) => `<option value="${entity}" ${SettingsPage.archiveState.entity === entity ? 'selected' : ''}>${SettingsPage.archiveEntityLabel(entity)}</option>`).join('')}
+            </select>
+          </div>
+          <button class="btn btn-secondary" type="button" onclick="SettingsPage.loadArchivedRecords()">Refresh</button>
+        </div>
+        <div id="archive-record-list">
+          <p style="font-size: 12px; color: var(--text-muted);">Loading archived records...</p>
+        </div>
+      `,
+    });
+    SettingsPage.loadArchivedRecords();
+  }
+
+  static changeArchiveEntity(entity) {
+    SettingsPage.archiveState.entity = entity;
+    SettingsPage.archiveState.page = 1;
+    SettingsPage.loadArchivedRecords();
+  }
+
+  static async fetchArchived(entity, page, pageSize) {
+    if (entity === 'company') {
+      return ApiService.getCompanies({ archived_only: 'true', page, page_size: pageSize });
+    }
+    if (entity === 'lead') {
+      return ApiService.getLeads({ archived_only: 'true', page, page_size: pageSize });
+    }
+    if (entity === 'opportunity') {
+      return ApiService.getOpportunities({ archived_only: 'true', page, page_size: pageSize });
+    }
+    if (entity === 'task') {
+      return ApiService.getTasks({ archived_only: 'true', page, page_size: pageSize });
+    }
+    if (entity === 'activity') {
+      return ApiService.getActivities({ archived_only: 'true', page, page_size: pageSize });
+    }
+    if (entity === 'signal') {
+      return ApiService.getSignals({ archived_only: 'true', page, page_size: pageSize });
+    }
+    const goals = await ApiService.getGoals({ include_archived: 'true', workspace_only: 'true' });
+    const archived = goals.filter((goal) => goal.status === 'archived');
+    const total = archived.length;
+    return {
+      items: archived.slice((page - 1) * pageSize, page * pageSize),
+      total,
+      page,
+      page_size: pageSize,
+      total_pages: total ? Math.ceil(total / pageSize) : 0,
+    };
+  }
+
+  static archiveName(entity, item) {
+    if (entity === 'company') return item.company_name || `Company #${item.id}`;
+    if (entity === 'lead') {
+      return (
+        item.full_name ||
+        [item.first_name, item.last_name].filter(Boolean).join(' ') ||
+        `Lead #${item.id}`
+      );
+    }
+    return (
+      item.title ||
+      item.description ||
+      item.full_name ||
+      item.company_name ||
+      `${SettingsPage.archiveEntityLabel(entity).replace(/s$/, '')} #${item.id}`
+    );
+  }
+
+  static async loadArchivedRecords() {
+    const box = document.getElementById('archive-record-list');
+    if (!box) return;
+    const loadToken = ++SettingsPage.archiveLoadToken;
+    const { entity, page, page_size: pageSize } = SettingsPage.archiveState;
+    box.innerHTML = '<p style="font-size: 12px; color: var(--text-muted);">Loading archived records...</p>';
+    try {
+      const result = await SettingsPage.fetchArchived(entity, page, pageSize);
+      if (loadToken !== SettingsPage.archiveLoadToken) return;
+      const items = ApiService.items(result);
+      SettingsPage.archiveState = {
+        entity,
+        page: result.page || page,
+        page_size: result.page_size || pageSize,
+        total: result.total || 0,
+        total_pages: result.total_pages || 0,
+      };
+      if (!items.length) {
+        box.innerHTML = '<p style="font-size: 12px; color: var(--text-muted);">No archived records of this type.</p>';
+        return;
+      }
+      box.innerHTML = `
+        <div class="team-table-scroll">
+          <table class="data-table">
+            <thead><tr><th>Record</th><th>Archived</th><th style="text-align: right;">Action</th></tr></thead>
+            <tbody>
+              ${items.map((item) => `
+                <tr>
+                  <td><strong>${escapeHtml(SettingsPage.archiveName(entity, item))}</strong><div style="font-size: 10px; color: var(--text-muted);">#${item.id}</div></td>
+                  <td style="font-size: 11px; color: var(--text-muted);">${escapeHtml(formatDateTime(item.archived_at || item.deleted_at || item.updated_at || null))}</td>
+                  <td style="text-align: right;"><button class="btn btn-sm btn-secondary" type="button" onclick="SettingsPage.confirmRestoreArchived('${escapeHtml(entity)}', ${item.id})">Restore</button></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+        ${PaginationComponent.render(SettingsPage.archiveState, 'SettingsPage.goToArchivePage', 'SettingsPage.changeArchivePageSize')}
+      `;
+    } catch (error) {
+      if (loadToken !== SettingsPage.archiveLoadToken) return;
+      box.innerHTML = `<p style="font-size: 12px; color: #DC2626;">${escapeHtml(error.message || 'Unable to load archived records.')}</p>`;
+    }
+  }
+
+  static goToArchivePage(page) {
+    SettingsPage.archiveState.page = Math.max(1, Number(page || 1));
+    SettingsPage.loadArchivedRecords();
+  }
+
+  static changeArchivePageSize(size) {
+    SettingsPage.archiveState.page_size = Number(size || 25);
+    SettingsPage.archiveState.page = 1;
+    SettingsPage.loadArchivedRecords();
+  }
+
+  static confirmRestoreArchived(entity, recordId) {
+    const label = SettingsPage.archiveEntityLabel(entity).replace(/s$/, '');
+    ModalManager.open({
+      title: `Restore ${label}`,
+      contentHtml: `
+        <p style="font-size: 12px; color: var(--text-muted); line-height: 1.5;">
+          Restore ${escapeHtml(label)} #${recordId}? Existing IDs and audit history are preserved.
+          ${entity === 'company' ? 'Linked leads remain archived and must be restored individually.' : ''}
+        </p>
+        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px;">
+          <button class="btn btn-secondary" type="button" onclick="ModalManager.close()">Cancel</button>
+          <button class="btn btn-primary" type="button" onclick="SettingsPage.restoreArchived('${escapeHtml(entity)}', ${recordId})">Restore record</button>
+        </div>
+      `,
+    });
+  }
+
+  static async restoreArchived(entity, recordId) {
+    const calls = {
+      company: (id) => ApiService.restoreCompany(id),
+      lead: (id) => ApiService.restoreLead(id),
+      opportunity: (id) => ApiService.restoreOpportunity(id),
+      task: (id) => ApiService.restoreTask(id),
+      activity: (id) => ApiService.restoreActivity(id),
+      goal: (id) => ApiService.restoreGoal(id),
+      signal: (id) => ApiService.restoreSignal(id),
+    };
+    try {
+      await calls[entity](recordId);
+      ModalManager.close();
+      Toast.show('Record restored.', 'success');
+      await SettingsPage.loadArchivedRecords();
+      await SettingsPage.render(App.workspaceContainer());
+    } catch (error) {
+      if (!showVersionConflict(error, () => SettingsPage.loadArchivedRecords())) {
+        Toast.show(error.message || 'Unable to restore the record.', 'error');
+      }
+    }
+  }
+
+  static async handleImport(type, preview = false) {
     if (!AppState.can('crm.import')) {
       Toast.show('Your role cannot import records.', 'error');
       return;
     }
     const fileInput = document.getElementById(type === 'companies' ? 'import-comp-file' : 'import-lead-file');
+    const resultBox = document.getElementById(`import-result-box-${type}`);
     if (!fileInput || !fileInput.files[0]) {
       Toast.show('Please select a CSV file first.', 'error');
       return;
     }
+    const allowDuplicates = Boolean(document.getElementById('import-allow-duplicates')?.checked);
+    if (resultBox) resultBox.innerHTML = '<p style="font-size: 11px; color: var(--text-muted);">Reading and validating CSV...</p>';
 
     try {
-      const res = await ApiService.importFile(type, fileInput.files[0]);
-      const errors = res.errors && res.errors.length ? ` ${res.errors.length} row error(s) reported.` : '';
-      const warnings = res.warnings && res.warnings.length ? ` ${res.warnings.length} possible duplicate warning(s).` : '';
-      Toast.show(`Import complete. Imported: ${res.imported_count}, skipped duplicates: ${res.skipped_duplicates_count}.${errors}${warnings}`, 'success');
-      DrawerManager.close();
+      const res = await ApiService.importFile(type, fileInput.files[0], {
+        preview,
+        allowDuplicates,
+      });
+      const summary = preview
+        ? `Preview: ${res.would_import_count || 0} ready, ${res.skipped_duplicates_count || 0} duplicate(s), ${res.failed_count || 0} failed row(s).`
+        : `Import ${res.success ? 'complete' : 'finished with issues'}: ${res.imported_count || 0} imported, ${res.skipped_duplicates_count || 0} duplicate(s), ${res.failed_count || 0} failed row(s).`;
+      if (resultBox) {
+        const rowErrors = (res.row_errors || []).map((item) => `Row ${item.row}: ${(item.errors || []).join('; ')}`);
+        const rowWarnings = (res.row_warnings || []).map((item) => `Row ${item.row}: ${item.message}`);
+        resultBox.innerHTML = `
+          <div style="padding: 10px; border: 1px solid var(--border-color); border-left: 4px solid ${res.success ? '#10B981' : '#DC2626'}; background: #FFFFFF; font-size: 11px;">
+            <strong>${escapeHtml(summary)}</strong>
+            ${res.errors && res.errors.length ? `<div style="margin-top: 6px; color: #B91C1C;">${res.errors.map((error) => `<div>${escapeHtml(error)}</div>`).join('')}</div>` : ''}
+            ${rowWarnings.length ? `<div style="margin-top: 6px; color: #92400E;">${rowWarnings.map((warning) => `<div>${escapeHtml(warning)}</div>`).join('')}</div>` : ''}
+            ${rowErrors.length ? `<div style="margin-top: 6px; color: #B91C1C;">${rowErrors.map((error) => `<div>${escapeHtml(error)}</div>`).join('')}</div>` : ''}
+          </div>
+        `;
+      }
+      if (res.success) {
+        Toast.show(preview ? 'CSV preview completed with no row errors.' : 'Import completed.', 'success');
+      } else {
+        Toast.show('Import validation reported row errors. Review the result details.', 'error');
+      }
+      if (!preview && res.success) {
+        await SettingsPage.render(App.workspaceContainer());
+      }
     } catch (e) {
-      Toast.show(e.message, 'error');
+      if (resultBox) {
+        resultBox.innerHTML = `<p style="font-size: 11px; color: #DC2626;">${escapeHtml(e.message || 'Import failed.')}</p>`;
+      }
+      Toast.show(e.message || 'Import failed.', 'error');
     }
   }
 }

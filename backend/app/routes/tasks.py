@@ -1,16 +1,17 @@
-from typing import List, Optional
+from typing import List, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import asc, desc, or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from backend.app.auth.dependencies import RequestContext, get_current_workspace
 from backend.app.auth.permissions import (
     ensure_can_delete_record,
     ensure_can_update_record,
+    ensure_permission,
     require_permission,
 )
-from backend.app.auth.roles import CRM_CREATE
+from backend.app.auth.roles import CRM_CREATE, CRM_DELETE
 from backend.app.crm_constants import (
     TASK_STATUSES,
     clean_optional_text,
@@ -18,8 +19,31 @@ from backend.app.crm_constants import (
 )
 from backend.app.database import get_db
 from backend.app.models.models import Company, Lead, Opportunity, Task, utcnow
-from backend.app.schemas.schemas import TaskCreate, TaskDetailOut, TaskOut, TaskUpdate
+from backend.app.schemas.schemas import (
+    PaginatedResponse,
+    TaskCreate,
+    TaskDetailOut,
+    TaskOut,
+    TaskUpdate,
+)
 from backend.app.schemas.team import AuditEventOut
+from backend.app.services.archive_service import (
+    get_archived_or_404,
+    require_active_company,
+    require_active_lead,
+    require_active_opportunity,
+    restore_fields,
+)
+from backend.app.services.concurrency import ensure_expected_version
+from backend.app.services.pagination import (
+    LEGACY_PAGE_CAP,
+    is_paginated_request,
+    normalize_page,
+    paginated_response,
+    set_pagination_headers,
+    tie_breaker_order,
+    set_legacy_cap_headers,
+)
 from backend.app.services.audit_service import (
     audit_changes,
     audit_event_dict,
@@ -126,8 +150,12 @@ def _validate_task_status(status: Optional[str]) -> Optional[str]:
     return cleaned
 
 
-@router.get("", response_model=List[TaskOut])
+@router.get(
+    "",
+    response_model=Union[List[TaskOut], PaginatedResponse[TaskOut]],
+)
 def get_tasks(
+    response: Response,
     status: Optional[str] = Query(None),
     priority: Optional[str] = Query(None),
     lead_id: Optional[int] = Query(None),
@@ -138,10 +166,36 @@ def get_tasks(
     search: Optional[str] = Query(None),
     sort_by: str = Query("due_date"),
     sort_dir: str = Query("asc"),
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=100),
+    archived_only: bool = Query(False),
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
-    query = exclude_archived_parents(scoped_query(db, Task, ctx), Task)
+    eager = (
+        joinedload(Task.company),
+        joinedload(Task.lead),
+        joinedload(Task.opportunity),
+        joinedload(Task.owner),
+        joinedload(Task.created_by_user),
+    )
+    if archived_only:
+        ensure_permission(ctx, CRM_DELETE)
+        query = (
+            db.query(Task)
+            .outerjoin(Company, Task.company_id == Company.id)
+            .outerjoin(Lead, Task.lead_id == Lead.id)
+            .outerjoin(Opportunity, Task.opportunity_id == Opportunity.id)
+            .filter(
+                Task.workspace_id == ctx.workspace.id,
+                Task.deleted_at.is_not(None),
+            )
+            .options(*eager)
+        )
+    else:
+        query = exclude_archived_parents(scoped_query(db, Task, ctx), Task).options(
+            *eager
+        )
     if status and status.lower() != "all":
         cleaned_status = _validate_task_status(status)
         query = query.filter(Task.status == cleaned_status)
@@ -207,7 +261,21 @@ def get_tasks(
     if direction not in {"asc", "desc"}:
         raise HTTPException(status_code=422, detail="sort_dir must be asc or desc.")
     ordering = asc(sort_column) if direction == "asc" else desc(sort_column)
-    tasks = query.order_by(ordering, Task.id.asc()).all()
+    ordered_query = query.order_by(ordering, tie_breaker_order(Task.id, direction))
+    paginated = is_paginated_request(page, page_size)
+    if paginated:
+        resolved_page, resolved_size = normalize_page(page, page_size)
+        total = ordered_query.order_by(None).count()
+        tasks = (
+            ordered_query.offset((resolved_page - 1) * resolved_size)
+            .limit(resolved_size)
+            .all()
+        )
+        set_pagination_headers(response, total, resolved_page, resolved_size)
+    else:
+        total = ordered_query.order_by(None).count()
+        tasks = ordered_query.limit(LEGACY_PAGE_CAP).all()
+        set_legacy_cap_headers(response, total, len(tasks))
 
     provenance = get_provenance_many(
         db,
@@ -215,7 +283,7 @@ def get_tasks(
         entity_type="task",
         entity_ids=[task.id for task in tasks],
     )
-    return [
+    results = [
         _task_out(
             task,
             ctx.workspace.id,
@@ -224,6 +292,9 @@ def get_tasks(
         )
         for task in tasks
     ]
+    if paginated:
+        return paginated_response(results, total, resolved_page, resolved_size)
+    return results
 
 
 @router.get("/{task_id}", response_model=TaskDetailOut)
@@ -371,6 +442,19 @@ def update_task(
         task_update.model_dump(exclude_unset=True),
         ("due_date",),
     )
+    expected_version = data.pop("expected_version", None)
+    if ensure_expected_version(task, expected_version, entity_type="task", changes=data):
+        return _task_out(
+            task,
+            ctx.workspace.id,
+            ctx.user.timezone or "UTC",
+            get_provenance(
+                db,
+                workspace_id=ctx.workspace.id,
+                entity_type="task",
+                entity_id=task.id,
+            ),
+        )
     if "owner_id" in data:
         data["owner_id"] = validate_assignee(db, ctx, data["owner_id"])
 
@@ -483,6 +567,50 @@ def update_task(
             entity_id=task.id,
         ),
     )
+
+
+@router.post("/{task_id}/restore")
+def restore_task(
+    task_id: int,
+    request: Request,
+    ctx: RequestContext = Depends(require_permission(CRM_DELETE)),
+    db: Session = Depends(get_db),
+):
+    task = get_archived_or_404(db, Task, ctx.workspace.id, task_id)
+    require_active_company(db, ctx.workspace.id, task.company_id)
+    require_active_lead(db, ctx.workspace.id, task.lead_id)
+    require_active_opportunity(db, ctx.workspace.id, task.opportunity_id)
+    previous_deleted_at = task.deleted_at
+    restore_fields(task, ctx.user.id)
+    record_crm_audit(
+        db,
+        request=request,
+        workspace_id=ctx.workspace.id,
+        actor_user_id=ctx.user.id,
+        action="task.restored",
+        entity_type="task",
+        entity_id=task.id,
+        changes={"deleted_at": {"from": previous_deleted_at, "to": None}},
+        extra={"soft_delete_restore": True},
+    )
+    db.commit()
+    db.refresh(task)
+    return {
+        "status": "success",
+        "message": f"Task {task_id} restored.",
+        "restored": True,
+        "record": _task_out(
+            task,
+            ctx.workspace.id,
+            ctx.user.timezone or "UTC",
+            get_provenance(
+                db,
+                workspace_id=ctx.workspace.id,
+                entity_type="task",
+                entity_id=task.id,
+            ),
+        ).model_dump(mode="json"),
+    }
 
 
 @router.delete("/{task_id}")

@@ -14,8 +14,14 @@ class TasksPage {
   static companies = [];
   static leads = [];
   static opportunities = [];
+  static pagination = { page: 1, page_size: 25, total: 0, total_pages: 0 };
+  static workspaceId = null;
 
   static async render(container, params = {}) {
+    if (this.workspaceId !== AppState.workspaceId) {
+      this.workspaceId = AppState.workspaceId;
+      this.pagination = { page: 1, page_size: 25, total: 0, total_pages: 0 };
+    }
     if (Object.keys(params).length) {
       this.filters = {
         search: '',
@@ -42,6 +48,8 @@ class TasksPage {
       const query = {
         sort_by: this.filters.sort_by,
         sort_dir: this.filters.sort_dir,
+        page: this.pagination.page,
+        page_size: this.pagination.page_size,
       };
       if (this.filters.search) query.search = this.filters.search;
       if (this.filters.status) query.status = this.filters.status;
@@ -49,15 +57,39 @@ class TasksPage {
       if (this.filters.owner_id) query.owner_id = this.filters.owner_id;
       if (this.filters.due) query.due = this.filters.due;
       if (this.filters.opportunity_id) query.opportunity_id = this.filters.opportunity_id;
-      const [tasks, companies, leads, opportunities] = await Promise.all([
+      const [result, companyResult, leadResult, opportunityResult] = await Promise.all([
         ApiService.getTasks(query),
-        ApiService.getCompanies(),
-        ApiService.getLeads(),
-        ApiService.getOpportunities(),
+        ApiService.getCompanies({ page: 1, page_size: 100 }),
+        ApiService.getLeads({ page: 1, page_size: 100 }),
+        ApiService.getOpportunities({ page: 1, page_size: 100 }),
       ]);
-      this.companies = companies;
-      this.leads = leads;
-      this.opportunities = opportunities;
+      const tasks = ApiService.items(result);
+      if (!Array.isArray(result)) {
+        this.pagination = {
+          page: result.page,
+          page_size: result.page_size,
+          total: result.total,
+          total_pages: result.total_pages,
+        };
+      } else {
+        this.pagination = {
+          page: 1,
+          page_size: tasks.length || 25,
+          total: tasks.length,
+          total_pages: tasks.length ? 1 : 0,
+        };
+      }
+      if (
+        this.pagination.total_pages > 0 &&
+        this.pagination.page > this.pagination.total_pages
+      ) {
+        this.pagination.page = this.pagination.total_pages;
+        this.render(container);
+        return;
+      }
+      this.companies = ApiService.items(companyResult);
+      this.leads = ApiService.items(leadResult);
+      this.opportunities = ApiService.items(opportunityResult);
       this.renderPage(container, tasks);
     } catch (error) {
       container.innerHTML = `
@@ -167,7 +199,7 @@ class TasksPage {
            </div></div>`
         : `<div class="card"><div class="card-body" style="display: flex; flex-direction: column; gap: 10px;">
             ${tasks.map((task) => this.renderTask(task)).join('')}
-          </div></div>`}
+          </div>${PaginationComponent.render(this.pagination, 'TasksPage.goToPage', 'TasksPage.changePageSize')}</div>`}
     `;
   }
 
@@ -192,23 +224,40 @@ class TasksPage {
           </div>
         </div>
         <div style="display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end;">
-          ${canEdit && task.status !== 'Completed' ? `<button class="btn btn-sm btn-primary" onclick="TasksPage.quickStatus(${task.id}, 'Completed')">Complete</button>` : ''}
-          ${canEdit && task.status === 'Completed' ? `<button class="btn btn-sm btn-secondary" onclick="TasksPage.quickStatus(${task.id}, 'Pending')">Reopen</button>` : ''}
-          ${canEdit && !['Cancelled', 'Completed'].includes(task.status) ? `<button class="btn btn-sm btn-secondary" onclick="TasksPage.quickStatus(${task.id}, 'Cancelled')">Cancel</button>` : ''}
+          ${canEdit && task.status !== 'Completed' ? `<button class="btn btn-sm btn-primary" onclick="TasksPage.quickStatus(${task.id}, 'Completed', ${Number(task.version || 1)})">Complete</button>` : ''}
+          ${canEdit && task.status === 'Completed' ? `<button class="btn btn-sm btn-secondary" onclick="TasksPage.quickStatus(${task.id}, 'Pending', ${Number(task.version || 1)})">Reopen</button>` : ''}
+          ${canEdit && !['Cancelled', 'Completed'].includes(task.status) ? `<button class="btn btn-sm btn-secondary" onclick="TasksPage.quickStatus(${task.id}, 'Cancelled', ${Number(task.version || 1)})">Cancel</button>` : ''}
           ${canEdit ? `<button class="btn btn-sm btn-secondary" onclick="TasksPage.openEditModal(${task.id})">Edit</button>` : ''}
         </div>
       </div>
     `;
   }
 
+  static goToPage(page) {
+    this.pagination.page = Math.max(1, Number(page || 1));
+    this.render(App.workspaceContainer());
+  }
+
+  static changePageSize(size) {
+    this.pagination.page_size = Number(size || 25);
+    this.pagination.page = 1;
+    this.render(App.workspaceContainer());
+  }
+
+  static resetPage() {
+    this.pagination.page = 1;
+  }
+
   static onSearchInput(value) {
     this.filters.search = String(value || '').trim();
+    this.resetPage();
     window.clearTimeout(this.searchTimer);
     this.searchTimer = window.setTimeout(() => this.render(App.workspaceContainer()), 300);
   }
 
   static onFilterChange(key, value) {
     this.filters[key] = value;
+    this.resetPage();
     this.render(App.workspaceContainer());
   }
 
@@ -216,6 +265,7 @@ class TasksPage {
     const [sortBy, sortDir] = String(value || 'due_date:asc').split(':');
     this.filters.sort_by = sortBy;
     this.filters.sort_dir = sortDir || 'asc';
+    this.resetPage();
     this.render(App.workspaceContainer());
   }
 
@@ -310,7 +360,10 @@ class TasksPage {
     }
     try {
       if (taskId) {
-        await ApiService.updateTask(taskId, payload);
+        await ApiService.updateTask(taskId, {
+          ...payload,
+          ...expectedVersion(this.currentTask),
+        });
         Toast.show('Task updated.', 'success');
         ModalManager.close();
         await this.openDetail(taskId);
@@ -322,18 +375,25 @@ class TasksPage {
       }
       this.render(App.workspaceContainer());
     } catch (error) {
-      Toast.show(error.message || 'Unable to save the task.', 'error');
+      if (!showVersionConflict(error, () => this.render(App.workspaceContainer()))) {
+        Toast.show(error.message || 'Unable to save the task.', 'error');
+      }
     }
   }
 
-  static async quickStatus(taskId, status) {
+  static async quickStatus(taskId, status, version = null) {
     try {
-      await ApiService.updateTask(taskId, { status });
+      await ApiService.updateTask(taskId, {
+        status,
+        ...(version !== null ? { expected_version: version } : expectedVersion(this.currentTask)),
+      });
       Toast.show(`Task ${status.toLowerCase()}.`, 'success');
       ModalManager.close();
       this.render(App.workspaceContainer());
     } catch (error) {
-      Toast.show(error.message || 'Unable to update task status.', 'error');
+      if (!showVersionConflict(error, () => this.render(App.workspaceContainer()))) {
+        Toast.show(error.message || 'Unable to update task status.', 'error');
+      }
     }
   }
 
@@ -345,7 +405,7 @@ class TasksPage {
         <div class="timeline-event-item">
           <div class="timeline-event-dot"><span style="font-size: 9px; color: var(--primary);">●</span></div>
           <div class="timeline-event-card">
-            <div class="timeline-event-top"><span class="timeline-event-title">${escapeHtml(event.action.replace(/[._]/g, ' '))}</span><span class="timeline-event-time">${escapeHtml(formatDateTime(event.created_at))} • ${escapeHtml(AppState.memberName(event.actor_user_id))}</span></div>
+            <div class="timeline-event-top"><span class="timeline-event-title">${escapeHtml(event.action.replace(/[._]/g, ' '))}</span><span class="timeline-event-time">${escapeHtml(formatDateTime(event.created_at))} • ${escapeHtml(event.actor_name || AppState.memberName(event.actor_user_id))}</span></div>
           </div>
         </div>
       `).join('');
@@ -365,8 +425,8 @@ class TasksPage {
           <p style="font-size: 12px; color: var(--text-muted); white-space: pre-wrap;">${escapeHtml(task.description || 'No task notes recorded.')}</p>
           <div style="display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0;">
             ${AppState.canEditRecord(task) ? `<button class="btn btn-sm btn-secondary" onclick="TasksPage.openEditModal(${task.id})">Edit</button>` : ''}
-            ${AppState.canEditRecord(task) && task.status !== 'Completed' ? `<button class="btn btn-sm btn-primary" onclick="TasksPage.quickStatus(${task.id}, 'Completed')">Complete</button>` : ''}
-            ${AppState.canEditRecord(task) && task.status === 'Completed' ? `<button class="btn btn-sm btn-secondary" onclick="TasksPage.quickStatus(${task.id}, 'Pending')">Reopen</button>` : ''}
+            ${AppState.canEditRecord(task) && task.status !== 'Completed' ? `<button class="btn btn-sm btn-primary" onclick="TasksPage.quickStatus(${task.id}, 'Completed', ${Number(task.version || 1)})">Complete</button>` : ''}
+            ${AppState.canEditRecord(task) && task.status === 'Completed' ? `<button class="btn btn-sm btn-secondary" onclick="TasksPage.quickStatus(${task.id}, 'Pending', ${Number(task.version || 1)})">Reopen</button>` : ''}
             ${AppState.can('crm.delete') ? `<button class="btn btn-sm btn-secondary" style="color:#DC2626;" onclick="TasksPage.archiveTask(${task.id})">Archive</button>` : ''}
           </div>
           <div class="card"><div class="card-header"><h3 class="card-title">Audit History</h3></div><div class="card-body">${events || '<p style="font-size:12px;color:var(--text-muted);">No task audit history recorded.</p>'}</div></div>

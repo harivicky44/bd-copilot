@@ -1,11 +1,12 @@
 """Workspace lifecycle, membership, ownership and audit APIs."""
 
+import datetime
 import json
 import re
 import uuid
-from typing import List
+from typing import List, Optional, Union
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
 from backend.app.auth.schemas import MessageResponse
@@ -27,12 +28,14 @@ from backend.app.auth.roles import (
 )
 from backend.app.database import get_db
 from backend.app.models.models import (
+    AuditEvent,
     User,
     UserSession,
     Workspace,
     WorkspaceMembership,
     utcnow,
 )
+from backend.app.schemas.schemas import PaginatedResponse
 from backend.app.schemas.team import (
     AuditEventOut,
     CurrentWorkspaceOut,
@@ -44,7 +47,14 @@ from backend.app.schemas.team import (
     WorkspaceCreateRequest,
     WorkspaceOut,
 )
-from backend.app.services.audit_service import list_audit_events, record_audit_event
+from backend.app.services.pagination import (
+    is_paginated_request,
+    normalize_page,
+    paginated_response,
+    set_pagination_headers,
+)
+from backend.app.services.audit_service import audit_event_query, record_audit_event
+from backend.app.time_utils import local_date_range_to_naive_utc
 
 router = APIRouter(prefix="/workspaces", tags=["Workspaces"])
 
@@ -128,6 +138,7 @@ def _audit_out(event) -> AuditEventOut:
         entity_type=event.entity_type,
         entity_id=event.entity_id,
         actor_user_id=event.actor_user_id,
+        actor_name=event.actor.name if event.actor else None,
         metadata=metadata,
         created_at=event.created_at,
     )
@@ -422,13 +433,74 @@ def transfer_ownership(
     )
 
 
-@router.get("/{workspace_id}/audit", response_model=List[AuditEventOut])
+@router.get(
+    "/{workspace_id}/audit",
+    response_model=Union[List[AuditEventOut], PaginatedResponse[AuditEventOut]],
+)
 def get_audit_log(
     workspace_id: int,
+    response: Response,
     limit: int = Query(100, ge=1, le=500),
+    actor_user_id: Optional[int] = Query(None),
+    entity_type: Optional[str] = Query(None),
+    action: Optional[str] = Query(None),
+    date_from: Optional[datetime.date] = Query(None),
+    date_to: Optional[datetime.date] = Query(None),
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=100),
     ctx: RequestContext = Depends(get_workspace_context),
     db: Session = Depends(get_db),
 ):
     ensure_permission(ctx, AUDIT_READ)
-    events = list_audit_events(db, workspace_id, limit=limit)
+    start_utc = end_utc = None
+    if date_from is not None or date_to is not None:
+        if date_from is None or date_to is None:
+            raise HTTPException(
+                status_code=422,
+                detail="Both date_from and date_to are required.",
+            )
+        if date_to < date_from:
+            raise HTTPException(
+                status_code=422,
+                detail="date_to must be on or after date_from.",
+            )
+        start_utc, end_utc = local_date_range_to_naive_utc(
+            date_from,
+            date_to,
+            ctx.user.timezone or "UTC",
+        )
+
+    query = audit_event_query(
+        db,
+        workspace_id,
+        actor_user_id=actor_user_id,
+        entity_type=entity_type,
+        action=action,
+        start_utc=start_utc,
+        end_utc=end_utc,
+    )
+    paginated = is_paginated_request(page, page_size)
+    if paginated:
+        resolved_page, resolved_size = normalize_page(page, page_size)
+        total = query.order_by(None).count()
+        events = (
+            query.order_by(
+                AuditEvent.created_at.desc(),
+                AuditEvent.id.desc(),
+            )
+            .offset((resolved_page - 1) * resolved_size)
+            .limit(resolved_size)
+            .all()
+        )
+        set_pagination_headers(response, total, resolved_page, resolved_size)
+        return paginated_response(
+            [_audit_out(event) for event in events],
+            total,
+            resolved_page,
+            resolved_size,
+        )
+    events = query.order_by(
+        AuditEvent.created_at.desc(),
+        AuditEvent.id.desc(),
+    ).limit(limit).all()
     return [_audit_out(event) for event in events]

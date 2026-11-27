@@ -1,9 +1,12 @@
 """Workspace-scoped duplicate detection and normalization.
 
-The application deliberately does not add normalized unique constraints yet:
-legacy workspaces may contain legitimate duplicates. These helpers identify
-exact and possible matches within one workspace and are shared by API writes
-and CSV imports.
+The application deliberately does not add normalized unique constraints: legacy
+workspaces may contain legitimate duplicates, and explicit ``allow_duplicate``
+creation must remain possible. These helpers identify exact and possible
+matches within one workspace and are shared by API writes and CSV imports.
+
+``LeadDuplicateIndex`` / ``CompanyDuplicateIndex`` pre-load one workspace once
+for bulk CSV validation, avoiding one full-table scan per row.
 """
 
 from __future__ import annotations
@@ -156,6 +159,264 @@ def _match_payload(
     }
 
 
+class LeadDuplicateIndex:
+    """Precomputed active-lead lookup maps for one workspace."""
+
+    def __init__(self, leads: Iterable[Lead]):
+        self.by_email: dict[str, list[Lead]] = {}
+        self.by_linkedin: dict[str, list[Lead]] = {}
+        self.by_name_company: dict[tuple[str, int], list[Lead]] = {}
+        for lead in leads:
+            self.add(lead)
+
+    def add(self, lead: Lead) -> None:
+        email = normalize_email(lead.email)
+        if email:
+            self.by_email.setdefault(email, []).append(lead)
+        linkedin = normalize_linkedin_url(lead.linkedin_url)
+        if linkedin:
+            self.by_linkedin.setdefault(linkedin, []).append(lead)
+        name = normalize_full_name(lead.full_name)
+        if name and lead.company_id is not None:
+            self.by_name_company.setdefault((name, lead.company_id), []).append(lead)
+
+    def find(
+        self,
+        *,
+        email: Optional[str] = None,
+        linkedin_url: Optional[str] = None,
+        full_name: Optional[str] = None,
+        company_id: Optional[int] = None,
+        exclude_id: Optional[int] = None,
+    ) -> dict[str, Any]:
+        email_key = normalize_email(email)
+        linkedin_key = normalize_linkedin_url(linkedin_url)
+        name_key = normalize_full_name(full_name)
+        checked_fields = [
+            field
+            for field, value in (
+                ("email", email_key),
+                ("linkedin_url", linkedin_key),
+                ("full_name", name_key),
+            )
+            if value
+        ]
+
+        exact_candidates: dict[int, Lead] = {}
+        if email_key:
+            for candidate in self.by_email.get(email_key, []):
+                exact_candidates[candidate.id] = candidate
+        if linkedin_key:
+            for candidate in self.by_linkedin.get(linkedin_key, []):
+                exact_candidates[candidate.id] = candidate
+
+        exact_matches = []
+        possible_matches = []
+        for candidate in exact_candidates.values():
+            if candidate.id == exclude_id:
+                continue
+            exact_fields = []
+            reason_parts = []
+            matched_values: dict[str, Any] = {}
+            if email_key and normalize_email(candidate.email) == email_key:
+                exact_fields.append("email")
+                reason_parts.append("Normalized email matches an existing lead")
+                matched_values["email"] = candidate.email
+            if linkedin_key and normalize_linkedin_url(candidate.linkedin_url) == linkedin_key:
+                exact_fields.append("linkedin_url")
+                reason_parts.append("Normalized LinkedIn profile URL matches an existing lead")
+                matched_values["linkedin_url"] = candidate.linkedin_url
+            if exact_fields:
+                exact_matches.append(
+                    _match_payload(
+                        candidate,
+                        record_type="lead",
+                        confidence="exact",
+                        reason="; ".join(reason_parts),
+                        matched_fields=exact_fields,
+                        matched_values=matched_values,
+                    )
+                )
+
+        if name_key and company_id is not None:
+            for candidate in self.by_name_company.get((name_key, company_id), []):
+                if candidate.id == exclude_id:
+                    continue
+                if candidate.id in exact_candidates:
+                    continue
+                possible_matches.append(
+                    _match_payload(
+                        candidate,
+                        record_type="lead",
+                        confidence="possible",
+                        reason="Same normalized contact name at the same company",
+                        matched_fields=["full_name", "company_id"],
+                        matched_values={
+                            "full_name": candidate.full_name,
+                            "company_id": candidate.company_id,
+                        },
+                    )
+                )
+
+        return {
+            "exact_matches": exact_matches,
+            "possible_matches": possible_matches,
+            "checked_fields": checked_fields,
+        }
+
+
+class CompanyDuplicateIndex:
+    """Precomputed active-company lookup maps for one workspace."""
+
+    def __init__(self, companies: Iterable[Company]):
+        self.by_name: dict[str, list[Company]] = {}
+        self.by_base: dict[str, list[Company]] = {}
+        self.by_domain: dict[str, list[Company]] = {}
+        self.by_code: dict[str, list[Company]] = {}
+        self.by_linkedin: dict[str, list[Company]] = {}
+        self.companies: list[Company] = []
+        for company in companies:
+            self.add(company)
+
+    def add(self, company: Company) -> None:
+        self.companies.append(company)
+        name = normalize_company_name(company.company_name)
+        if name:
+            self.by_name.setdefault(name, []).append(company)
+        base = company_name_base(company.company_name)
+        if base:
+            self.by_base.setdefault(base, []).append(company)
+        domain = normalize_domain(company.website)
+        if domain:
+            self.by_domain.setdefault(domain, []).append(company)
+        code = normalize_company_code(company.company_code)
+        if code:
+            self.by_code.setdefault(code, []).append(company)
+        linkedin = normalize_linkedin_url(company.linkedin_url)
+        if linkedin:
+            self.by_linkedin.setdefault(linkedin, []).append(company)
+
+    def find(
+        self,
+        *,
+        company_name: Optional[str] = None,
+        website: Optional[str] = None,
+        company_code: Optional[str] = None,
+        linkedin_url: Optional[str] = None,
+        exclude_id: Optional[int] = None,
+    ) -> dict[str, Any]:
+        name_key = normalize_company_name(company_name)
+        base_key = company_name_base(company_name)
+        domain_key = normalize_domain(website)
+        code_key = normalize_company_code(company_code)
+        linkedin_key = normalize_linkedin_url(linkedin_url)
+        checked_fields = [
+            field
+            for field, value in (
+                ("company_name", name_key),
+                ("website", domain_key),
+                ("company_code", code_key),
+                ("linkedin_url", linkedin_key),
+            )
+            if value
+        ]
+
+        candidates: dict[int, Company] = {}
+        for key, values in (
+            (name_key, self.by_name.get(name_key, []) if name_key else []),
+            (domain_key, self.by_domain.get(domain_key, []) if domain_key else []),
+            (code_key, self.by_code.get(code_key, []) if code_key else []),
+            (linkedin_key, self.by_linkedin.get(linkedin_key, []) if linkedin_key else []),
+        ):
+            for candidate in values:
+                candidates[candidate.id] = candidate
+
+        exact_matches = []
+        possible_matches = []
+        for candidate in candidates.values():
+            if candidate.id == exclude_id:
+                continue
+            exact_fields = []
+            reason_parts = []
+            matched_values: dict[str, Any] = {}
+            if name_key and normalize_company_name(candidate.company_name) == name_key:
+                exact_fields.append("company_name")
+                reason_parts.append("Normalized company name matches exactly")
+                matched_values["company_name"] = candidate.company_name
+            if domain_key and normalize_domain(candidate.website) == domain_key:
+                exact_fields.append("website")
+                reason_parts.append("Website domain matches an existing company")
+                matched_values["website"] = candidate.website
+            if code_key and normalize_company_code(candidate.company_code) == code_key:
+                exact_fields.append("company_code")
+                reason_parts.append("Company code matches an existing company")
+                matched_values["company_code"] = candidate.company_code
+            if linkedin_key and normalize_linkedin_url(candidate.linkedin_url) == linkedin_key:
+                exact_fields.append("linkedin_url")
+                reason_parts.append("Normalized LinkedIn company URL matches")
+                matched_values["linkedin_url"] = candidate.linkedin_url
+            if exact_fields:
+                exact_matches.append(
+                    _match_payload(
+                        candidate,
+                        record_type="company",
+                        confidence="exact",
+                        reason="; ".join(reason_parts),
+                        matched_fields=exact_fields,
+                        matched_values=matched_values,
+                    )
+                )
+
+        if base_key:
+            for candidate in self.by_base.get(base_key, []):
+                if candidate.id == exclude_id or candidate.id in candidates:
+                    continue
+                if normalize_company_name(candidate.company_name) != name_key:
+                    possible_matches.append(
+                        _match_payload(
+                            candidate,
+                            record_type="company",
+                            confidence="possible",
+                            reason=(
+                                "Same company name after ignoring a legal suffix; "
+                                "review before treating as a duplicate"
+                            ),
+                            matched_fields=["company_name"],
+                            matched_values={"company_name": candidate.company_name},
+                        )
+                    )
+
+        return {
+            "exact_matches": exact_matches,
+            "possible_matches": possible_matches,
+            "checked_fields": checked_fields,
+        }
+
+    def resolve(self, reference: str) -> tuple[Optional[Company], Optional[str]]:
+        reference = (reference or "").strip()
+        if not reference:
+            return None, "Company reference is blank."
+        code_key = normalize_company_code(reference)
+        code_matches = self.by_code.get(code_key, []) if code_key else []
+        if len(code_matches) == 1:
+            return code_matches[0], None
+        if len(code_matches) > 1:
+            return None, "Company code matches more than one workspace company."
+        name_key = normalize_company_name(reference)
+        name_matches = self.by_name.get(name_key, []) if name_key else []
+        if len(name_matches) == 1:
+            return name_matches[0], None
+        if len(name_matches) > 1:
+            return None, "Company name matches more than one workspace company."
+        base_key = company_name_base(reference)
+        base_matches = self.by_base.get(base_key, []) if base_key else []
+        if len(base_matches) == 1:
+            return base_matches[0], None
+        if len(base_matches) > 1:
+            return None, "Possible company name match is ambiguous."
+        return None, "Company was not found in the current workspace."
+
+
 def find_lead_duplicates(
     db: Session,
     workspace_id: int,
@@ -165,75 +426,18 @@ def find_lead_duplicates(
     full_name: Optional[str] = None,
     company_id: Optional[int] = None,
     exclude_id: Optional[int] = None,
+    index: Optional[LeadDuplicateIndex] = None,
 ) -> dict[str, Any]:
-    email_key = normalize_email(email)
-    linkedin_key = normalize_linkedin_url(linkedin_url)
-    name_key = normalize_full_name(full_name)
-
-    exact_matches: list[dict[str, Any]] = []
-    possible_matches: list[dict[str, Any]] = []
-    checked_fields = [
-        field
-        for field, value in (
-            ("email", email_key),
-            ("linkedin_url", linkedin_key),
-            ("full_name", name_key),
-        )
-        if value
-    ]
-
-    for candidate in _active_lead_query(db, workspace_id, exclude_id).all():
-        exact_fields = []
-        reason_parts = []
-        matched_values: dict[str, Any] = {}
-
-        if email_key and normalize_email(candidate.email) == email_key:
-            exact_fields.append("email")
-            reason_parts.append("Normalized email matches an existing lead")
-            matched_values["email"] = candidate.email
-        if linkedin_key and normalize_linkedin_url(candidate.linkedin_url) == linkedin_key:
-            exact_fields.append("linkedin_url")
-            reason_parts.append("Normalized LinkedIn profile URL matches an existing lead")
-            matched_values["linkedin_url"] = candidate.linkedin_url
-
-        if exact_fields:
-            exact_matches.append(
-                _match_payload(
-                    candidate,
-                    record_type="lead",
-                    confidence="exact",
-                    reason="; ".join(reason_parts),
-                    matched_fields=exact_fields,
-                    matched_values=matched_values,
-                )
-            )
-            continue
-
-        if (
-            name_key
-            and company_id is not None
-            and candidate.company_id == company_id
-            and normalize_full_name(candidate.full_name) == name_key
-        ):
-            possible_matches.append(
-                _match_payload(
-                    candidate,
-                    record_type="lead",
-                    confidence="possible",
-                    reason="Same normalized contact name at the same company",
-                    matched_fields=["full_name", "company_id"],
-                    matched_values={
-                        "full_name": candidate.full_name,
-                        "company_id": candidate.company_id,
-                    },
-                )
-            )
-
-    return {
-        "exact_matches": exact_matches,
-        "possible_matches": possible_matches,
-        "checked_fields": checked_fields,
-    }
+    duplicate_index = index or LeadDuplicateIndex(
+        _active_lead_query(db, workspace_id, exclude_id).all()
+    )
+    return duplicate_index.find(
+        email=email,
+        linkedin_url=linkedin_url,
+        full_name=full_name,
+        company_id=company_id,
+        exclude_id=exclude_id,
+    )
 
 
 def find_company_duplicates(
@@ -245,133 +449,29 @@ def find_company_duplicates(
     company_code: Optional[str] = None,
     linkedin_url: Optional[str] = None,
     exclude_id: Optional[int] = None,
+    index: Optional[CompanyDuplicateIndex] = None,
 ) -> dict[str, Any]:
-    name_key = normalize_company_name(company_name)
-    base_key = company_name_base(company_name)
-    domain_key = normalize_domain(website)
-    code_key = normalize_company_code(company_code)
-    linkedin_key = normalize_linkedin_url(linkedin_url)
-
-    exact_matches: list[dict[str, Any]] = []
-    possible_matches: list[dict[str, Any]] = []
-    checked_fields = [
-        field
-        for field, value in (
-            ("company_name", name_key),
-            ("website", domain_key),
-            ("company_code", code_key),
-            ("linkedin_url", linkedin_key),
-        )
-        if value
-    ]
-
-    for candidate in _active_company_query(db, workspace_id, exclude_id).all():
-        exact_fields = []
-        reason_parts = []
-        matched_values: dict[str, Any] = {}
-
-        if name_key and normalize_company_name(candidate.company_name) == name_key:
-            exact_fields.append("company_name")
-            reason_parts.append("Normalized company name matches exactly")
-            matched_values["company_name"] = candidate.company_name
-        if domain_key and normalize_domain(candidate.website) == domain_key:
-            exact_fields.append("website")
-            reason_parts.append("Website domain matches an existing company")
-            matched_values["website"] = candidate.website
-        if code_key and normalize_company_code(candidate.company_code) == code_key:
-            exact_fields.append("company_code")
-            reason_parts.append("Company code matches an existing company")
-            matched_values["company_code"] = candidate.company_code
-        if linkedin_key and normalize_linkedin_url(candidate.linkedin_url) == linkedin_key:
-            exact_fields.append("linkedin_url")
-            reason_parts.append("Normalized LinkedIn company URL matches")
-            matched_values["linkedin_url"] = candidate.linkedin_url
-
-        if exact_fields:
-            exact_matches.append(
-                _match_payload(
-                    candidate,
-                    record_type="company",
-                    confidence="exact",
-                    reason="; ".join(reason_parts),
-                    matched_fields=exact_fields,
-                    matched_values=matched_values,
-                )
-            )
-            continue
-
-        if (
-            base_key
-            and company_name_base(candidate.company_name) == base_key
-            and normalize_company_name(candidate.company_name) != name_key
-        ):
-            possible_matches.append(
-                _match_payload(
-                    candidate,
-                    record_type="company",
-                    confidence="possible",
-                    reason=(
-                        "Same company name after ignoring a legal suffix; "
-                        "review before treating as a duplicate"
-                    ),
-                    matched_fields=["company_name"],
-                    matched_values={"company_name": candidate.company_name},
-                )
-            )
-
-    return {
-        "exact_matches": exact_matches,
-        "possible_matches": possible_matches,
-        "checked_fields": checked_fields,
-    }
+    duplicate_index = index or CompanyDuplicateIndex(
+        _active_company_query(db, workspace_id, exclude_id).all()
+    )
+    return duplicate_index.find(
+        company_name=company_name,
+        website=website,
+        company_code=company_code,
+        linkedin_url=linkedin_url,
+        exclude_id=exclude_id,
+    )
 
 
 def resolve_import_company(
     db: Session,
     workspace_id: int,
     reference: str,
+    *,
+    index: Optional[CompanyDuplicateIndex] = None,
 ) -> tuple[Optional[Company], Optional[str]]:
     """Resolve a CSV company reference without fuzzy first-row matching."""
-    reference = (reference or "").strip()
-    if not reference:
-        return None, "Company reference is blank."
-
-    candidates = (
-        db.query(Company)
-        .filter(Company.workspace_id == workspace_id, Company.deleted_at.is_(None))
-        .all()
+    duplicate_index = index or CompanyDuplicateIndex(
+        _active_company_query(db, workspace_id, None).all()
     )
-    code_key = normalize_company_code(reference)
-    code_matches = [
-        company
-        for company in candidates
-        if code_key and normalize_company_code(company.company_code) == code_key
-    ]
-    if len(code_matches) == 1:
-        return code_matches[0], None
-    if len(code_matches) > 1:
-        return None, "Company code matches more than one workspace company."
-
-    name_key = normalize_company_name(reference)
-    name_matches = [
-        company
-        for company in candidates
-        if name_key and normalize_company_name(company.company_name) == name_key
-    ]
-    if len(name_matches) == 1:
-        return name_matches[0], None
-    if len(name_matches) > 1:
-        return None, "Company name matches more than one workspace company."
-
-    base_key = company_name_base(reference)
-    base_matches = [
-        company
-        for company in candidates
-        if base_key and company_name_base(company.company_name) == base_key
-    ]
-    if len(base_matches) == 1:
-        return base_matches[0], None
-    if len(base_matches) > 1:
-        return None, "Possible company name match is ambiguous."
-
-    return None, "Company was not found in the current workspace."
+    return duplicate_index.resolve(reference)

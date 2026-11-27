@@ -394,7 +394,8 @@ class MissionControlPage {
   static async viewAllTasksModal() {
     if (!AppState.canWriteCrm && !AppState.can('crm.read')) return;
     try {
-      const tasks = await ApiService.getTasks();
+      const taskResult = await ApiService.getTasks({ page: 1, page_size: 100 });
+      const tasks = ApiService.items(taskResult);
       ModalManager.open({
         title: 'All Active Tasks & Action Items',
         contentHtml: `
@@ -410,7 +411,7 @@ class MissionControlPage {
                   ${t.status === 'Completed'
                     ? '<span class="badge badge-active">Completed</span>'
                     : AppState.canWriteCrm
-                      ? `<button class="btn btn-sm btn-secondary" type="button" onclick="MissionControlPage.completeTask(${t.id}, this)">Done</button>`
+                      ? `<button class="btn btn-sm btn-secondary" type="button" onclick="MissionControlPage.completeTask(${t.id}, this, ${Number(t.version || 1)})">Done</button>`
                       : '<span class="team-muted-action">Read-only</span>'}
                 </div>
               </div>
@@ -423,18 +424,23 @@ class MissionControlPage {
     }
   }
 
-  static async completeTask(taskId, button) {
+  static async completeTask(taskId, button, version = null) {
     if (button) {
       button.disabled = true;
       button.textContent = 'Saving...';
     }
     try {
-      await ApiService.updateTask(taskId, { status: 'Completed' });
+      await ApiService.updateTask(taskId, {
+        status: 'Completed',
+        ...(version !== null ? { expected_version: version } : {}),
+      });
       Toast.show('Task marked completed.', 'success');
       ModalManager.close();
       MissionControlPage.render(App.workspaceContainer());
     } catch (error) {
-      Toast.show(error.message || 'Unable to update the task.', 'error');
+      if (!showVersionConflict(error, () => MissionControlPage.render(App.workspaceContainer()))) {
+        Toast.show(error.message || 'Unable to update the task.', 'error');
+      }
       if (button) {
         button.disabled = false;
         button.textContent = 'Done';
