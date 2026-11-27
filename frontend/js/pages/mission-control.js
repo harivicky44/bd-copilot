@@ -1,10 +1,17 @@
 // Page 1: Mission Control (Dashboard)
 class MissionControlPage {
   static currentPeriod = 'This Week';
+  static customStart = '';
+  static customEnd = '';
 
   static async render(container, params = {}) {
     NovaCopilotComponent.setContext('mission_control');
     const period = params.period || this.currentPeriod;
+
+    if (period === 'Custom' && (!this.customStart || !this.customEnd)) {
+      this.renderCustomPrompt(container);
+      return;
+    }
 
     container.innerHTML = `
       <div style="padding: 40px; text-align: center; color: var(--text-muted);">
@@ -14,22 +21,90 @@ class MissionControlPage {
     `;
 
     try {
-      const data = await ApiService.getDashboard(period);
+      const data = await ApiService.getDashboard(
+        period,
+        period === 'Custom' ? this.customStart : null,
+        period === 'Custom' ? this.customEnd : null
+      );
       this.currentPeriod = period;
       this.renderContent(container, data);
     } catch (err) {
       container.innerHTML = `
         <div class="card" style="padding: 24px; text-align: center; color: #DC2626;">
           <h3>Failed to load Mission Control</h3>
-          <p style="font-size: 12px; margin-top: 6px;">${err.message}</p>
+          <p style="font-size: 12px; margin-top: 6px;">${escapeHtml(err.message)}</p>
           <button class="btn btn-primary" style="margin-top: 14px;" onclick="MissionControlPage.render(App.workspaceContainer())">Retry</button>
         </div>
       `;
     }
   }
 
+  static periodOptions() {
+    return ['Today', 'This Week', 'This Month', 'Last Month', 'This Quarter', 'This Year', 'Custom']
+      .map((period) => `<option value="${period}" ${this.currentPeriod === period ? 'selected' : ''}>${period}</option>`)
+      .join('');
+  }
+
+  static customRangeInputs() {
+    if (this.currentPeriod !== 'Custom') return '';
+    return `
+      <input id="mission-custom-start" class="form-input" type="date" style="width: 135px;" value="${escapeHtml(this.customStart)}" />
+      <input id="mission-custom-end" class="form-input" type="date" style="width: 135px;" value="${escapeHtml(this.customEnd)}" />
+      <button class="btn btn-sm btn-secondary" type="button" onclick="MissionControlPage.applyCustomRange()">Apply</button>
+    `;
+  }
+
+  static renderCustomPrompt(container) {
+    container.innerHTML = `
+      <div class="page-header-block" style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap;">
+        <div>
+          <h1 class="page-main-title">Mission Control</h1>
+          <p class="page-subtitle">Choose an inclusive custom date range. Dates use your profile timezone.</p>
+        </div>
+        <div style="display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap;">
+          <select id="mission-period-select" class="form-select" style="width: 150px; font-size: 12px;" onchange="MissionControlPage.changePeriod(this.value)">
+            ${this.periodOptions()}
+          </select>
+          <div>
+            <label class="form-label" for="mission-custom-start">Start</label>
+            <input id="mission-custom-start" class="form-input" type="date" value="${escapeHtml(this.customStart)}" />
+          </div>
+          <div>
+            <label class="form-label" for="mission-custom-end">End</label>
+            <input id="mission-custom-end" class="form-input" type="date" value="${escapeHtml(this.customEnd)}" />
+          </div>
+          <button class="btn btn-primary" type="button" onclick="MissionControlPage.applyCustomRange()">Apply range</button>
+        </div>
+      </div>
+      <div class="card" style="padding: 24px; text-align: center;">
+        <p style="font-size: 12px; color: var(--text-muted);">No custom range selected. Choose both dates and apply.</p>
+      </div>
+    `;
+  }
+
   static changePeriod(period) {
+    this.currentPeriod = period;
+    if (period !== 'Custom') {
+      this.customStart = '';
+      this.customEnd = '';
+    }
     this.render(App.workspaceContainer(), { period });
+  }
+
+  static applyCustomRange() {
+    const start = document.getElementById('mission-custom-start');
+    const end = document.getElementById('mission-custom-end');
+    if (!start || !end || !start.value || !end.value) {
+      Toast.show('Choose both a start and end date.', 'error');
+      return;
+    }
+    if (end.value < start.value) {
+      Toast.show('The end date must be on or after the start date.', 'error');
+      return;
+    }
+    this.customStart = start.value;
+    this.customEnd = end.value;
+    this.render(App.workspaceContainer(), { period: 'Custom' });
   }
 
   static renderContent(container, data) {
@@ -50,11 +125,12 @@ class MissionControlPage {
           <h1 class="page-main-title">${escapeHtml(greeting)} 👋</h1>
           <p class="page-subtitle">${escapeHtml(today)} · ${escapeHtml(data.period_info ? data.period_info.label : this.currentPeriod)}</p>
         </div>
-        <div style="display: flex; align-items: center; gap: 8px;">
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
           <label style="font-size: 11px; color: var(--text-muted);">Period</label>
           <select id="mission-period-select" class="form-select" style="width: 150px; font-size: 12px;" onchange="MissionControlPage.changePeriod(this.value)">
-            ${['Today', 'This Week', 'This Month', 'Last Month', 'This Quarter', 'This Year'].map((period) => `<option value="${period}" ${this.currentPeriod === period ? 'selected' : ''}>${period}</option>`).join('')}
+            ${this.periodOptions()}
           </select>
+          ${this.customRangeInputs()}
         </div>
       </div>
 

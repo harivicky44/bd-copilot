@@ -56,6 +56,15 @@ test.describe('Phase 2E goals, reports and intelligence', () => {
     await expect(page.locator('#mission-period-select')).toHaveValue('Today');
     await expect(page.locator('#main-workspace')).toContainText('Evidence-backed priorities');
     await expect(page.locator('#main-workspace')).not.toContainText('Failed to load Mission Control');
+
+    await page.selectOption('#mission-period-select', 'Custom');
+    await expect(page.locator('#mission-custom-start')).toBeVisible();
+    const today = new Date().toISOString().slice(0, 10);
+    await page.fill('#mission-custom-start', today);
+    await page.fill('#mission-custom-end', today);
+    await page.getByRole('button', { name: 'Apply range' }).click();
+    await expect(page.locator('#mission-period-select')).toHaveValue('Custom');
+    await expect(page.locator('#main-workspace')).not.toContainText('Failed to load Mission Control');
   });
 
   test('manager can create, edit and archive a calculated goal', async ({ page }) => {
