@@ -33,6 +33,7 @@ from backend.app.routes import (
     invitations,
     audit,
     ai_providers,
+    linkedin_integrations,
 )
 
 # Initialize database schema
@@ -67,6 +68,8 @@ def _ensure_database_schema() -> None:
         "ai_usage_alerts",
         "ai_evaluation_runs",
         "ai_evaluation_results",
+        "linkedin_oauth_transactions",
+        "linkedin_connections",
     }
     missing_tables = required_tables - tables
     if missing_tables:
@@ -127,6 +130,29 @@ def _ensure_database_schema() -> None:
             "per_request_output_token_cap",
             "warning_threshold_percent",
             "critical_threshold_percent",
+        },
+        "linkedin_oauth_transactions": {
+            "workspace_id",
+            "user_id",
+            "session_id",
+            "state_hash",
+            "nonce",
+            "code_verifier_encrypted",
+            "consent_version",
+            "status",
+            "expires_at",
+        },
+        "linkedin_connections": {
+            "workspace_id",
+            "user_id",
+            "provider_subject",
+            "scopes",
+            "access_token_encrypted",
+            "access_token_key_version",
+            "refresh_token_encrypted",
+            "access_token_expires_at",
+            "consent_version",
+            "connected_at",
         },
     }
     for table_name, expected_columns in required_columns.items():
@@ -221,6 +247,14 @@ for router_module in (
         prefix=settings.API_V1_STR,
         dependencies=[Depends(get_current_workspace)],
     )
+
+# LinkedIn OIDC uses explicit per-route context checks. The callback must bind
+# the transaction to the exact authenticated session rather than relying on a
+# client-supplied workspace ID.
+app.include_router(
+    linkedin_integrations.router,
+    prefix=settings.API_V1_STR,
+)
 
 # Nova is read-only template generation here. Viewer roles are denied by the
 # ai.use permission, and every context query is workspace-scoped in Slice 1C.

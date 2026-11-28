@@ -25,6 +25,7 @@ SETTINGS_MANAGE = "settings.manage"
 SETTINGS_PIPELINE = "settings.pipeline"
 AI_USE = "ai.use"
 AI_PROVIDERS_MANAGE = "ai.providers.manage"
+INTEGRATIONS_CONNECT_SELF = "integrations.connect_self"
 MEMBERS_MANAGE = "members.manage"
 AUDIT_READ = "audit.read"
 WORKSPACE_ARCHIVE = "workspace.archive"
@@ -44,6 +45,7 @@ _OWNER_ADMIN_BASE = frozenset(
         SETTINGS_PIPELINE,
         AI_USE,
         AI_PROVIDERS_MANAGE,
+        INTEGRATIONS_CONNECT_SELF,
         MEMBERS_MANAGE,
         AUDIT_READ,
     }
@@ -64,11 +66,12 @@ ROLE_PERMISSIONS: dict[str, FrozenSet[str]] = {
             GOALS_MANAGE,
             SETTINGS_PIPELINE,
             AI_USE,
+            INTEGRATIONS_CONNECT_SELF,
         }
     ),
     # Members may update only records they created or are assigned to; that
     # record-level rule is enforced by ensure_can_update_record().
-    ROLE_MEMBER: frozenset({CRM_READ, CRM_CREATE, AI_USE}),
+    ROLE_MEMBER: frozenset({CRM_READ, CRM_CREATE, AI_USE, INTEGRATIONS_CONNECT_SELF}),
     ROLE_VIEWER: frozenset({CRM_READ}),
 }
 

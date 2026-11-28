@@ -645,6 +645,26 @@ class ApiService {
     });
   }
 
+  // LinkedIn OpenID Connect (own member account only)
+  static getLinkedInStatus() {
+    return this.request('/integrations/linkedin/status');
+  }
+
+  static startLinkedInConnect(payload) {
+    return this.request('/integrations/linkedin/connect', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  static getLinkedInProfile() {
+    return this.request('/integrations/linkedin/profile');
+  }
+
+  static disconnectLinkedIn() {
+    return this.request('/integrations/linkedin/connection', { method: 'DELETE' });
+  }
+
   // Global Search
   static search(query) {
     return this.request(`/search?q=${encodeURIComponent(query)}`);

@@ -31,6 +31,16 @@ os.environ["AI_CREDENTIAL_ENCRYPTION_KEYS"] = (
 )
 os.environ["AI_CREDENTIAL_ENCRYPTION_ACTIVE_KEY_VERSION"] = "1"
 
+# Fake deployment-level LinkedIn OIDC settings. These are not real credentials
+# and no live LinkedIn call is made; protocol tests override the HTTP client.
+os.environ["LINKEDIN_CLIENT_ID"] = "test-linkedin-client"
+os.environ["LINKEDIN_CLIENT_SECRET"] = "test-linkedin-client-secret"
+os.environ["LINKEDIN_REDIRECT_URI"] = (
+    "http://localhost:8000/api/integrations/linkedin/callback"
+)
+os.environ["LINKEDIN_PKCE_ENABLED"] = "false"
+os.environ["LINKEDIN_REQUIRE_ID_TOKEN_NONCE"] = "false"
+
 # The app refuses to start on an unmigrated schema. Run the real migrations
 # against the isolated test database before test modules import the app.
 _alembic_config = Config(str(PROJECT_ROOT / "backend" / "alembic.ini"))

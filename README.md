@@ -67,6 +67,37 @@ See `docs/BASELINE.md` for the verified baseline, known limitations and safe nex
 
 ---
 
+## LinkedIn OpenID Connect (own member account only)
+
+Phase 4B adds a user-owned LinkedIn OIDC connection. It requests only
+`openid`, `profile` and `email`; it does not scrape profiles, read connections
+or inboxes, use Sales Navigator, post, message or automate LinkedIn actions.
+
+Configure all three deployment values (or leave all blank to show an honest
+unavailable state):
+
+```dotenv
+LINKEDIN_CLIENT_ID=""
+LINKEDIN_CLIENT_SECRET=""
+LINKEDIN_REDIRECT_URI="https://your-host/api/integrations/linkedin/callback"
+```
+
+The redirect URI must exactly match the LinkedIn developer app. The client
+secret remains server-side. Tokens are encrypted with the existing
+`AI_CREDENTIAL_ENCRYPTION_KEYS` key ring. The connection is stored per workspace
+and user; profile data is fetched on demand and is not stored.
+
+LinkedIn's current web OIDC flow does not advertise PKCE S256, and its ID tokens
+currently omit the OIDC nonce. The implementation sends a nonce and always
+verifies one when present; `LINKEDIN_REQUIRE_ID_TOKEN_NONCE=true` makes a
+missing nonce fatal but will fail against LinkedIn's current tokens. Live
+LinkedIn verification requires the LinkedIn app's "Sign In with LinkedIn using
+OpenID Connect" product to be enabled and valid credentials to be configured.
+No live verification has been performed in this repository. See
+`docs/PHASE_4B_LINKEDIN_OIDC_IMPLEMENTATION.md`.
+
+---
+
 ## System Architecture
 
 ```

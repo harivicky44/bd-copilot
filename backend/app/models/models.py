@@ -1318,3 +1318,126 @@ class AIEvaluationResult(Base):
     created_at = Column(DateTime, default=utcnow)
 
     run = relationship("AIEvaluationRun", back_populates="results")
+
+
+class LinkedInOAuthTransaction(Base):
+    """Short-lived, single-use LinkedIn OIDC authorization transaction.
+
+    Only a SHA-256 hash of the browser-visible ``state`` is stored. The PKCE
+    verifier, when enabled, is encrypted with the deployment key ring and bound
+    to this transaction, workspace and user. The nonce is not a secret after the
+    authorization response, but it is still scoped to the transaction.
+    """
+
+    __tablename__ = "linkedin_oauth_transactions"
+    __table_args__ = (
+        UniqueConstraint(
+            "state_hash",
+            name="uq_linkedin_oauth_transactions_state_hash",
+        ),
+        Index(
+            "ix_linkedin_oauth_transactions_session_status",
+            "session_id",
+            "status",
+        ),
+        Index(
+            "ix_linkedin_oauth_transactions_workspace_user_created",
+            "workspace_id",
+            "user_id",
+            "created_at",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    workspace_id = Column(
+        Integer,
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    session_id = Column(
+        Integer,
+        ForeignKey("user_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    client_id = Column(String(255), nullable=False)
+    redirect_uri = Column(String(2048), nullable=False)
+    state_hash = Column(String(64), nullable=False)
+    nonce = Column(String(128), nullable=False)
+    code_verifier_encrypted = Column(Text, nullable=True)
+    code_verifier_key_version = Column(Integer, nullable=True)
+    scopes = Column(String(300), nullable=False)
+    consent_version = Column(String(80), nullable=False)
+    consented_at = Column(DateTime, nullable=False)
+    status = Column(String(20), default="pending", nullable=False)
+    error_code = Column(String(80), nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+    expires_at = Column(DateTime, nullable=False)
+    consumed_at = Column(DateTime, nullable=True)
+
+    workspace = relationship("Workspace", foreign_keys=[workspace_id])
+    user = relationship("User", foreign_keys=[user_id])
+    session = relationship("UserSession", foreign_keys=[session_id])
+
+
+class LinkedInConnection(Base):
+    """User-owned LinkedIn OIDC connection inside one workspace.
+
+    Access and refresh grants are encrypted separately with AES-GCM. Their AAD
+    binds the ciphertext to this connection, workspace, user and grant field, so
+    copying a row to another tenant or member fails authentication. Profile
+    claims, ID tokens and pictures are deliberately not stored.
+    """
+
+    __tablename__ = "linkedin_connections"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "user_id",
+            name="uq_linkedin_connections_workspace_user",
+        ),
+        UniqueConstraint(
+            "workspace_id",
+            "provider_subject",
+            name="uq_linkedin_connections_workspace_subject",
+        ),
+        Index(
+            "ix_linkedin_connections_workspace_created",
+            "workspace_id",
+            "created_at",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    workspace_id = Column(
+        Integer,
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    provider_subject = Column(String(255), nullable=False)
+    scopes = Column(String(300), nullable=False)
+    token_type = Column(String(40), default="Bearer", nullable=False)
+    access_token_encrypted = Column(Text, nullable=False)
+    access_token_key_version = Column(Integer, nullable=False)
+    refresh_token_encrypted = Column(Text, nullable=True)
+    refresh_token_key_version = Column(Integer, nullable=True)
+    access_token_expires_at = Column(DateTime, nullable=True)
+    refresh_token_expires_at = Column(DateTime, nullable=True)
+    consent_version = Column(String(80), nullable=False)
+    consented_at = Column(DateTime, nullable=False)
+    connected_at = Column(DateTime, nullable=False)
+    last_verified_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+    workspace = relationship("Workspace", foreign_keys=[workspace_id])
+    user = relationship("User", foreign_keys=[user_id])

@@ -135,6 +135,72 @@ def validate_secret_input(secret: str) -> str:
     return cleaned
 
 
+_MAX_BOUND_TEXT_BYTES = 16 * 1024
+
+
+def encrypt_bound_text(value: str, *, aad: bytes) -> tuple[str, int]:
+    """Encrypt arbitrary short-lived secret text with caller-supplied AAD.
+
+    Used for LinkedIn OAuth verifiers and provider tokens. The AAD must bind
+    the ciphertext to the exact workspace, user and record that owns it.
+    """
+    if not isinstance(value, str) or not value:
+        raise InvalidCredentialSecret("Credential value must be non-empty text.")
+    if len(value.encode("utf-8")) > _MAX_BOUND_TEXT_BYTES:
+        raise InvalidCredentialSecret("Credential value is too large.")
+    if not isinstance(aad, (bytes, bytearray)) or not aad:
+        raise ValueError("Credential associated data is required.")
+    if len(aad) > 1024:
+        raise ValueError("Credential associated data is too large.")
+
+    keys, active_version = _load_keyring()
+    nonce = os.urandom(_NONCE_BYTES)
+    ciphertext = AESGCM(keys[active_version]).encrypt(
+        nonce,
+        value.encode("utf-8"),
+        bytes(aad),
+    )
+    envelope = base64.b64encode(nonce + ciphertext).decode("ascii")
+    return envelope, active_version
+
+
+def decrypt_bound_text(
+    envelope: str,
+    *,
+    key_version: int,
+    aad: bytes,
+) -> str:
+    """Decrypt text previously encrypted with :func:`encrypt_bound_text`."""
+    if not isinstance(aad, (bytes, bytearray)) or not aad:
+        raise ValueError("Credential associated data is required.")
+    if len(aad) > 1024:
+        raise ValueError("Credential associated data is too large.")
+
+    keys, _ = _load_keyring()
+    key = keys.get(int(key_version))
+    if key is None:
+        raise CredentialEncryptionUnavailable(
+            "The credential encryption key version needed by this record is unavailable."
+        )
+    try:
+        payload = base64.b64decode(envelope, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise CredentialDecryptionError("Stored credential is invalid.") from exc
+    if len(payload) <= _NONCE_BYTES:
+        raise CredentialDecryptionError("Stored credential is invalid.")
+    nonce, ciphertext = payload[:_NONCE_BYTES], payload[_NONCE_BYTES:]
+    try:
+        plaintext = AESGCM(key).decrypt(nonce, ciphertext, bytes(aad))
+    except InvalidTag as exc:
+        raise CredentialDecryptionError("Stored credential failed authentication.") from exc
+    if len(plaintext) > _MAX_BOUND_TEXT_BYTES:
+        raise CredentialDecryptionError("Stored credential is invalid.")
+    try:
+        return plaintext.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise CredentialDecryptionError("Stored credential is invalid.") from exc
+
+
 def encrypt_secret(secret: str, *, workspace_id: int, provider_key: str) -> tuple[str, int]:
     cleaned = validate_secret_input(secret)
     keys, active_version = _load_keyring()

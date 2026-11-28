@@ -1,8 +1,10 @@
 // Workspace settings, personal profile, goals and honest integration status.
 class SettingsPage {
   static currentSettings = null;
+  static linkedInStatus = null;
+  static linkedInCallbackHandled = null;
 
-  static async render(container) {
+  static async render(container, params = {}) {
     NovaCopilotComponent.setContext('settings');
 
     container.innerHTML = `
@@ -16,6 +18,7 @@ class SettingsPage {
       const data = await ApiService.getSettings();
       this.currentSettings = data;
       this.renderContent(container, data);
+      this.handleLinkedInCallback(params);
     } catch (err) {
       container.innerHTML = `
         <div class="card" style="padding: 24px; text-align: center; color: #DC2626;">
@@ -115,7 +118,7 @@ class SettingsPage {
       this.settingsCard({
         icon: '🔌',
         title: 'Integrations',
-        description: 'Read the real connection state for the database, Google Sheets and LinkedIn.',
+        description: 'Review the database, your own LinkedIn OIDC connection, and unconfigured services.',
         action: 'View connections',
         onclick: 'SettingsPage.openIntegrationsDrawer()',
       }),
@@ -1087,6 +1090,28 @@ class SettingsPage {
     });
   }
 
+  static handleLinkedInCallback(params) {
+    const status = params && params.linkedin;
+    if (!status || this.linkedInCallbackHandled === status) return;
+    this.linkedInCallbackHandled = status;
+    window.history.replaceState(null, '', '#settings');
+
+    const notices = {
+      connected: ['LinkedIn account connected. The OAuth grant is stored encrypted for this workspace.', 'success'],
+      reconnected: ['LinkedIn account reauthorized. The previous encrypted grant was replaced.', 'success'],
+      denied: ['LinkedIn authorization was declined. No connection was created.', 'error'],
+      expired: ['The LinkedIn authorization request expired. Start the connection again.', 'error'],
+      invalid_state: ['The LinkedIn response was invalid or already used. Start the connection again.', 'error'],
+      conflict: ['A different LinkedIn account is already connected for this user or workspace. Disconnect it before reconnecting.', 'error'],
+      unavailable: ['LinkedIn OIDC is unavailable on this deployment. No connection was created.', 'error'],
+      permission: ['Your role cannot connect a LinkedIn account. No connection was created.', 'error'],
+      error: ['LinkedIn connection failed. No tokens were stored. Start again or check the server logs for the normalized error code.', 'error'],
+    };
+    const notice = notices[status];
+    if (notice) Toast.show(notice[0], notice[1]);
+    this.openIntegrationsDrawer();
+  }
+
   static openIntegrationsDrawer() {
     DrawerManager.open({
       title: 'Data & Service Connections',
@@ -1100,18 +1125,23 @@ class SettingsPage {
             <span class="badge badge-connected">In use</span>
           </div>
 
-          <div class="service-check-row">
-            <div>
-              <strong>Google Sheets</strong>
-              <div style="font-size: 11px; color: var(--text-muted);">OAuth sync is not configured; no spreadsheet is connected</div>
+          <div class="card" style="padding: 14px; background: #F8FAFC;">
+            <div style="display: flex; justify-content: space-between; gap: 12px; align-items: flex-start;">
+              <div>
+                <strong>LinkedIn OIDC &mdash; your account</strong>
+                <div id="linkedin-status-message" style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">Checking connection status...</div>
+              </div>
+              <span id="linkedin-status-badge" class="badge badge-dnd">Checking</span>
             </div>
-            <span class="badge badge-dnd">Not connected</span>
+            <div id="linkedin-integration-panel" style="margin-top: 12px;">
+              <p style="font-size: 11px; color: var(--text-muted);">Loading LinkedIn connection details...</p>
+            </div>
           </div>
 
           <div class="service-check-row">
             <div>
-              <strong>LinkedIn</strong>
-              <div style="font-size: 11px; color: var(--text-muted);">No official API access granted. Manual CRM entry only; no extension or scraping.</div>
+              <strong>Google Sheets</strong>
+              <div style="font-size: 11px; color: var(--text-muted);">OAuth sync is not configured; no spreadsheet is connected</div>
             </div>
             <span class="badge badge-dnd">Not connected</span>
           </div>
@@ -1125,10 +1155,233 @@ class SettingsPage {
           </div>
         </div>
         <p class="team-muted-paragraph" style="margin-top: 14px;">
-          A connection is shown only after its OAuth flow and a real API check succeed. No credentials are stored in this frontend.
+          A connection is shown only after its OAuth flow succeeds. No credentials are stored in this frontend. This integration does not enable LinkedIn scraping, extensions, messaging, posting or Sales Navigator.
         </p>
       `,
     });
+    this.loadLinkedInIntegration();
+  }
+
+  static async loadLinkedInIntegration() {
+    const panel = document.getElementById('linkedin-integration-panel');
+    if (!panel) return;
+    panel.innerHTML = '<p style="font-size: 11px; color: var(--text-muted);">Loading LinkedIn connection details...</p>';
+    try {
+      const status = await ApiService.getLinkedInStatus();
+      this.linkedInStatus = status;
+      if (!document.body.contains(panel)) return;
+      this.renderLinkedInIntegration(status);
+    } catch (err) {
+      if (!document.body.contains(panel)) return;
+      panel.innerHTML = `
+        <p style="font-size: 11px; color: #B91C1C;">Unable to load LinkedIn status: ${escapeHtml(err.message)}</p>
+        <button class="btn btn-sm btn-secondary" type="button" style="margin-top: 8px;" onclick="SettingsPage.loadLinkedInIntegration()">Retry</button>
+      `;
+    }
+  }
+
+  static linkedInBadgeMeta(state) {
+    return {
+      connected: ['Connected', 'badge-connected'],
+      expired: ['Expired', 'badge-no_benefit'],
+      not_connected: ['Not connected', 'badge-dnd'],
+      unavailable: ['Unavailable', 'badge-dnd'],
+    }[state] || ['Unknown', 'badge-dnd'];
+  }
+
+  static renderLinkedInIntegration(status) {
+    const messageBox = document.getElementById('linkedin-status-message');
+    const badgeBox = document.getElementById('linkedin-status-badge');
+    const panel = document.getElementById('linkedin-integration-panel');
+    if (!panel) return;
+    const [badgeLabel, badgeClass] = this.linkedInBadgeMeta(status.state);
+    if (messageBox) messageBox.textContent = status.message || 'LinkedIn connection status is unavailable.';
+    if (badgeBox) {
+      badgeBox.className = `badge ${badgeClass}`;
+      badgeBox.textContent = badgeLabel;
+    }
+
+    const disclosure = status.disclosure || {};
+    const scopeRows = Object.entries(disclosure.scope_descriptions || {})
+      .map(([scope, description]) => `
+        <li style="margin-bottom: 4px;"><strong>${escapeHtml(scope)}</strong> &mdash; ${escapeHtml(description)}</li>
+      `).join('');
+    const accessedRows = (disclosure.data_accessed || [])
+      .map((item) => `<li>${escapeHtml(item)}</li>`).join('');
+    const notAccessedRows = (disclosure.not_accessed || [])
+      .map((item) => `<li>${escapeHtml(item)}</li>`).join('');
+    const connection = status.connection;
+    const credentialStatus = connection
+      ? (connection.credential_status === 'expired' ? 'Expired' : 'Stored')
+      : 'No stored grant';
+    const scopes = connection && Array.isArray(connection.scopes)
+      ? connection.scopes.join(', ')
+      : (status.scopes || []).join(', ');
+    const connectionDetails = connection ? `
+      <div style="margin-top: 10px; padding: 10px; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px;">
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font-size: 11px; color: var(--text-muted);">
+          <div><strong>Grant state:</strong> ${escapeHtml(credentialStatus)}</div>
+          <div><strong>Connected:</strong> ${escapeHtml(formatDateTime(connection.connected_at))}</div>
+          <div><strong>Scopes:</strong> ${escapeHtml(scopes)}</div>
+          <div><strong>Consent version:</strong> ${escapeHtml(connection.consent_version)}</div>
+          <div><strong>Access expiry:</strong> ${connection.access_token_expires_at ? escapeHtml(formatDateTime(connection.access_token_expires_at)) : 'Not returned by LinkedIn'}</div>
+          <div><strong>Refresh expiry:</strong> ${connection.refresh_token_expires_at ? escapeHtml(formatDateTime(connection.refresh_token_expires_at)) : 'Not returned / not present'}</div>
+        </div>
+      </div>
+    ` : '';
+
+    const isExpired = status.state === 'expired';
+    const canUseIntegration = AppState.can('integrations.connect_self');
+    let unavailableNote = '';
+    if (!status.can_connect && !connection) {
+      unavailableNote = canUseIntegration
+        ? 'A connection cannot be started while LinkedIn OIDC is unavailable on this deployment.'
+        : 'Your role can view the connection state but cannot connect or disconnect a LinkedIn account.';
+    }
+    if (connection && !canUseIntegration) {
+      unavailableNote = 'Your role can view the connection state but cannot fetch the profile or disconnect this LinkedIn account.';
+    }
+    const consentCheckbox = status.can_connect ? `
+      <label style="display: flex; gap: 8px; align-items: flex-start; font-size: 11px; margin-top: 10px;">
+        <input type="checkbox" id="linkedin-consent" onchange="SettingsPage.toggleLinkedInConsent(this.checked)" style="margin-top: 2px;" />
+        <span>I have read this disclosure and consent to requesting these three scopes for my own LinkedIn member account in this workspace.</span>
+      </label>
+      <div id="linkedin-action-error" style="display: none; margin-top: 8px; font-size: 11px; color: #B91C1C;"></div>
+      <button class="btn btn-sm btn-primary" id="linkedin-connect-btn" type="button" style="margin-top: 10px;" disabled onclick="SettingsPage.connectLinkedIn()">
+        ${isExpired ? 'Reauthorize LinkedIn' : 'Connect LinkedIn'}
+      </button>
+    ` : (unavailableNote ? `<p style="font-size: 11px; color: var(--text-muted); margin-top: 10px;">${escapeHtml(unavailableNote)}</p>` : '');
+
+    const actions = [];
+    if (connection && canUseIntegration && status.encryption_ready && status.state === 'connected') {
+      actions.push(`
+        <button class="btn btn-sm btn-secondary" type="button" onclick="SettingsPage.viewLinkedInProfile()">View my LinkedIn profile</button>
+      `);
+    }
+    if (connection && status.can_disconnect) {
+      actions.push(`
+        <button class="btn btn-sm btn-secondary" type="button" style="color: #B91C1C;" onclick="SettingsPage.disconnectLinkedIn()">Disconnect LinkedIn</button>
+      `);
+    }
+
+    panel.innerHTML = `
+      <div style="font-size: 11px; line-height: 1.55; color: var(--text-muted);">
+        <p>${escapeHtml(disclosure.summary || '')}</p>
+        <p style="margin-top: 6px;"><strong>Requested scopes:</strong> ${escapeHtml((status.scopes || []).join(', '))}</p>
+        <ul style="margin: 5px 0 0 16px;">${scopeRows}</ul>
+        <p style="margin-top: 8px;"><strong>Data requested on demand:</strong></p>
+        <ul style="margin: 4px 0 0 16px;">${accessedRows}</ul>
+        <p style="margin-top: 8px;"><strong>Not requested or accessed:</strong></p>
+        <ul style="margin: 4px 0 0 16px;">${notAccessedRows}</ul>
+        <p style="margin-top: 8px;">${escapeHtml(disclosure.storage || '')}</p>
+        <p style="margin-top: 6px;">${escapeHtml(disclosure.control || '')}</p>
+        <p style="margin-top: 6px; color: #92400E;">${escapeHtml(disclosure.identity_notice || '')}</p>
+        <p style="margin-top: 6px;"><strong>Disclosure version:</strong> ${escapeHtml(status.consent_version || '')}</p>
+      </div>
+      ${connectionDetails}
+      ${consentCheckbox}
+      ${actions.length ? `<div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px;">${actions.join('')}</div>` : ''}
+      <div id="linkedin-profile-panel" style="margin-top: 10px;"></div>
+    `;
+  }
+
+  static toggleLinkedInConsent(checked) {
+    const button = document.getElementById('linkedin-connect-btn');
+    if (button) button.disabled = !checked;
+  }
+
+  static async connectLinkedIn() {
+    if (!this.linkedInStatus) return;
+    const checkbox = document.getElementById('linkedin-consent');
+    const button = document.getElementById('linkedin-connect-btn');
+    const errorBox = document.getElementById('linkedin-action-error');
+    if (!checkbox || !checkbox.checked) {
+      if (errorBox) {
+        errorBox.textContent = 'Review and accept the disclosure before continuing.';
+        errorBox.style.display = 'block';
+      }
+      return;
+    }
+    if (errorBox) errorBox.style.display = 'none';
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Redirecting to LinkedIn...';
+    }
+    try {
+      const result = await ApiService.startLinkedInConnect({
+        consent_accepted: true,
+        consent_version: this.linkedInStatus.consent_version,
+      });
+      let target;
+      try {
+        target = new URL(result.authorization_url);
+      } catch (urlError) {
+        throw new Error('The server returned an invalid LinkedIn authorization URL.');
+      }
+      if (target.protocol !== 'https:' || target.hostname !== 'www.linkedin.com') {
+        throw new Error('The server returned an untrusted LinkedIn authorization URL.');
+      }
+      window.location.assign(target.toString());
+    } catch (err) {
+      if (errorBox) {
+        errorBox.textContent = err.message;
+        errorBox.style.display = 'block';
+      }
+      if (button) {
+        button.disabled = false;
+        button.textContent = this.linkedInStatus.state === 'expired'
+          ? 'Reauthorize LinkedIn'
+          : 'Connect LinkedIn';
+      }
+      Toast.show(err.message, 'error');
+    }
+  }
+
+  static async viewLinkedInProfile() {
+    const panel = document.getElementById('linkedin-profile-panel');
+    if (!panel) return;
+    panel.innerHTML = '<p style="font-size: 11px; color: var(--text-muted);">Requesting your own profile from LinkedIn...</p>';
+    try {
+      const profile = await ApiService.getLinkedInProfile();
+      if (!document.body.contains(panel)) return;
+      const emailLine = profile.email
+        ? `${escapeHtml(profile.email)}${profile.email_verified === true ? ' (LinkedIn reports verified)' : ' (not reported as verified)'}`
+        : 'Not returned by LinkedIn';
+      const pictureLine = profile.picture_url && String(profile.picture_url).startsWith('https://')
+        ? `<a href="${escapeHtml(profile.picture_url)}" target="_blank" rel="noopener noreferrer">Open profile picture URL</a>`
+        : 'Not returned by LinkedIn';
+      panel.innerHTML = `
+        <div style="padding: 10px; border: 1px solid #E2E8F0; border-radius: 8px; background: #FFFFFF; font-size: 11px; line-height: 1.55;">
+          <div style="font-weight: 700; margin-bottom: 5px;">Your LinkedIn profile (on demand)</div>
+          <div><strong>Name:</strong> ${escapeHtml(profile.name || 'Not returned by LinkedIn')}</div>
+          <div><strong>Email:</strong> ${emailLine}</div>
+          <div><strong>Locale:</strong> ${escapeHtml(profile.locale || 'Not returned by LinkedIn')}</div>
+          <div><strong>Picture:</strong> ${pictureLine}</div>
+          <div style="margin-top: 6px; color: var(--text-muted);">${escapeHtml(profile.source)}. Fetched ${escapeHtml(formatDateTime(profile.fetched_at))}. ${profile.persisted ? 'Stored' : 'Not stored in BD_Copilot'}.</div>
+          <div style="margin-top: 6px; color: #92400E;">This profile data is not identity verification. LinkedIn states that OIDC does not verify member identities.</div>
+        </div>
+      `;
+    } catch (err) {
+      if (!document.body.contains(panel)) return;
+      panel.innerHTML = `<p style="font-size: 11px; color: #B91C1C;">${escapeHtml(err.message)}</p>`;
+      Toast.show(err.message, 'error');
+      if (err.status === 409) this.loadLinkedInIntegration();
+    }
+  }
+
+  static async disconnectLinkedIn() {
+    const confirmed = window.confirm(
+      'This deletes the encrypted LinkedIn tokens stored by BD_Copilot for this workspace. ' +
+      'LinkedIn is not contacted to revoke the grant; you can also remove the application access in LinkedIn settings. Continue?'
+    );
+    if (!confirmed) return;
+    try {
+      const result = await ApiService.disconnectLinkedIn();
+      Toast.show(result.message || 'LinkedIn connection deleted locally.', 'success');
+      await this.loadLinkedInIntegration();
+    } catch (err) {
+      Toast.show(err.message, 'error');
+    }
   }
 
   static openImportExportDrawer() {

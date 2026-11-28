@@ -61,9 +61,9 @@ test.describe('Nova and integration honesty', () => {
 
     await page.locator('.settings-card', { hasText: 'Integrations' }).click();
     await expect(page.locator('#active-drawer')).toContainText('Google Sheets');
-    await expect(page.locator('#active-drawer')).toContainText('LinkedIn');
-    await expect(page.locator('#active-drawer')).toContainText('Not connected');
-    await expect(page.locator('#active-drawer')).toContainText('No official API access granted');
+    await expect(page.locator('#active-drawer')).toContainText('LinkedIn OIDC');
+    await expect(page.locator('#active-drawer')).toContainText('Unavailable');
+    await expect(page.locator('#active-drawer')).toContainText('LinkedIn OIDC is not configured on this deployment');
     await expect(page.locator('#active-drawer')).not.toContainText('Endpoints Active');
     await expect(page.locator('#active-drawer')).not.toContainText('PostgreSQL Database');
     await page.evaluate(() => DrawerManager.close());
