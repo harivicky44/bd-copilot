@@ -62,6 +62,7 @@ def upgrade() -> None:
         ["workspace_id", "goal_key"],
         unique=True,
         sqlite_where=sa.text("owner_user_id IS NULL"),
+        postgresql_where=sa.text("owner_user_id IS NULL"),
     )
     op.create_index(
         "uq_goals_workspace_goal_key_owner",
@@ -69,6 +70,7 @@ def upgrade() -> None:
         ["workspace_id", "goal_key", "owner_user_id"],
         unique=True,
         sqlite_where=sa.text("owner_user_id IS NOT NULL"),
+        postgresql_where=sa.text("owner_user_id IS NOT NULL"),
     )
 
 

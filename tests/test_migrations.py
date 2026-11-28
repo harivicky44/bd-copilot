@@ -628,3 +628,36 @@ def test_downgrade_restores_legacy_shape_and_preserves_crm_rows(tmp_path):
     assert "ix_settings_key" in settings_indexes
     assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
     connection.close()
+
+
+def test_0013_boolean_backfill_on_sqlite(tmp_path):
+    database_path = tmp_path / "boolean.db"
+    config = _alembic_config(database_path)
+    command.upgrade(config, "0001")
+
+    connection = sqlite3.connect(database_path)
+    connection.execute(
+        "INSERT INTO users (id, name, email) "
+        "VALUES (1, 'Owner', 'owner@example.test')"
+    )
+    connection.commit()
+    connection.close()
+
+    command.upgrade(config, "0012")
+
+    connection = sqlite3.connect(database_path)
+    connection.execute(
+        "INSERT INTO ai_usage_policies "
+        "(workspace_id, monthly_spending_limit_usd, currency) "
+        "VALUES (1, 100.0, 'USD')"
+    )
+    connection.commit()
+    connection.close()
+
+    command.upgrade(config, "0013")
+
+    connection = sqlite3.connect(database_path)
+    assert connection.execute(
+        "SELECT hard_limit_enabled FROM ai_usage_policies"
+    ).fetchone() == (1,)
+    connection.close()

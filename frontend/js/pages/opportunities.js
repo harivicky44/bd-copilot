@@ -474,16 +474,25 @@ class OpportunitiesPage {
   static async openDetail(opportunityId) {
     try {
       const detail = await ApiService.getOpportunityDetail(opportunityId);
+      // A duplicate hash/render request can arrive after the user has already
+      // opened an edit or outcome modal. Do not replace that active modal, but
+      // allow a newer version of the same record to update the data used by the
+      // modal's next save. Never let a slower stale response lower the known
+      // version.
+      const activeModal = document.getElementById('active-modal');
+      if (activeModal) {
+        if (
+          this.currentDetail &&
+          detail.id === this.currentDetail.id &&
+          detail.version >= this.currentDetail.version
+        ) {
+          this.currentDetail = detail;
+        }
+        return;
+      }
       this.currentDetail = detail;
       if (window.NovaCopilotComponent) {
         NovaCopilotComponent.setContext('opportunities', detail.id);
-      }
-      // A duplicate hash/render request can arrive after the user has already
-      // opened an edit or outcome modal. Do not replace that active modal.
-      const activeModal = document.getElementById('active-modal');
-      if (activeModal) {
-        if (!activeModal.dataset.detailId) return;
-        if (activeModal.dataset.detailId === String(opportunityId)) return;
       }
       const canEdit = AppState.canEditRecord(detail);
       const closed = ['Won', 'Lost'].includes(detail.status);
@@ -608,7 +617,18 @@ class OpportunitiesPage {
     }
   }
 
-  static openOutcomeModal(opportunityId, status) {
+  static async openOutcomeModal(opportunityId, status) {
+    // Fetch immediately before displaying the form so a background refresh
+    // cannot leave the outcome submit using an older optimistic-concurrency
+    // version. If the fetch fails, keep the current detail and show the error
+    // instead of opening a form that cannot safely save.
+    try {
+      const latest = await ApiService.getOpportunityDetail(opportunityId);
+      this.currentDetail = latest;
+    } catch (error) {
+      Toast.show(error.message || 'Unable to load the latest opportunity.', 'error');
+      return;
+    }
     const opportunity = this.currentDetail && this.currentDetail.id === opportunityId ? this.currentDetail : null;
     if (!opportunity) return;
     ModalManager.open({

@@ -14,6 +14,58 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "sqlite:///./bd_copilot.db"
     ENVIRONMENT: str = "development"
 
+    # Database pool/timeout settings are used only for non-SQLite engines.
+    DATABASE_POOL_SIZE: int = 5
+    DATABASE_MAX_OVERFLOW: int = 10
+    DATABASE_POOL_TIMEOUT_SECONDS: int = 30
+    DATABASE_POOL_RECYCLE_SECONDS: int = 1800
+    DATABASE_CONNECT_TIMEOUT_SECONDS: int = 10
+
+    # SQLite is supported for local development and controlled single-server
+    # use. WAL/busy-timeout reduce lock contention but do not make SQLite a
+    # multi-worker production database.
+    SQLITE_WAL_ENABLED: bool = True
+    SQLITE_BUSY_TIMEOUT_MS: int = 5000
+    ALLOW_SQLITE_PRODUCTION: bool = False
+    WEB_CONCURRENCY: int = 1
+    HOST: str = "127.0.0.1"
+    PORT: int = 8000
+
+    # Request security. Hosts and proxy addresses are explicit; forwarded
+    # headers are only acted on by the production launcher when the peer is
+    # listed in TRUSTED_PROXY_IPS.
+    TRUSTED_HOSTS: str = "localhost,127.0.0.1,testserver"
+    TRUSTED_PROXY_IPS: str = ""
+    SECURITY_HEADERS_ENABLED: bool = True
+    HSTS_ENABLED: bool = True
+    HSTS_MAX_AGE_SECONDS: int = 31536000
+    # The frontend currently uses inline event handlers and inline styles, so
+    # script/style 'unsafe-inline' is required until a separate frontend
+    # refactor removes them. 'unsafe-eval' is never allowed. Google Fonts is
+    # loaded by frontend/css/global.css and must be explicitly permitted.
+    CSP_POLICY: str = (
+        "default-src 'self'; base-uri 'self'; object-src 'none'; "
+        "script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "img-src 'self' data: https:; "
+        "font-src 'self' data: https://fonts.gstatic.com; "
+        "connect-src 'self'; frame-ancestors 'none'; form-action 'self'"
+    )
+    PERMISSIONS_POLICY: str = (
+        "camera=(), microphone=(), geolocation=(), payment=(), usb=(), "
+        "interest-cohort=()"
+    )
+    REFERRER_POLICY: str = "strict-origin-when-cross-origin"
+
+    # Structured application logging. JSON is recommended in production;
+    # plain text remains the default for local development.
+    LOG_LEVEL: str = "INFO"
+    LOG_FORMAT: str = "plain"
+
+    # Readiness requires the credential key ring in production. Local
+    # development may explicitly opt in without blocking CRM-only use.
+    READINESS_REQUIRE_ENCRYPTION: bool = False
+
     # Workspace AI credentials are encrypted with this environment key ring.
     # Format: ``version:base64-32-byte-key`` entries, comma/newline separated.
     # There is deliberately no fallback key.
@@ -80,6 +132,86 @@ class Settings(BaseSettings):
             raise ValueError("SESSION_COOKIE_SAMESITE must be one of: lax, strict, none")
         return normalized
 
+    @field_validator("ENVIRONMENT")
+    @classmethod
+    def validate_environment(cls, value: str) -> str:
+        normalized = str(value or "").strip().lower()
+        if normalized not in {"development", "local", "test", "production"}:
+            raise ValueError(
+                "ENVIRONMENT must be one of: development, local, test, production"
+            )
+        return normalized
+
+    @field_validator("DATABASE_URL")
+    @classmethod
+    def normalize_database_url(cls, value: str) -> str:
+        text = str(value or "").strip()
+        if not text:
+            raise ValueError("DATABASE_URL must not be empty.")
+        if text.startswith("postgres://"):
+            text = "postgresql+psycopg://" + text[len("postgres://") :]
+        elif text.startswith("postgresql://"):
+            text = "postgresql+psycopg://" + text[len("postgresql://") :]
+        parsed = urlsplit(text)
+        scheme = parsed.scheme.lower()
+        if scheme.startswith("sqlite"):
+            return text
+        if scheme == "postgresql+psycopg":
+            if not parsed.netloc or not parsed.path or parsed.path == "/":
+                raise ValueError(
+                    "PostgreSQL DATABASE_URL must include a host and database name."
+                )
+            return text
+        raise ValueError(
+            "DATABASE_URL must use sqlite://, postgresql:// or "
+            "postgresql+psycopg://."
+        )
+
+    @field_validator("TRUSTED_PROXY_IPS")
+    @classmethod
+    def validate_trusted_proxy_ips(cls, value: str) -> str:
+        import ipaddress
+
+        entries = [item.strip() for item in str(value or "").split(",") if item.strip()]
+        for entry in entries:
+            try:
+                ipaddress.ip_network(entry, strict=False)
+            except ValueError as exc:
+                raise ValueError(
+                    f"TRUSTED_PROXY_IPS contains an invalid address or network: {entry}"
+                ) from exc
+        return ",".join(entries)
+
+    @field_validator("WEB_CONCURRENCY")
+    @classmethod
+    def validate_web_concurrency(cls, value: int) -> int:
+        if value < 1:
+            raise ValueError("WEB_CONCURRENCY must be at least 1.")
+        return value
+
+    @field_validator("LOG_FORMAT")
+    @classmethod
+    def validate_log_format(cls, value: str) -> str:
+        normalized = str(value or "plain").strip().lower()
+        if normalized not in {"plain", "json"}:
+            raise ValueError("LOG_FORMAT must be either 'plain' or 'json'.")
+        return normalized
+
+    @field_validator("LOG_LEVEL")
+    @classmethod
+    def validate_log_level(cls, value: str) -> str:
+        normalized = str(value or "INFO").strip().upper()
+        if normalized not in {
+            "CRITICAL",
+            "ERROR",
+            "WARNING",
+            "INFO",
+            "DEBUG",
+            "NOTSET",
+        }:
+            raise ValueError("LOG_LEVEL is not a valid logging level.")
+        return normalized
+
     @field_validator(
         "LINKEDIN_CLIENT_ID",
         "LINKEDIN_CLIENT_SECRET",
@@ -96,8 +228,60 @@ class Settings(BaseSettings):
             raise ValueError("CORS_ORIGINS must contain explicit origins, not '*'.")
         if self.SESSION_COOKIE_SAMESITE == "none" and not self.SESSION_COOKIE_SECURE:
             raise ValueError("SESSION_COOKIE_SECURE must be true when SameSite=None.")
-        if self.ENVIRONMENT.lower() == "production" and not self.SESSION_COOKIE_SECURE:
-            raise ValueError("SESSION_COOKIE_SECURE must be true in production.")
+        if self.ENVIRONMENT == "production":
+            if not self.SESSION_COOKIE_SECURE:
+                raise ValueError("SESSION_COOKIE_SECURE must be true in production.")
+            if self.SECRET_KEY in {
+                "replace-with-a-generated-secret",
+                "change-me",
+                "changeme",
+                "secret",
+            }:
+                raise ValueError(
+                    "SECRET_KEY must not use a documented sample value in production."
+                )
+            if len(self.SECRET_KEY or "") < 32:
+                raise ValueError(
+                    "SECRET_KEY must contain at least 32 characters in production."
+                )
+            hosts = [
+                host.strip().lower()
+                for host in self.TRUSTED_HOSTS.split(",")
+                if host.strip()
+            ]
+            if not hosts or any("*" in host for host in hosts):
+                raise ValueError(
+                    "TRUSTED_HOSTS must contain explicit hostnames in production."
+                )
+            if any(
+                host in {"localhost", "127.0.0.1", "::1", "testserver"}
+                for host in hosts
+            ):
+                raise ValueError(
+                    "TRUSTED_HOSTS must not use local/test hosts in production."
+                )
+            if any(urlsplit(origin).scheme.lower() != "https" for origin in origins):
+                raise ValueError(
+                    "CORS_ORIGINS must use HTTPS in production."
+                )
+            if self.DATABASE_URL.startswith("sqlite"):
+                if not self.ALLOW_SQLITE_PRODUCTION:
+                    raise ValueError(
+                        "SQLite in production requires ALLOW_SQLITE_PRODUCTION=true "
+                        "and a single worker."
+                    )
+                if self.WEB_CONCURRENCY != 1:
+                    raise ValueError(
+                        "SQLite production deployments must use WEB_CONCURRENCY=1."
+                    )
+        if self.HSTS_MAX_AGE_SECONDS < 0:
+            raise ValueError("HSTS_MAX_AGE_SECONDS cannot be negative.")
+        if self.DATABASE_POOL_SIZE < 1 or self.DATABASE_MAX_OVERFLOW < 0:
+            raise ValueError("Database pool settings are invalid.")
+        if self.DATABASE_POOL_TIMEOUT_SECONDS < 1:
+            raise ValueError("DATABASE_POOL_TIMEOUT_SECONDS must be at least 1.")
+        if self.SQLITE_BUSY_TIMEOUT_MS < 0:
+            raise ValueError("SQLITE_BUSY_TIMEOUT_MS cannot be negative.")
 
         linkedin_values = (
             self.LINKEDIN_CLIENT_ID,
@@ -141,6 +325,34 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+
+    @property
+    def trusted_host_list(self) -> list[str]:
+        return [
+            host.strip().lower()
+            for host in self.TRUSTED_HOSTS.split(",")
+            if host.strip()
+        ]
+
+    @property
+    def trusted_proxy_ip_list(self) -> list[str]:
+        return [
+            address.strip()
+            for address in self.TRUSTED_PROXY_IPS.split(",")
+            if address.strip()
+        ]
+
+    @property
+    def is_production(self) -> bool:
+        return self.ENVIRONMENT == "production"
+
+    @property
+    def database_is_sqlite(self) -> bool:
+        return self.DATABASE_URL.startswith("sqlite")
+
+    @property
+    def demo_seeding_enabled(self) -> bool:
+        return self.ENVIRONMENT in {"development", "local", "test"}
 
     @property
     def cookie_samesite(self) -> str:

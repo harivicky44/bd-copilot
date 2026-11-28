@@ -574,10 +574,16 @@ def _rebuild_goals_table() -> None:
         sa.Column("workspace_id", sa.Integer(), nullable=False),
         sa.Column("created_by_user_id", sa.Integer(), nullable=True),
         sa.ForeignKeyConstraint(
-            ["workspace_id"], ["workspaces.id"], ondelete="RESTRICT"
+            ["workspace_id"],
+            ["workspaces.id"],
+            ondelete="RESTRICT",
+            name="fk_goals_workspace_id_workspaces",
         ),
         sa.ForeignKeyConstraint(
-            ["created_by_user_id"], ["users.id"], ondelete="SET NULL"
+            ["created_by_user_id"],
+            ["users.id"],
+            ondelete="SET NULL",
+            name="fk_goals_created_by_user_id_users",
         ),
         sa.PrimaryKeyConstraint("id"),
         sa.UniqueConstraint(
@@ -634,17 +640,28 @@ def _rebuild_goals_legacy() -> None:
     op.create_index("ix_goals_id", "goals", ["id"], unique=False)
 
 
+def _batch_recreate_mode() -> str:
+    """Recreate tables only where SQLite requires it.
+
+    PostgreSQL can alter columns and add/drop constraints directly. Forcing
+    ``recreate="always"`` there can drop tables behind existing foreign keys
+    and is not a supported migration strategy.
+    """
+    return "always" if op.get_bind().dialect.name == "sqlite" else "auto"
+
+
 def _finalize_tenant_tables() -> None:
     # The old settings key index is global; remove it before adding the
     # workspace-scoped unique constraint.
     _drop_index_if_exists("ix_settings_key", "settings")
 
+    recreate = _batch_recreate_mode()
     for table_name in TENANT_TABLES:
         if table_name == "goals":
             # Handled by _rebuild_goals_table because SQLite cannot drop the
             # legacy unnamed UNIQUE(goal_key) constraint in place.
             continue
-        with op.batch_alter_table(table_name, recreate="always") as batch:
+        with op.batch_alter_table(table_name, recreate=recreate) as batch:
             batch.alter_column("workspace_id", existing_type=sa.Integer(), nullable=False)
             batch.create_foreign_key(
                 f"fk_{table_name}_workspace_id_workspaces",
@@ -696,6 +713,43 @@ def _finalize_tenant_tables() -> None:
             _ensure_index(name, table_name, columns)
 
 
+def _sync_postgres_sequences() -> None:
+    """Advance PostgreSQL sequences past preserved legacy IDs.
+
+    SQLite assigns a new INTEGER PRIMARY KEY as max(id) + 1, but a PostgreSQL
+    SERIAL sequence does not learn about explicit IDs copied from the legacy
+    schema. Without this, the next application insert would reuse an ID. This
+    is a no-op on SQLite.
+    """
+    if op.get_bind().dialect.name != "postgresql":
+        return
+    bind = op.get_bind()
+    inspector = sa.inspect(bind)
+    for table_name in inspector.get_table_names():
+        if table_name == "alembic_version":
+            continue
+        primary_key = (
+            inspector.get_pk_constraint(table_name).get("constrained_columns") or []
+        )
+        if len(primary_key) != 1:
+            continue
+        column_name = primary_key[0]
+        sequence = bind.execute(
+            sa.text("SELECT pg_get_serial_sequence(:table_name, :column_name)"),
+            {"table_name": table_name, "column_name": column_name},
+        ).scalar_one_or_none()
+        if not sequence:
+            continue
+        bind.execute(
+            sa.text(
+                "SELECT setval(CAST(:sequence AS regclass), "
+                f'COALESCE((SELECT MAX("{column_name}") FROM "{table_name}"), 0) + 1, '
+                "false)"
+            ),
+            {"sequence": sequence},
+        )
+
+
 def upgrade() -> None:
     _preflight()
     _create_team_tables()
@@ -705,6 +759,7 @@ def upgrade() -> None:
     _backfill_workspace(workspace_id)
     _assert_workspace_backfill()
     _finalize_tenant_tables()
+    _sync_postgres_sequences()
 
 
 def downgrade() -> None:
@@ -717,12 +772,13 @@ def downgrade() -> None:
             )
             _drop_index_if_exists(name, table_name)
 
+    recreate = _batch_recreate_mode()
     for table_name in TENANT_TABLES:
         if table_name == "goals":
             # Restored by _rebuild_goals_legacy after the other tables are
             # downgraded.
             continue
-        with op.batch_alter_table(table_name, recreate="always") as batch:
+        with op.batch_alter_table(table_name, recreate=recreate) as batch:
             if table_name == "settings":
                 batch.drop_constraint("uq_settings_workspace_key", type_="unique")
                 batch.drop_constraint(
@@ -752,7 +808,7 @@ def downgrade() -> None:
         for name, columns in indexes:
             _ensure_index(name, table_name, columns)
 
-    with op.batch_alter_table("users", recreate="always") as batch:
+    with op.batch_alter_table("users", recreate=_batch_recreate_mode()) as batch:
         batch.drop_column("locked_until")
         batch.drop_column("failed_login_count")
         batch.drop_column("last_login_at")

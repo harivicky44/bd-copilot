@@ -23,6 +23,10 @@ python run.py
 
 The application will start at **`http://localhost:8000`** and open in your default browser automatically.
 
+On first launch, `run.py` copies the legacy demo database to
+`bd_copilot.dev.db`, applies the Alembic migrations to that copy and uses it for
+local development. The original `bd_copilot.db` is never migrated in place.
+
 ---
 
 ## Development setup and verification
@@ -63,7 +67,67 @@ If Node.js is installed, check frontend syntax with:
 Get-ChildItem frontend\js -Recurse -Filter *.js | ForEach-Object { node --check $_.FullName }
 ```
 
-See `docs/BASELINE.md` for the verified baseline, known limitations and safe next steps.
+### Database migrations
+
+Alembic is the only supported schema path; the application refuses to start on
+an unmigrated or revision-mismatched database. **Back up `bd_copilot.db` before
+doing anything else, and never migrate the original file in place.** Apply
+migrations to a verified copy:
+
+```powershell
+Copy-Item bd_copilot.db bd_copilot.working-copy.db
+$env:DATABASE_URL="sqlite:///./bd_copilot.working-copy.db"
+.\.venv\Scripts\python.exe -m alembic -c backend\alembic.ini upgrade head
+```
+
+Tests create an isolated temporary SQLite database and never touch the original
+`bd_copilot.db`.
+
+### Production runtime
+
+PostgreSQL is the supported multi-worker production database. SQLite remains
+supported for local development and an intentionally configured single-server
+deployment.
+
+1. Install dependencies (`requirements.txt` pins `psycopg` 3).
+2. Set `ENVIRONMENT=production`, a unique `SECRET_KEY` of at least 32
+   characters, `SESSION_COOKIE_SECURE=true`, explicit HTTPS `CORS_ORIGINS`,
+   explicit `TRUSTED_HOSTS`, and `DATABASE_URL`. A raw
+   `postgresql://user:password@host/database` URL is normalized to the pinned
+   `psycopg` driver.
+3. Apply migrations with `alembic -c backend/alembic.ini upgrade head`.
+4. Start the production ASGI launcher:
+
+   ```bash
+   python run_production.py
+   ```
+
+   `run.py` remains the localhost-only development launcher and refuses to run
+   with `ENVIRONMENT=production`.
+5. Terminate TLS at a trusted reverse proxy. Only peers listed in
+   `TRUSTED_PROXY_IPS` may supply `X-Forwarded-For` / `X-Forwarded-Proto`.
+   Keep the proxy's Host handling consistent with `TRUSTED_HOSTS`.
+6. Probe `GET /health` for liveness and `GET /ready` for database, Alembic
+   schema and credential-encryption readiness. Readiness returns HTTP 503 when
+   it cannot verify those checks. Neither probe calls an AI provider or
+   LinkedIn.
+
+SQLite in production is opt-in and single-worker only:
+
+```dotenv
+DATABASE_URL="sqlite:///./bd_copilot.db"
+ENVIRONMENT="production"
+ALLOW_SQLITE_PRODUCTION=true
+WEB_CONCURRENCY=1
+```
+
+The default CSP allows inline scripts/styles because the current frontend uses
+them extensively; it does not allow `unsafe-eval`. Provider credentials and
+LinkedIn tokens still require the `AI_CREDENTIAL_ENCRYPTION_KEYS` key ring.
+
+See `docs/PHASE_5B_PRODUCTION_FOUNDATION.md` for the full runtime, security,
+readiness, logging, PostgreSQL CI and rollback details, and `docs/BASELINE.md`
+for the verified baseline, known limitations and safe next steps.
 
 ---
 
@@ -133,7 +197,7 @@ Frontend (Modular HTML5 + Vanilla CSS + Vanilla JS)
 FastAPI Backend (Python 3.12)
         │
         ▼ ORM Layer
-SQLAlchemy (SQLite default / PostgreSQL ready via DATABASE_URL)
+SQLAlchemy (SQLite for local development; PostgreSQL for production)
         │
         ▼ Intelligence & Automation
 Nova AI Copilot Engine & Alembic Migrations

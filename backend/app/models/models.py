@@ -778,6 +778,7 @@ class Goal(Base):
             "goal_key",
             unique=True,
             sqlite_where=text("owner_user_id IS NULL"),
+            postgresql_where=text("owner_user_id IS NULL"),
         ),
         Index(
             "uq_goals_workspace_goal_key_owner",
@@ -786,6 +787,7 @@ class Goal(Base):
             "owner_user_id",
             unique=True,
             sqlite_where=text("owner_user_id IS NOT NULL"),
+            postgresql_where=text("owner_user_id IS NOT NULL"),
         ),
         Index("ix_goals_workspace_owner", "workspace_id", "owner_user_id"),
         Index("ix_goals_workspace_active", "workspace_id", "is_active"),

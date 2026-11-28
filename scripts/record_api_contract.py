@@ -24,6 +24,16 @@ sys.path.insert(0, str(ROOT))
 
 engine = None
 try:
+    from alembic import command
+    from alembic.config import Config
+
+    config = Config(str(ROOT / "backend" / "alembic.ini"))
+    config.set_main_option(
+        "script_location", str(ROOT / "backend" / "alembic")
+    )
+    config.set_main_option("sqlalchemy.url", os.environ["DATABASE_URL"])
+    command.upgrade(config, "head")
+
     from backend.app.database import engine
     from backend.app.main import app
 

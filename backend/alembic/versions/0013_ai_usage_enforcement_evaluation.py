@@ -45,9 +45,13 @@ def upgrade() -> None:
                 server_default="95",
             )
         )
+    # Use a bound boolean. A literal ``1`` is accepted by SQLite but is not a
+    # valid assignment to a PostgreSQL BOOLEAN column.
     op.execute(
-        "UPDATE ai_usage_policies SET hard_limit_enabled = 1 "
-        "WHERE monthly_spending_limit_usd IS NOT NULL"
+        sa.text(
+            "UPDATE ai_usage_policies SET hard_limit_enabled = :enabled "
+            "WHERE monthly_spending_limit_usd IS NOT NULL"
+        ).bindparams(enabled=True)
     )
 
     with op.batch_alter_table("ai_usage_records") as batch:

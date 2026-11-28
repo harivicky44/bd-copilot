@@ -1,16 +1,38 @@
 import os
-from fastapi import Depends, FastAPI, Request
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
-from sqlalchemy import inspect
+from sqlalchemy import inspect, text
 from sqlalchemy.orm.exc import StaleDataError
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
 from backend.app.ai.credentials import CredentialEncryptionUnavailable
 from backend.app.auth.dependencies import get_current_workspace
 from backend.app.auth.permissions import require_permission
 from backend.app.auth.roles import AI_USE
 from backend.app.config import settings
-from backend.app.database import engine, SessionLocal
+from backend.app.database import (
+    ALEMBIC_HEAD,
+    SessionLocal,
+    dispose_engine,
+    engine,
+    get_database_url_for_logs,
+)
+from backend.app.health import readiness_payload
+from backend.app.observability import (
+    RequestLoggingMiddleware,
+    configure_logging,
+    get_logger,
+)
+from backend.app.security import (
+    OriginGuardMiddleware,
+    ProxyHeaderGuardMiddleware,
+    SecurityHeadersMiddleware,
+)
 from backend.app.services.seed_data import seed_database
 
 # Import routers
@@ -187,19 +209,60 @@ def _ensure_database_schema() -> None:
                 f"{sorted(missing_columns)}. Apply the Alembic migrations to a backed-up copy."
             )
 
+    try:
+        with engine.connect() as connection:
+            revision = connection.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar_one_or_none()
+    except Exception as exc:
+        raise RuntimeError(
+            "Database migration state could not be read. Apply the Alembic "
+            "migrations to a backed-up copy before starting the application."
+        ) from exc
+    if revision != ALEMBIC_HEAD:
+        raise RuntimeError(
+            "Database migration head mismatch. The application requires "
+            f"Alembic revision {ALEMBIC_HEAD!r}, but the database reports "
+            f"{revision!r}. Apply migrations with "
+            "`alembic -c backend/alembic.ini upgrade head` before starting."
+        )
 
+
+configure_logging()
 _ensure_database_schema()
 
 # Seed sample data only in explicit development/test environments. Production
 # startup must not invent demo users or CRM records.
-if settings.ENVIRONMENT.lower() in {"development", "test", "local"}:
+if settings.demo_seeding_enabled:
     with SessionLocal() as db:
         seed_database(db)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    logger = get_logger()
+    logger.info(
+        "application_start",
+        extra={
+            "environment": settings.ENVIRONMENT,
+            "database": get_database_url_for_logs(),
+        },
+    )
+    try:
+        yield
+    finally:
+        dispose_engine()
+        logger.info(
+            "application_stop",
+            extra={"environment": settings.ENVIRONMENT},
+        )
+
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
     version=settings.VERSION,
-    description="StressFree BD Copilot - AI-powered Business Development Operating System for VFX & Creative Studios"
+    description="StressFree BD Copilot - AI-powered Business Development Operating System for VFX & Creative Studios",
+    lifespan=lifespan,
 )
 
 
@@ -229,19 +292,53 @@ async def credential_encryption_unavailable_handler(
         content={
             "detail": {
                 "code": "credential_encryption_unavailable",
-                "message": str(exc),
+                "message": "Server credential encryption is unavailable.",
             }
         },
     )
 
-# Setup CORS
+
+@app.exception_handler(RequestValidationError)
+async def safe_validation_exception_handler(
+    request: Request,
+    exc: RequestValidationError,
+):
+    # FastAPI's default body can include submitted input values. Do not echo
+    # passwords, API keys, prompt text or CRM content back in a validation
+    # error.
+    safe_errors = [
+        {
+            "type": str(error.get("type", "validation_error"))[:80],
+            "loc": list(error.get("loc", [])),
+            "msg": str(error.get("msg", "Invalid request."))[:300],
+        }
+        for error in exc.errors()
+    ]
+    return JSONResponse(
+        status_code=422,
+        content={"detail": safe_errors},
+    )
+
+
+# Explicit host and proxy trust. The production launcher must also disable
+# Uvicorn's implicit proxy-header rewriting so this policy is the single trust
+# boundary.
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=settings.trusted_host_list,
+)
+app.add_middleware(ProxyHeaderGuardMiddleware)
+app.add_middleware(OriginGuardMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Accept", "Content-Type", "X-CSRF-Token"],
 )
+app.add_middleware(RequestLoggingMiddleware)
+# Keep security headers outermost so even rejected requests receive them.
+app.add_middleware(SecurityHeadersMiddleware)
 
 # Authentication is public; the existing CRM surface requires a session and an
 # active, verified workspace membership.
@@ -297,9 +394,20 @@ if os.path.exists(frontend_dir):
         return FileResponse(os.path.join(frontend_dir, "index.html"))
 
 @app.get("/health")
-def health_check():
+def health_check(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    # Keep the historical "healthy" value for API compatibility. This endpoint
+    # is liveness only; database/schema/encryption checks live at /ready.
     return {
         "status": "healthy",
         "app": settings.PROJECT_NAME,
-        "version": settings.VERSION
+        "version": settings.VERSION,
     }
+
+
+@app.get("/ready")
+def readiness_check(response: Response):
+    payload = readiness_payload()
+    response.status_code = 200 if payload["ready"] else 503
+    response.headers["Cache-Control"] = "no-store"
+    return payload
