@@ -156,6 +156,12 @@ def validate_article_url(value: Optional[str]) -> Optional[str]:
             "Article URL cannot contain whitespace or control characters.",
             status_code=422,
         )
+    if "\\" in text:
+        raise LinkedInPublishingError(
+            "invalid_article_url",
+            "Article URL cannot contain backslashes.",
+            status_code=422,
+        )
     try:
         parsed = urlsplit(text)
     except ValueError as exc:
@@ -176,14 +182,21 @@ def validate_article_url(value: Optional[str]) -> Optional[str]:
             "Article URL cannot include a username or password.",
             status_code=422,
         )
-    host = (parsed.hostname or "").strip().casefold()
+    # A trailing dot is an absolute-DNS form of the same host, so normalize it
+    # before applying the localhost/private-host checks. Otherwise
+    # ``localhost.`` or ``127.0.0.1.`` would bypass them.
+    host = (parsed.hostname or "").strip().casefold().rstrip(".")
     if not host:
         raise LinkedInPublishingError(
             "invalid_article_url",
             "Article URL must include a hostname.",
             status_code=422,
         )
-    if host == "localhost" or host.endswith(".local"):
+    if (
+        host in {"localhost", "local"}
+        or host.endswith(".localhost")
+        or host.endswith(".local")
+    ):
         raise LinkedInPublishingError(
             "invalid_article_url",
             "Article URL must use a public hostname.",
@@ -193,11 +206,23 @@ def validate_article_url(value: Optional[str]) -> Optional[str]:
         address = ipaddress.ip_address(host)
     except ValueError:
         address = None
+    if address is None and (
+        re.fullmatch(r"[0-9.]+", host)
+        or re.fullmatch(r"0[xX][0-9A-Fa-f.]+", host)
+    ):
+        # Legacy IPv4 notations such as 127.1, 2130706433 or 0x7f000001 are
+        # resolvable by some clients but are not parsed by ipaddress.
+        raise LinkedInPublishingError(
+            "invalid_article_url",
+            "Article URL must use a public hostname.",
+            status_code=422,
+        )
     if address is not None and (
         address.is_private
         or address.is_loopback
         or address.is_link_local
         or address.is_reserved
+        or address.is_unspecified
     ):
         raise LinkedInPublishingError(
             "invalid_article_url",
@@ -376,7 +401,7 @@ def publishing_capability(
             and product_enabled
             and identity_confirmed
             and connection is not None
-            and (not permission_granted or revoked or expired)
+            and person_urn.available
         ),
         "can_publish": state == "available",
         "required_scopes": list(LINKEDIN_PUBLISHING_SCOPES),
@@ -493,13 +518,25 @@ class LinkedInPublishingClient:
                 provider_status=response.status_code,
                 retry_after=retry_after,
             )
-        if response.status_code >= 500:
+        if response.status_code >= 500 or response.status_code in {408, 425}:
             raise LinkedInPublishingError(
                 "publish_unknown_outcome",
                 (
-                    "LinkedIn returned a server error. The post may or may not "
-                    "have been published. Check your LinkedIn account before "
-                    "trying again."
+                    "LinkedIn returned a server or timeout error. The post may or "
+                    "may not have been published. Check your LinkedIn account "
+                    "before trying again."
+                ),
+                status_code=504,
+                ambiguous=True,
+                provider_status=response.status_code,
+            )
+        if 200 <= response.status_code < 400:
+            raise LinkedInPublishingError(
+                "publish_unknown_outcome",
+                (
+                    "LinkedIn returned an unexpected response status. The post may "
+                    "or may not have been published. Check your LinkedIn account "
+                    "before trying again."
                 ),
                 status_code=504,
                 ambiguous=True,

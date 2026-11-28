@@ -28,6 +28,7 @@ from backend.app.models.models import (
     WorkspaceMembership,
     utcnow,
 )
+import backend.app.routes.linkedin_integrations as linkedin_routes
 from backend.app.routes.linkedin_integrations import (
     get_linkedin_oidc_client,
     get_linkedin_publishing_client,
@@ -407,6 +408,7 @@ def test_publishing_scope_authorization_replaces_token_only_after_success(
     status = client.get("/api/integrations/linkedin/publishing/status").json()
     assert status["state"] == "available"
     assert status["permission_granted"] is True
+    assert status["can_authorize"] is True
     assert status["can_publish"] is True
     assert status["person_urn_available"] is True
 
@@ -558,6 +560,197 @@ def test_ordinary_connection_reconnect_is_blocked_when_publishing_scope_is_activ
     )
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "publishing_reauthorization_required"
+
+
+def test_publishing_callback_is_session_bound_and_single_use(
+    enabled_publishing,
+    fake_clients,
+):
+    oidc, _ = fake_clients
+    workspace = _new_workspace()
+    connection_id = _seed_connection(
+        workspace["workspace_id"],
+        workspace["user_id"],
+    )
+    client = workspace["client"]
+    _, params = _start_publishing_authorization(client)
+    state = params["state"][0]
+
+    other = _new_workspace()
+    foreign = _callback(other["client"], state)
+    assert foreign.status_code == 303
+    assert foreign.headers["location"].endswith("linkedin=invalid_state")
+    with SessionLocal() as db:
+        connection = db.get(LinkedInConnection, connection_id)
+        assert decrypt_access_token(connection) == OLD_ACCESS
+        assert connection.scopes == "openid profile email"
+    assert oidc.exchange_calls == []
+
+    success = _callback(client, state)
+    assert success.status_code == 303
+    assert success.headers["location"].endswith("linkedin=publishing_authorized")
+    assert len(oidc.exchange_calls) == 1
+
+    replay = _callback(client, state)
+    assert replay.status_code == 303
+    assert replay.headers["location"].endswith("linkedin=invalid_state")
+    assert len(oidc.exchange_calls) == 1
+    with SessionLocal() as db:
+        connection = db.get(LinkedInConnection, connection_id)
+        assert decrypt_access_token(connection) == NEW_ACCESS
+
+
+def test_publishing_callback_rejects_expired_transaction(
+    enabled_publishing,
+    fake_clients,
+):
+    oidc, _ = fake_clients
+    workspace = _new_workspace()
+    connection_id = _seed_connection(
+        workspace["workspace_id"],
+        workspace["user_id"],
+    )
+    client = workspace["client"]
+    _, params = _start_publishing_authorization(client)
+    state = params["state"][0]
+    with SessionLocal() as db:
+        transaction = (
+            db.query(LinkedInOAuthTransaction)
+            .filter(
+                LinkedInOAuthTransaction.connection_id == connection_id,
+                LinkedInOAuthTransaction.purpose == "publishing_scope",
+            )
+            .order_by(LinkedInOAuthTransaction.id.desc())
+            .first()
+        )
+        transaction.expires_at = utcnow() - timedelta(seconds=1)
+        db.commit()
+
+    response = _callback(client, state)
+    assert response.status_code == 303
+    assert response.headers["location"].endswith("linkedin=expired")
+    assert oidc.exchange_calls == []
+    with SessionLocal() as db:
+        connection = db.get(LinkedInConnection, connection_id)
+        assert decrypt_access_token(connection) == OLD_ACCESS
+        assert connection.scopes == "openid profile email"
+
+
+def test_publishing_callback_rejects_wrong_connection_binding(
+    enabled_publishing,
+    fake_clients,
+):
+    oidc, _ = fake_clients
+    workspace = _new_workspace()
+    member_id = _add_member(workspace["workspace_id"])
+    owner_connection_id = _seed_connection(
+        workspace["workspace_id"],
+        workspace["user_id"],
+    )
+    member_connection_id = _seed_connection(
+        workspace["workspace_id"],
+        member_id,
+        access_token="phase4d-bound-member-token",
+        subject="phase4d-bound-member-subject",
+    )
+    client = workspace["client"]
+    _, params = _start_publishing_authorization(client)
+    with SessionLocal() as db:
+        transaction = (
+            db.query(LinkedInOAuthTransaction)
+            .filter(
+                LinkedInOAuthTransaction.connection_id == owner_connection_id,
+                LinkedInOAuthTransaction.purpose == "publishing_scope",
+            )
+            .order_by(LinkedInOAuthTransaction.id.desc())
+            .first()
+        )
+        transaction.connection_id = member_connection_id
+        db.commit()
+
+    response = _callback(client, params["state"][0])
+    assert response.status_code == 303
+    assert response.headers["location"].endswith("linkedin=publishing_failed_missing")
+    assert len(oidc.exchange_calls) == 1
+    with SessionLocal() as db:
+        owner_connection = db.get(LinkedInConnection, owner_connection_id)
+        member_connection = db.get(LinkedInConnection, member_connection_id)
+        assert decrypt_access_token(owner_connection) == OLD_ACCESS
+        assert decrypt_access_token(member_connection) == "phase4d-bound-member-token"
+        assert owner_connection.scopes == "openid profile email"
+        assert member_connection.scopes == "openid profile email"
+
+
+def test_publishing_scope_subject_mismatch_preserves_existing_connection(
+    enabled_publishing,
+    fake_clients,
+):
+    oidc, publisher = fake_clients
+    oidc.subject = "phase4d-different-subject"
+    workspace = _new_workspace()
+    connection_id = _seed_connection(
+        workspace["workspace_id"],
+        workspace["user_id"],
+    )
+    client = workspace["client"]
+    _, params = _start_publishing_authorization(client)
+    response = _callback(client, params["state"][0])
+    assert response.status_code == 303
+    assert response.headers["location"].endswith("linkedin=publishing_conflict_usable")
+    assert publisher.calls == []
+    with SessionLocal() as db:
+        connection = db.get(LinkedInConnection, connection_id)
+        assert connection.provider_subject == SUBJECT
+        assert connection.scopes == "openid profile email"
+        assert decrypt_access_token(connection) == OLD_ACCESS
+        transaction = (
+            db.query(LinkedInOAuthTransaction)
+            .filter(LinkedInOAuthTransaction.connection_id == connection_id)
+            .order_by(LinkedInOAuthTransaction.id.desc())
+            .first()
+        )
+        assert transaction.status == "conflict"
+        assert transaction.error_code == "publishing_subject_mismatch"
+
+
+def test_publishing_token_encryption_failure_preserves_old_connection(
+    enabled_publishing,
+    fake_clients,
+    monkeypatch,
+):
+    _, _ = fake_clients
+    workspace = _new_workspace()
+    connection_id = _seed_connection(
+        workspace["workspace_id"],
+        workspace["user_id"],
+    )
+    client = workspace["client"]
+    _, params = _start_publishing_authorization(client)
+
+    def fail_encryption(*args, **kwargs):
+        raise CredentialEncryptionUnavailable("Synthetic key ring failure.")
+
+    monkeypatch.setattr(
+        linkedin_routes,
+        "update_connection_tokens",
+        fail_encryption,
+    )
+    response = _callback(client, params["state"][0])
+    assert response.status_code == 303
+    assert response.headers["location"].endswith("linkedin=publishing_failed_unverified")
+    with SessionLocal() as db:
+        connection = db.get(LinkedInConnection, connection_id)
+        assert connection.scopes == "openid profile email"
+        assert decrypt_access_token(connection) == OLD_ACCESS
+        assert connection.sharing_authorized_at is None
+        transaction = (
+            db.query(LinkedInOAuthTransaction)
+            .filter(LinkedInOAuthTransaction.connection_id == connection_id)
+            .order_by(LinkedInOAuthTransaction.id.desc())
+            .first()
+        )
+        assert transaction.status == "failed"
+        assert transaction.error_code == "credential_storage_unavailable"
 
 
 def test_publish_text_post_and_idempotent_replay(
@@ -731,6 +924,14 @@ def test_publish_api_rejection_rate_limit_and_permission_revocation(
         ).first()
         assert row.status == "failed"
         assert row.error_code == "publish_rejected"
+        audits = db.query(AuditEvent).filter(
+            AuditEvent.workspace_id == workspace["workspace_id"],
+            AuditEvent.action == "linkedin.post_publish_failed",
+        ).all()
+        assert audits
+        assert "Synthetic post validation failure" not in "\n".join(
+            item.metadata_json or "" for item in audits
+        )
 
     publisher.error = LinkedInPublishingError(
         "rate_limited",
@@ -826,6 +1027,50 @@ def test_publish_timeout_is_unknown_and_never_retried_automatically(
     assert replay.status_code == 409
     assert replay.json()["detail"]["code"] == "publish_unknown_outcome"
     assert len(publisher.calls) == attempts
+
+
+def test_publishing_client_must_confirm_201_before_success(
+    enabled_publishing,
+    fake_clients,
+):
+    _, publisher = fake_clients
+    workspace = _new_workspace()
+    _seed_connection(
+        workspace["workspace_id"],
+        workspace["user_id"],
+        scopes=LINKEDIN_PUBLISHING_SCOPES,
+    )
+    publisher.result = LinkedInPublishResult(
+        post_id=POST_ID,
+        status_code=200,
+    )
+    response = workspace["client"].post(
+        "/api/integrations/linkedin/publishing/posts",
+        json={
+            "content": "Unconfirmed result.",
+            "visibility": "PUBLIC",
+            "idempotency_key": f"phase4d-unconfirmed-{_suffix()}",
+            "confirm_publish": True,
+        },
+    )
+    assert response.status_code == 504
+    assert response.json()["detail"]["code"] == "publish_unknown_outcome"
+    with SessionLocal() as db:
+        publication = (
+            db.query(LinkedInPostPublication)
+            .filter(
+                LinkedInPostPublication.workspace_id == workspace["workspace_id"],
+                LinkedInPostPublication.user_id == workspace["user_id"],
+            )
+            .one()
+        )
+        assert publication.status == "unknown_outcome"
+        assert publication.error_code == "unexpected_publish_result"
+        assert publication.provider_post_id is None
+        assert db.query(AuditEvent).filter(
+            AuditEvent.workspace_id == workspace["workspace_id"],
+            AuditEvent.action == "linkedin.post_publish_unknown_outcome",
+        ).count() == 1
 
 
 def test_person_urn_unresolved_blocks_publishing_by_default(
@@ -944,6 +1189,34 @@ def test_invalid_person_identifier_blocks_publishing(enabled_publishing, fake_cl
     status = workspace["client"].get("/api/integrations/linkedin/publishing/status").json()
     assert status["state"] == "unavailable"
     assert status["person_urn_status"] == "invalid_person_id"
+    assert status["can_authorize"] is False
+
+
+def test_missing_subject_blocks_publishing(enabled_publishing, fake_clients):
+    _, publisher = fake_clients
+    workspace = _new_workspace()
+    _seed_connection(
+        workspace["workspace_id"],
+        workspace["user_id"],
+        scopes=LINKEDIN_PUBLISHING_SCOPES,
+        subject="",
+    )
+    status = workspace["client"].get(
+        "/api/integrations/linkedin/publishing/status"
+    ).json()
+    assert status["state"] == "unavailable"
+    assert status["person_urn_status"] == "invalid_person_id"
+    response = workspace["client"].post(
+        "/api/integrations/linkedin/publishing/posts",
+        json={
+            "content": "Missing identity must not publish.",
+            "visibility": "PUBLIC",
+            "idempotency_key": f"phase4d-no-identity-{_suffix()}",
+            "confirm_publish": True,
+        },
+    )
+    assert response.status_code == 409
+    assert publisher.calls == []
 
 
 def test_cross_user_and_cross_workspace_publishing_is_denied(
@@ -981,6 +1254,64 @@ def test_cross_user_and_cross_workspace_publishing_is_denied(
     second_status = second["client"].get("/api/integrations/linkedin/publishing/status").json()
     assert first_status["state"] == "available"
     assert second_status["state"] == "requires_member_authorization"
+    first_history = first["client"].get(
+        "/api/integrations/linkedin/publishing/history"
+    ).json()
+    second_history = second["client"].get(
+        "/api/integrations/linkedin/publishing/history"
+    ).json()
+    assert [item["post_id"] for item in first_history["items"]] == [POST_ID]
+    assert second_history["items"] == []
+
+
+def test_workspace_switch_does_not_expose_another_workspace_connection(
+    enabled_publishing,
+    fake_clients,
+):
+    first = _new_workspace()
+    second = _new_workspace()
+    _seed_connection(
+        first["workspace_id"],
+        first["user_id"],
+        scopes=LINKEDIN_PUBLISHING_SCOPES,
+    )
+    with SessionLocal() as db:
+        db.add(
+            WorkspaceMembership(
+                workspace_id=second["workspace_id"],
+                user_id=first["user_id"],
+                role="Member",
+                status="active",
+                joined_at=utcnow(),
+            )
+        )
+        db.commit()
+
+    switched = first["client"].post(
+        f"/api/workspaces/{second['workspace_id']}/select"
+    )
+    assert switched.status_code == 200, switched.text
+    second_status = first["client"].get(
+        "/api/integrations/linkedin/publishing/status"
+    ).json()
+    assert second_status["state"] == "requires_member_authorization"
+    assert second_status["has_connection"] is False
+    assert second_status["can_publish"] is False
+    second_history = first["client"].get(
+        "/api/integrations/linkedin/publishing/history"
+    ).json()
+    assert second_history["items"] == []
+
+    restored = first["client"].post(
+        f"/api/workspaces/{first['workspace_id']}/select"
+    )
+    assert restored.status_code == 200, restored.text
+    first_status = first["client"].get(
+        "/api/integrations/linkedin/publishing/status"
+    ).json()
+    assert first_status["state"] == "available"
+    assert first_status["has_connection"] is True
+    assert first_status["can_publish"] is True
 
 
 def test_membership_suspension_removes_publishing_connection(
@@ -1009,14 +1340,23 @@ def test_membership_suspension_removes_publishing_connection(
             .count()
             == 0
         )
+        target = db.get(User, target_user_id)
+        target_email = target.email
+    suspended_client = _login(target_email)
+    assert suspended_client.get(
+        "/api/integrations/linkedin/publishing/status"
+    ).status_code == 403
+    assert suspended_client.get(
+        "/api/integrations/linkedin/publishing/history"
+    ).status_code == 403
 
 
-def _add_member(workspace_id: int) -> int:
+def _add_member(workspace_id: int, *, role: str = "Member") -> int:
     suffix = _suffix()
     with SessionLocal() as db:
         user = User(
-            name=f"Phase4D Member {suffix}",
-            email=f"phase4d-member-{suffix}@example.test",
+            name=f"Phase4D {role} {suffix}",
+            email=f"phase4d-{role.lower()}-{suffix}@example.test",
             designation="Producer",
             timezone="UTC",
             password_hash=PASSWORD_HASH,
@@ -1028,7 +1368,7 @@ def _add_member(workspace_id: int) -> int:
             WorkspaceMembership(
                 workspace_id=workspace_id,
                 user_id=user.id,
-                role="Member",
+                role=role,
                 status="active",
                 joined_at=utcnow(),
             )
@@ -1105,13 +1445,64 @@ def test_local_permission_removal_keeps_profile_connection(
     assert status["state"] == "permission_revoked"
 
 
+def test_disconnecting_linkedin_removes_local_publishing_grant(
+    enabled_publishing,
+    fake_clients,
+):
+    _, publisher = fake_clients
+    workspace = _new_workspace()
+    connection_id = _seed_connection(
+        workspace["workspace_id"],
+        workspace["user_id"],
+        scopes=LINKEDIN_PUBLISHING_SCOPES,
+    )
+    post = workspace["client"].post(
+        "/api/integrations/linkedin/publishing/posts",
+        json={
+            "content": "History survives disconnect.",
+            "visibility": "PUBLIC",
+            "idempotency_key": f"phase4d-disconnect-{_suffix()}",
+            "confirm_publish": True,
+        },
+    )
+    assert post.status_code == 201, post.text
+    response = workspace["client"].delete(
+        "/api/integrations/linkedin/connection"
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["remote_revocation"] is False
+    assert "not contacted" in response.json()["message"]
+    with SessionLocal() as db:
+        assert db.get(LinkedInConnection, connection_id) is None
+        audit = (
+            db.query(AuditEvent)
+            .filter(
+                AuditEvent.workspace_id == workspace["workspace_id"],
+                AuditEvent.action == "linkedin.disconnected",
+            )
+            .one()
+        )
+        assert "w_member_social" in (audit.metadata_json or "")
+        assert OLD_ACCESS not in (audit.metadata_json or "")
+    status = workspace["client"].get(
+        "/api/integrations/linkedin/publishing/status"
+    ).json()
+    assert status["state"] == "requires_member_authorization"
+    assert status["has_connection"] is False
+    assert status["can_publish"] is False
+    history = workspace["client"].get(
+        "/api/integrations/linkedin/publishing/history"
+    )
+    assert history.status_code == 200
+    assert POST_ID in history.text
+    assert len(publisher.calls) == 1
+
+
 def test_nova_draft_is_separate_from_publishing(
     enabled_publishing,
     fake_clients,
     monkeypatch,
 ):
-    import backend.app.routes.linkedin_integrations as linkedin_routes
-
     _, publisher = fake_clients
     workspace = _new_workspace()
     _seed_connection(
@@ -1138,6 +1529,7 @@ def test_nova_draft_is_separate_from_publishing(
     )
     assert response.status_code == 200, response.text
     assert response.json()["content"] == "Synthetic Nova LinkedIn draft."
+    assert response.headers["cache-control"] == "no-store"
     assert publisher.calls == []
     with SessionLocal() as db:
         assert (
@@ -1259,6 +1651,47 @@ def test_real_publishing_client_normalizes_permission_rate_limit_and_server_erro
     assert exc.value.ambiguous is True
 
 
+def test_real_publishing_client_marks_unexpected_statuses_ambiguous(monkeypatch):
+    client = LinkedInPublishingClient()
+    payload = build_ugc_payload(
+        person_urn=f"urn:li:person:{SUBJECT}",
+        content="Unexpected status post.",
+        article_url=None,
+        visibility="PUBLIC",
+    )
+    for status_code in (200, 202, 302, 408, 425):
+        _install_publishing_http(
+            monkeypatch,
+            lambda request, status_code=status_code: httpx.Response(status_code),
+        )
+        with pytest.raises(LinkedInPublishingError) as exc:
+            client.publish(access_token=OLD_ACCESS, payload=payload)
+        assert exc.value.code == "publish_unknown_outcome"
+        assert exc.value.ambiguous is True
+        assert exc.value.status_code == 504
+        assert exc.value.provider_status == status_code
+
+
+def test_real_publishing_client_transport_error_is_ambiguous(monkeypatch):
+    client = LinkedInPublishingClient()
+    payload = build_ugc_payload(
+        person_urn=f"urn:li:person:{SUBJECT}",
+        content="Transport error post.",
+        article_url=None,
+        visibility="PUBLIC",
+    )
+
+    def handler(request: httpx.Request):
+        raise httpx.ConnectError("Synthetic connection failure.", request=request)
+
+    _install_publishing_http(monkeypatch, handler)
+    with pytest.raises(LinkedInPublishingError) as exc:
+        client.publish(access_token=OLD_ACCESS, payload=payload)
+    assert exc.value.code == "publish_unknown_outcome"
+    assert exc.value.ambiguous is True
+    assert exc.value.status_code == 504
+
+
 def test_real_publishing_client_timeout_is_ambiguous(monkeypatch):
     client = LinkedInPublishingClient()
     payload = build_ugc_payload(
@@ -1352,6 +1785,172 @@ def test_other_member_in_same_workspace_cannot_publish_owner_connection(
     assert response.json()["detail"]["code"] == "linkedin_not_connected"
 
 
+def test_publishing_endpoint_requires_csrf(enabled_publishing, fake_clients):
+    _, publisher = fake_clients
+    workspace = _new_workspace()
+    _seed_connection(
+        workspace["workspace_id"],
+        workspace["user_id"],
+        scopes=LINKEDIN_PUBLISHING_SCOPES,
+    )
+    client = workspace["client"]
+    client.headers.pop("X-CSRF-Token", None)
+    response = client.post(
+        "/api/integrations/linkedin/publishing/posts",
+        json={
+            "content": "CSRF test post.",
+            "visibility": "PUBLIC",
+            "idempotency_key": f"phase4d-csrf-{_suffix()}",
+            "confirm_publish": True,
+        },
+    )
+    assert response.status_code == 403
+    assert publisher.calls == []
+
+
+def test_viewer_cannot_authorize_publish_or_read_history(
+    enabled_publishing,
+    fake_clients,
+):
+    _, publisher = fake_clients
+    owner = _new_workspace()
+    viewer_id = _add_member(owner["workspace_id"], role="Viewer")
+    _seed_connection(
+        owner["workspace_id"],
+        viewer_id,
+        scopes=LINKEDIN_PUBLISHING_SCOPES,
+    )
+    with SessionLocal() as db:
+        viewer = db.get(User, viewer_id)
+        email = viewer.email
+    viewer_client = _login(email)
+    status = viewer_client.get(
+        "/api/integrations/linkedin/publishing/status"
+    ).json()
+    assert status["permission_granted"] is True
+    assert status["state"] == "read_only"
+    assert "workspace role cannot authorize or publish" in status["message"]
+    assert status["can_authorize"] is False
+    assert status["can_publish"] is False
+
+    assert viewer_client.post(
+        "/api/integrations/linkedin/publishing/authorize",
+        json={
+            "consent_accepted": True,
+            "consent_version": LINKEDIN_PUBLISHING_CONSENT_VERSION,
+        },
+    ).status_code == 403
+    assert viewer_client.post(
+        "/api/integrations/linkedin/publishing/posts",
+        json={
+            "content": "Viewer must not publish.",
+            "visibility": "PUBLIC",
+            "idempotency_key": f"phase4d-viewer-{_suffix()}",
+            "confirm_publish": True,
+        },
+    ).status_code == 403
+    assert viewer_client.get(
+        "/api/integrations/linkedin/publishing/history"
+    ).status_code == 403
+    assert viewer_client.post(
+        "/api/integrations/linkedin/publishing/remove"
+    ).status_code == 403
+    assert viewer_client.post(
+        "/api/integrations/linkedin/publishing/draft",
+        json={"brief": "Viewer must not draft."},
+    ).status_code == 403
+    assert publisher.calls == []
+
+
+def test_member_uses_only_its_own_connection_and_history(
+    enabled_publishing,
+    fake_clients,
+):
+    _, publisher = fake_clients
+    workspace = _new_workspace()
+    member_id = _add_member(workspace["workspace_id"])
+    owner_connection_id = _seed_connection(
+        workspace["workspace_id"],
+        workspace["user_id"],
+        scopes=LINKEDIN_PUBLISHING_SCOPES,
+        access_token=OLD_ACCESS,
+        subject=SUBJECT,
+    )
+    _seed_connection(
+        workspace["workspace_id"],
+        member_id,
+        scopes=LINKEDIN_PUBLISHING_SCOPES,
+        access_token="phase4d-member-access-token",
+        subject="phase4d-member-subject",
+    )
+    with SessionLocal() as db:
+        member = db.get(User, member_id)
+        member_email = member.email
+    member_client = _login(member_email)
+
+    owner_post = workspace["client"].post(
+        "/api/integrations/linkedin/publishing/posts",
+        json={
+            "content": "Owner publication.",
+            "visibility": "PUBLIC",
+            "idempotency_key": f"phase4d-owner-post-{_suffix()}",
+            "confirm_publish": True,
+        },
+    )
+    assert owner_post.status_code == 201, owner_post.text
+
+    injected = member_client.post(
+        "/api/integrations/linkedin/publishing/posts",
+        json={
+            "content": "Injected author attempt.",
+            "visibility": "PUBLIC",
+            "idempotency_key": f"phase4d-injected-{_suffix()}",
+            "confirm_publish": True,
+            "author": f"urn:li:person:{SUBJECT}",
+            "person_urn": f"urn:li:person:{SUBJECT}",
+            "connection_id": owner_connection_id,
+        },
+    )
+    assert injected.status_code == 422
+    assert len(publisher.calls) == 1
+
+    publisher.result = LinkedInPublishResult(
+        post_id="urn:li:ugcPost:member-post",
+        status_code=201,
+    )
+    member_post = member_client.post(
+        "/api/integrations/linkedin/publishing/posts",
+        json={
+            "content": "Member publication.",
+            "visibility": "CONNECTIONS",
+            "idempotency_key": f"phase4d-member-post-{_suffix()}",
+            "confirm_publish": True,
+        },
+    )
+    assert member_post.status_code == 201, member_post.text
+    assert len(publisher.calls) == 2
+    assert publisher.calls[1]["access_token"] == "phase4d-member-access-token"
+    assert (
+        publisher.calls[1]["payload"]["author"]
+        == "urn:li:person:phase4d-member-subject"
+    )
+
+    member_history = member_client.get(
+        "/api/integrations/linkedin/publishing/history"
+    )
+    assert member_history.status_code == 200, member_history.text
+    assert "urn:li:ugcPost:member-post" in member_history.text
+    assert POST_ID not in member_history.text
+    assert len(member_history.json()["items"]) == 1
+
+    owner_history = workspace["client"].get(
+        "/api/integrations/linkedin/publishing/history"
+    )
+    assert owner_history.status_code == 200, owner_history.text
+    assert POST_ID in owner_history.text
+    assert "urn:li:ugcPost:member-post" not in owner_history.text
+
+
 def test_publication_history_contains_only_safe_metadata(
     enabled_publishing,
     fake_clients,
@@ -1398,8 +1997,25 @@ def test_compose_helpers_validate_length_url_and_visibility():
     )
     with pytest.raises(LinkedInPublishingError):
         validate_article_url("javascript:alert(1)")
-    with pytest.raises(LinkedInPublishingError):
-        validate_article_url("https://127.0.0.1/article")
+    for rejected in (
+        "https://127.0.0.1/article",
+        "http://localhost./article",
+        "http://localhost:8080/article",
+        "http://sub.localhost/article",
+        "http://printer.local./article",
+        "http://0.0.0.0/article",
+        "http://[::1]/article",
+        "http://user:secret@example.test/article",
+        "https://example.test\\@127.0.0.1/article",
+        "http://127.1/article",
+        "http://2130706433/article",
+        "http://0x7f000001/article",
+    ):
+        with pytest.raises(LinkedInPublishingError):
+            validate_article_url(rejected)
+    assert validate_article_url("https://example.com./article") == (
+        "https://example.com./article"
+    )
     payload = build_ugc_payload(
         person_urn=f"urn:li:person:{SUBJECT}",
         content="Hello",

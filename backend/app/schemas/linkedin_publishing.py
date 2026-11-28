@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Literal, Optional
 
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
 from backend.app.schemas.common import APIModel
 
@@ -47,6 +47,10 @@ class LinkedInPublishingAuthorizeOut(APIModel):
 
 
 class LinkedInPublishRequest(APIModel):
+    # Reject attempts to smuggle an author URN, connection ID or workspace ID.
+    # The server derives all of those from the authenticated session.
+    model_config = ConfigDict(extra="forbid")
+
     content: str = Field(min_length=1, max_length=3000)
     article_url: Optional[str] = Field(default=None, max_length=2000)
     visibility: Literal["PUBLIC", "CONNECTIONS"]

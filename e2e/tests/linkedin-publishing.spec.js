@@ -1,4 +1,4 @@
-const { test, expect, USERS, WORKSPACES, login } = require('./fixtures');
+const { test, expect, USERS, WORKSPACES, login, switchWorkspace } = require('./fixtures');
 
 const DISCLOSURE = {
   summary: 'LinkedIn publishing is a separate authorization for your own member account.',
@@ -127,6 +127,37 @@ test.describe('LinkedIn publishing UI', () => {
     expect(page.url()).toContain('w_member_social');
   });
 
+  test('existing publishing authorization can be refreshed with explicit consent', async ({ page }) => {
+    await login(page, USERS.owner.email, { choose: WORKSPACES.alpha });
+    await mockPublishingBase(page, statusPayload({ can_authorize: true }));
+    let authorizePayload = null;
+    await page.route('**/api/integrations/linkedin/publishing/authorize', async (route) => {
+      authorizePayload = route.request().postDataJSON();
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          authorization_url: 'https://www.linkedin.com/oauth/v2/authorization?response_type=code&client_id=test&scope=openid%20profile%20email%20w_member_social&state=refresh&nonce=refresh',
+          expires_at: '2026-11-28T10:10:00Z',
+        }),
+      });
+    });
+    await page.route('https://www.linkedin.com/**', (route) => route.fulfill({
+      status: 200,
+      contentType: 'text/html',
+      body: '<html><body>LinkedIn publishing reauthorization stub</body></html>',
+    }));
+    await openPublishing(page);
+    await expect(page.locator('#linkedin-publishing-root')).toContainText('Reauthorize LinkedIn Publishing');
+    await page.locator('#linkedin-publishing-consent').check();
+    await page.getByRole('button', { name: 'Continue to LinkedIn authorization' }).click();
+    await page.waitForURL('https://www.linkedin.com/**', { timeout: 15000 });
+    expect(authorizePayload).toEqual({
+      consent_accepted: true,
+      consent_version: '2026-11-28.1',
+    });
+  });
+
   test('composer previews, requires final confirmation and displays the real publish result', async ({ page }) => {
     await login(page, USERS.owner.email, { choose: WORKSPACES.alpha });
     let published = false;
@@ -174,7 +205,7 @@ test.describe('LinkedIn publishing UI', () => {
     });
     await openPublishing(page);
     await expect(page.locator('#linkedin-publishing-root')).toContainText('LinkedIn Member');
-    await page.fill('#linkedin-publish-content', 'A reviewed LinkedIn post.');
+    await page.fill('#linkedin-publish-content', '  A reviewed LinkedIn post.  ');
     await page.fill('#linkedin-publish-article-url', 'https://example.test/article');
     await expect(page.locator('#linkedin-publish-preview')).toContainText('A reviewed LinkedIn post.');
     await expect(page.locator('#linkedin-publish-preview')).toContainText('Article: https://example.test/article');
@@ -217,7 +248,12 @@ test.describe('LinkedIn publishing UI', () => {
     await expect(page.locator('#linkedin-publish-result')).toContainText('Check your LinkedIn account');
     await expect(page.locator('#linkedin-publish-button')).toBeDisabled();
     expect(publishCalls).toBe(1);
+    await page.evaluate(() => SettingsPage.openLinkedInPublishingDrawer());
+    await expect(page.locator('#linkedin-publish-uncertain-notice')).toBeVisible();
+    await expect(page.locator('#linkedin-publish-button')).toBeDisabled();
+    expect(publishCalls).toBe(1);
     await page.getByRole('button', { name: 'I checked LinkedIn; allow a new attempt' }).click();
+    await expect(page.locator('#linkedin-publish-uncertain-notice')).toBeHidden();
     await expect(page.locator('#linkedin-publish-button')).toBeDisabled();
     expect(publishCalls).toBe(1);
   });
@@ -250,6 +286,52 @@ test.describe('LinkedIn publishing UI', () => {
     await expect(page.locator('#linkedin-publish-content')).toHaveValue('Nova generated LinkedIn draft.');
     expect(publishCalls).toBe(0);
     await expect(page.locator('#linkedin-publish-button')).toBeDisabled();
+  });
+
+  test('viewer cannot enable, compose or publish even with a stored permission', async ({ page }) => {
+    await login(page, USERS.viewer.email, { choose: WORKSPACES.alpha });
+    await mockPublishingBase(page, statusPayload({
+      state: 'read_only',
+      message: 'Your workspace role cannot authorize or publish LinkedIn content.',
+      permission_granted: true,
+      can_authorize: false,
+      can_publish: false,
+    }));
+    await openPublishing(page);
+    await expect(page.locator('#linkedin-publishing-root')).toContainText('your connected LinkedIn member account');
+    await expect(page.locator('#linkedin-publishing-badge')).toHaveText('Read-only');
+    await expect(page.locator('#linkedin-publishing-consent')).toHaveCount(0);
+    await expect(page.locator('#linkedin-publish-content')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Publish to LinkedIn' })).toHaveCount(0);
+  });
+
+  test('a draft does not carry into another workspace', async ({ page }) => {
+    await login(page, USERS.owner.email, { choose: WORKSPACES.alpha });
+    await mockPublishingBase(page, statusPayload());
+    await openPublishing(page);
+    await page.fill('#linkedin-publish-content', 'Alpha workspace draft only.');
+    await page.evaluate(() => DrawerManager.close());
+    await switchWorkspace(page, WORKSPACES.beta);
+    await openPublishing(page);
+    await expect(page.locator('#linkedin-publish-content')).toHaveValue('');
+  });
+
+  test('publishing authorization denial is displayed honestly and reopens the publisher', async ({ page }) => {
+    await login(page, USERS.owner.email, { choose: WORKSPACES.alpha });
+    await mockPublishingBase(page, statusPayload({
+      state: 'requires_member_authorization',
+      message: 'Your existing LinkedIn connection does not include w_member_social.',
+      permission_granted: false,
+      can_authorize: true,
+      can_publish: false,
+      person_urn_available: false,
+      person_urn_status: 'no_permission',
+    }));
+    await page.goto('/#settings?linkedin=publishing_denied_usable');
+    await expect(page.locator('.toast')).toContainText('publishing permission was not granted');
+    await expect(page.locator('#linkedin-publishing-root')).toBeVisible();
+    await expect(page.locator('#linkedin-publishing-root')).toContainText('Enable LinkedIn Publishing');
+    await expect(page.locator('#linkedin-publish-content')).toHaveCount(0);
   });
 
   test('unconfirmed Person identity keeps publishing unavailable without an enable action', async ({ page }) => {

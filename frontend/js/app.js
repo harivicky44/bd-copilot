@@ -198,6 +198,9 @@ class App {
         sort_dir: 'desc',
       };
     }
+    if (window.SettingsPage) {
+      SettingsPage.resetLinkedInPublishingState();
+    }
     if (window.OpportunitiesPage) {
       OpportunitiesPage.currentDetail = null;
       OpportunitiesPage.filters = {

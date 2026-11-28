@@ -112,6 +112,16 @@ that mapping and set `LINKEDIN_TRUST_OIDC_SUB_AS_PERSON_ID=true` before the
 server will construct an author URN. See
 `docs/PHASE_4D_LINKEDIN_SHARING_IMPLEMENTATION.md`.
 
+Phase 4E hardens and documents the complete LinkedIn integration. It adds
+strict Viewer read-only behavior, cross-member/workspace isolation tests,
+publishing-OAuth replay and binding checks, atomic token-replacement tests,
+stricter article-URL validation, ambiguous-response handling, a working
+publishing reauthorization path, no-store AI drafts and uncertain-outcome UI
+locking. **Live LinkedIn behavior is still unverified and publishing remains
+disabled by default.** See `docs/PHASE_4E_LINKEDIN_READINESS.md` for the final
+architecture, security boundaries, remaining external dependencies and the
+manual live-activation checklist.
+
 ---
 
 ## System Architecture

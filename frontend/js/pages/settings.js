@@ -1123,16 +1123,16 @@ class SettingsPage {
       permission: ['Your role cannot connect a LinkedIn account. No connection was created.', 'error'],
       error: ['LinkedIn connection failed. No tokens were stored. Start again or check the server logs for the normalized error code.', 'error'],
       publishing_authorized: ['LinkedIn publishing permission granted. Every post still requires preview and explicit confirmation.', 'success'],
-      publishing_denied_usable: ['LinkedIn publishing permission was not granted. Your existing profile connection was checked and remains usable.', 'error'],
+      publishing_denied_usable: ['LinkedIn publishing permission was not granted. Your existing LinkedIn connection was checked and remains usable.', 'error'],
       publishing_denied_reconnect: ['LinkedIn publishing permission was not granted, and the previous access token could not be verified. Reconnect LinkedIn.', 'error'],
-      publishing_denied_unverified: ['LinkedIn publishing permission was not granted. The existing connection could not be verified; check your profile connection before relying on it.', 'error'],
-      publishing_product_not_enabled_usable: ['Share on LinkedIn is not enabled for this application. Your existing profile connection remains usable.', 'error'],
+      publishing_denied_unverified: ['LinkedIn publishing permission was not granted. The existing LinkedIn connection could not be verified; check it before relying on it.', 'error'],
+      publishing_product_not_enabled_usable: ['Share on LinkedIn is not enabled for this application. Your existing LinkedIn connection remains usable.', 'error'],
       publishing_product_not_enabled_reconnect: ['Share on LinkedIn is not enabled, and the previous access token could not be verified. Reconnect LinkedIn.', 'error'],
-      publishing_product_not_enabled_unverified: ['Share on LinkedIn is not enabled. The existing connection could not be verified.', 'error'],
-      publishing_conflict_usable: ['The LinkedIn account returned during publishing authorization did not match the existing connection. The existing profile connection remains usable.', 'error'],
+      publishing_product_not_enabled_unverified: ['Share on LinkedIn is not enabled. The existing LinkedIn connection could not be verified.', 'error'],
+      publishing_conflict_usable: ['The LinkedIn account returned during publishing authorization did not match the existing connection. The existing LinkedIn connection remains usable.', 'error'],
       publishing_conflict_reconnect: ['The LinkedIn account returned during publishing authorization did not match. The existing connection requires reconnection.', 'error'],
       publishing_conflict_unverified: ['The LinkedIn account returned during publishing authorization did not match, and the existing connection could not be verified.', 'error'],
-      publishing_failed_usable: ['LinkedIn publishing authorization failed. The existing profile connection remains usable.', 'error'],
+      publishing_failed_usable: ['LinkedIn publishing authorization failed. The existing LinkedIn connection remains usable.', 'error'],
       publishing_failed_reconnect: ['LinkedIn publishing authorization failed, and the existing connection requires reconnection.', 'error'],
       publishing_failed_unverified: ['LinkedIn publishing authorization failed. The existing connection could not be verified.', 'error'],
       publishing_failed_missing: ['LinkedIn publishing authorization failed because the existing connection was missing.', 'error'],
@@ -1422,10 +1422,23 @@ class SettingsPage {
     }
   }
 
-  static openLinkedInPublishingDrawer() {
+  static resetLinkedInPublishingState() {
+    this.linkedInStatus = null;
+    this.linkedInCallbackHandled = null;
+    this.linkedInPublishingStatus = null;
+    this.linkedInPublishingProfile = null;
+    this.linkedInPublishingHistory = [];
+    this.linkedInPublishingBusy = false;
     this.linkedInPublishingDraftKey = null;
     this.linkedInPublishingUnknownOutcome = false;
+    this.linkedInPublishingDraft = { content: '', article_url: '', visibility: 'PUBLIC' };
     this.linkedInPublishingLastResult = null;
+  }
+
+  static openLinkedInPublishingDrawer() {
+    // Keep an uncertain-outcome lock and its idempotency key across drawer
+    // reopens. The user must explicitly confirm they checked LinkedIn before a
+    // new attempt is allowed.
     DrawerManager.open({
       title: 'LinkedIn Publishing',
       contentHtml: `
@@ -1479,6 +1492,7 @@ class SettingsPage {
       permission_revoked: ['Permission revoked', 'badge-no_benefit'],
       unavailable: ['Publishing unavailable', 'badge-no_benefit'],
       not_configured: ['Not configured', 'badge-dnd'],
+      read_only: ['Read-only', 'badge-dnd'],
     }[state] || ['Unknown', 'badge-dnd'];
   }
 
@@ -1517,6 +1531,7 @@ class SettingsPage {
       'unavailable',
     ].includes(status.state);
     const showEnable = canUse && status.can_authorize;
+    const reauthorizing = permissionGranted;
     const member = this.linkedInPublishingMemberLabel();
     const draft = this.linkedInPublishingDraft;
     const historyHtml = this.linkedInPublishingHistory.length
@@ -1550,7 +1565,12 @@ class SettingsPage {
 
     const enableBlock = showEnable ? `
       <div class="card" style="padding: 12px; margin-top: 12px; background: #F8FAFC;">
-        <strong style="font-size: 12px;">Enable LinkedIn Publishing</strong>
+        <strong style="font-size: 12px;">${reauthorizing ? 'Reauthorize LinkedIn Publishing' : 'Enable LinkedIn Publishing'}</strong>
+        <p style="font-size: 10px; color: var(--text-muted); margin: 4px 0 0;">
+          ${reauthorizing
+            ? 'A successful reauthorization replaces the current encrypted LinkedIn grants and renews the publishing permission. If it fails, the server checks whether the existing connection is still usable.'
+            : 'This is a separate authorization from the profile connection.'}
+        </p>
         <label style="display: flex; gap: 8px; align-items: flex-start; font-size: 11px; margin-top: 8px;">
           <input type="checkbox" id="linkedin-publishing-consent" style="margin-top: 2px;" />
           <span>I authorize BD_Copilot to publish on my behalf using w_member_social. I understand this is separate from the profile connection and can be removed locally.</span>
@@ -1599,6 +1619,10 @@ class SettingsPage {
         </div>
         <div id="linkedin-publish-preview" style="margin-top: 8px;"></div>
         <div id="linkedin-publish-result" style="margin-top: 10px;"></div>
+        <div id="linkedin-publish-uncertain-notice" style="display: ${this.linkedInPublishingUnknownOutcome ? 'block' : 'none'}; margin-top: 10px; padding: 9px; background: #FFFBEB; border-left: 3px solid #F59E0B; font-size: 11px; color: #92400E;">
+          <strong>A previous publishing attempt has an uncertain outcome.</strong>
+          Check your LinkedIn account before allowing a new attempt. BD_Copilot did not retry automatically.
+        </div>
         <label style="display: flex; gap: 8px; align-items: flex-start; font-size: 11px; margin-top: 10px; padding: 8px; background: #F8FAFC; border-radius: 6px;">
           <input type="checkbox" id="linkedin-publish-confirm" ${this.linkedInPublishingUnknownOutcome ? 'disabled' : ''} onchange="SettingsPage.updateLinkedInPublishButton()" style="margin-top: 2px;" />
           <span>I reviewed the post and confirm that BD_Copilot may publish it now as <strong>${escapeHtml(member)}</strong> using one LinkedIn API request.</span>
@@ -1606,7 +1630,6 @@ class SettingsPage {
         <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px;">
           <button class="btn btn-sm btn-primary" type="button" id="linkedin-publish-button" disabled onclick="SettingsPage.publishLinkedInPost()">Publish to LinkedIn</button>
           <button class="btn btn-sm btn-secondary" type="button" onclick="SettingsPage.resetLinkedInPublishingAttempt()" style="display: ${this.linkedInPublishingUnknownOutcome ? 'inline-flex' : 'none'};">I checked LinkedIn; allow a new attempt</button>
-          ${status.can_authorize ? `<button class="btn btn-sm btn-ghost" type="button" onclick="SettingsPage.enableLinkedInPublishing()">Refresh authorization</button>` : ''}
         </div>
         ${status.state === 'unavailable' ? `<p style="font-size: 11px; color: #B91C1C; margin-top: 8px;">${escapeHtml(status.message)}</p>` : ''}
       </div>
@@ -1650,15 +1673,16 @@ class SettingsPage {
     if (article) this.linkedInPublishingDraft.article_url = article.value;
     if (visibility) this.linkedInPublishingDraft.visibility = visibility.value;
     const draft = this.linkedInPublishingDraft;
+    const previewContent = draft.content.trim();
+    const articleUrl = safeUrl(draft.article_url.trim());
     const count = document.getElementById('linkedin-publish-count');
-    if (count) count.textContent = `${draft.content.length} / 3000`;
+    if (count) count.textContent = `${previewContent.length} / 3000`;
     const preview = document.getElementById('linkedin-publish-preview');
     if (preview) {
-      const articleUrl = safeUrl(draft.article_url);
       preview.innerHTML = `
         <div style="padding: 10px; border: 1px solid #E2E8F0; border-radius: 8px; background: #FFFFFF; font-size: 11px;">
           <div style="font-weight: 700; margin-bottom: 5px;">Exact post preview</div>
-          <div style="white-space: pre-wrap; line-height: 1.5;">${escapeHtml(draft.content || 'Nothing written yet.')}</div>
+          <div style="white-space: pre-wrap; line-height: 1.5;">${escapeHtml(previewContent || 'Nothing written yet.')}</div>
           ${articleUrl ? `<div style="margin-top: 7px; color: var(--text-muted); word-break: break-all;">Article: ${escapeHtml(articleUrl)}</div>` : ''}
           <div style="margin-top: 6px; color: var(--text-subtle);">Visible to: ${escapeHtml(draft.visibility === 'CONNECTIONS' ? 'first-degree connections' : 'anyone on LinkedIn')}</div>
           <div style="margin-top: 6px; color: var(--text-subtle);">Publishing as: ${escapeHtml(this.linkedInPublishingMemberLabel())}</div>
@@ -1674,8 +1698,9 @@ class SettingsPage {
     const confirm = document.getElementById('linkedin-publish-confirm');
     const status = this.linkedInPublishingStatus || {};
     const draft = this.linkedInPublishingDraft;
-    const valid = draft.content.trim().length > 0
-      && draft.content.length <= 3000
+    const contentLength = draft.content.trim().length;
+    const valid = contentLength > 0
+      && contentLength <= 3000
       && status.can_publish === true
       && !this.linkedInPublishingBusy
       && !this.linkedInPublishingUnknownOutcome
@@ -1760,15 +1785,16 @@ class SettingsPage {
     if (this.linkedInPublishingBusy) return;
     const status = this.linkedInPublishingStatus || {};
     const draft = this.linkedInPublishingDraft;
+    const content = draft.content.trim();
     if (!status.can_publish) {
       Toast.show(status.message || 'LinkedIn publishing is not available.', 'error');
       return;
     }
-    if (!draft.content.trim()) {
+    if (!content) {
       Toast.show('Post text cannot be blank.', 'error');
       return;
     }
-    if (draft.content.length > 3000) {
+    if (content.length > 3000) {
       Toast.show('Post text must be at most 3000 characters.', 'error');
       return;
     }
@@ -1781,7 +1807,7 @@ class SettingsPage {
     if (resultBox) resultBox.innerHTML = '<p style="font-size: 11px; color: var(--text-muted);">Sending one publishing request to LinkedIn...</p>';
     try {
       const result = await ApiService.publishLinkedInPost({
-        content: draft.content,
+        content,
         article_url: draft.article_url.trim() || null,
         visibility: draft.visibility,
         idempotency_key: this.linkedInPublishingDraftKey,
@@ -1837,6 +1863,10 @@ class SettingsPage {
   static resetLinkedInPublishingAttempt() {
     this.linkedInPublishingUnknownOutcome = false;
     this.linkedInPublishingDraftKey = null;
+    const notice = document.getElementById('linkedin-publish-uncertain-notice');
+    if (notice) notice.style.display = 'none';
+    const resultBox = document.getElementById('linkedin-publish-result');
+    if (resultBox) resultBox.innerHTML = '';
     const confirm = document.getElementById('linkedin-publish-confirm');
     if (confirm) {
       confirm.disabled = false;

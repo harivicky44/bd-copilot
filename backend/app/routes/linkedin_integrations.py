@@ -374,6 +374,11 @@ def _publishing_status_payload(
     )
     can_use = INTEGRATIONS_CONNECT_SELF in ctx.permissions
     if not can_use:
+        capability["state"] = "read_only"
+        capability["message"] = (
+            "Your workspace role cannot authorize or publish LinkedIn content. "
+            "Publishing remains read-only for this account."
+        )
         capability["can_authorize"] = False
         capability["can_publish"] = False
     return LinkedInPublishingStatusOut(
@@ -1654,6 +1659,33 @@ def linkedin_publish_post(
         ) from exc
 
     completed_at = utcnow()
+    if result.status_code != 201:
+        publication.status = "unknown_outcome"
+        publication.provider_status_code = result.status_code
+        publication.error_code = "unexpected_publish_result"
+        publication.completed_at = completed_at
+        _audit(
+            db,
+            ctx=ctx,
+            action="linkedin.post_publish_unknown_outcome",
+            request=request,
+            connection_id=connection.id,
+            metadata={
+                "publication_id": publication.id,
+                "error_code": "unexpected_publish_result",
+                "provider_status": result.status_code,
+            },
+        )
+        db.commit()
+        raise _http_error(
+            504,
+            "publish_unknown_outcome",
+            (
+                "The publishing client did not confirm a 201 LinkedIn response. "
+                "The post may or may not have been published. Check your LinkedIn "
+                "account before trying again; this app will not retry automatically."
+            ),
+        )
     publication.status = "published"
     publication.provider_post_id = result.post_id
     publication.provider_status_code = result.status_code
@@ -1785,9 +1817,11 @@ def linkedin_remove_sharing_permission(
 @router.post("/publishing/draft", response_model=LinkedInDraftOut)
 def linkedin_publishing_draft(
     payload: LinkedInDraftRequest,
+    response: Response,
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
+    _no_store(response)
     ensure_permission(ctx, INTEGRATIONS_CONNECT_SELF)
     ensure_permission(ctx, AI_USE)
     connection = get_connection(
