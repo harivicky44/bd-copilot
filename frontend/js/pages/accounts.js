@@ -648,7 +648,47 @@ class AccountsPage {
     }
 
     // Default Overview Tab
+    const linkedinUrl = safeUrl(company.linkedin_url);
+    const linkedinSource = company.provenance ? company.provenance['linkedin_url'] : null;
+    const linkedinSourceLabel = linkedinSource
+      ? provenanceLabel(linkedinSource)
+      : 'Source not recorded';
     return `
+      <div class="card" style="margin-bottom: 16px;">
+        <div class="card-header">
+          <h3 class="card-title">LinkedIn Company Page Reference</h3>
+          <span class="badge badge-dnd">${escapeHtml(linkedinSourceLabel)}</span>
+        </div>
+        <div class="card-body">
+          ${linkedinUrl ? `
+            <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+              <a class="btn btn-sm btn-secondary" href="${escapeHtml(linkedinUrl)}" target="_blank" rel="noopener noreferrer" title="Open LinkedIn company page in a new tab">
+                Open LinkedIn company page <span aria-hidden="true">&nearr;</span>
+              </a>
+              <button class="btn btn-sm btn-secondary" type="button" data-linkedin-url="${escapeHtml(linkedinUrl)}" onclick="copyLinkedInUrl(this.dataset.linkedinUrl)">Copy URL</button>
+              ${AppState.canEditRecord(company)
+                ? `<button class="btn btn-sm btn-ghost" type="button" onclick="AccountsPage.openEditCompanyModal(${company.id})">Edit URL</button>`
+                : ''}
+            </div>
+            <p style="font-size: 12px; color: var(--text-muted); margin: 10px 0 0; word-break: break-all;">${escapeHtml(company.linkedin_url)}</p>
+            <p style="font-size: 11px; color: var(--text-subtle); margin: 8px 0 0;">
+              Source: <strong>${escapeHtml(linkedinSourceLabel)}</strong> &middot; External site; opens in a new browser tab.
+              BD_Copilot did not fetch or verify this LinkedIn page.
+            </p>
+          ` : `
+            <p style="font-size: 12px; color: var(--text-muted); margin: 0;">
+              No LinkedIn company page URL is recorded for this account.
+            </p>
+            <p style="font-size: 11px; color: var(--text-subtle); margin: 6px 0 0;">
+              A user may add a company page URL in the account form. It is stored as a reference only.
+            </p>
+            ${AppState.canEditRecord(company)
+              ? `<button class="btn btn-sm btn-secondary" style="margin-top: 10px;" type="button" onclick="AccountsPage.openEditCompanyModal(${company.id})">Add LinkedIn URL</button>`
+              : ''}
+          `}
+        </div>
+      </div>
+
       <!-- Company Summary Card -->
       <div class="card" style="background: linear-gradient(135deg, rgba(99, 102, 241, 0.03) 0%, rgba(139, 92, 246, 0.03) 100%); margin-bottom: 16px;">
         <div class="card-body">
@@ -929,8 +969,11 @@ class AccountsPage {
               <input type="url" id="edit-comp-website" class="form-input" value="${escapeHtml(company.website || '')}" />
             </div>
             <div class="form-group">
-              <label class="form-label">LinkedIn URL</label>
-              <input type="url" id="edit-comp-linkedin" class="form-input" value="${escapeHtml(company.linkedin_url || '')}" />
+              <label class="form-label">LinkedIn Company URL</label>
+              <input type="url" id="edit-comp-linkedin" class="form-input" value="${escapeHtml(company.linkedin_url || '')}" placeholder="https://www.linkedin.com/company/..." />
+              <p class="workspace-modal-note" style="margin: 6px 0 0; font-size: 11px;">
+                Company page URLs only. Clear the field to remove the stored reference. It is not fetched or verified by BD_Copilot.
+              </p>
             </div>
           </div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
@@ -1367,9 +1410,16 @@ class AccountsPage {
               </select>
             </div>
           </div>
-          <div class="form-group">
-            <label class="form-label">Website</label>
-            <input type="url" id="new-comp-website" class="form-input" placeholder="https://..." />
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">Website</label>
+              <input type="url" id="new-comp-website" class="form-input" placeholder="https://..." />
+            </div>
+            <div class="form-group">
+              <label class="form-label">LinkedIn Company URL</label>
+              <input type="url" id="new-comp-linkedin" class="form-input" placeholder="https://www.linkedin.com/company/..." />
+              <p class="workspace-modal-note" style="margin: 6px 0 0; font-size: 11px;">Company page URL only. Not fetched or verified.</p>
+            </div>
           </div>
           ${AppState.can('crm.assign')
             ? `<div class="form-group">
@@ -1398,6 +1448,7 @@ class AccountsPage {
         company_code: document.getElementById('new-comp-code').value.trim() || null,
         country: document.getElementById('new-comp-country').value || null,
         website: document.getElementById('new-comp-website').value.trim() || null,
+        linkedin_url: document.getElementById('new-comp-linkedin').value.trim() || null,
       };
       const ownerField = document.getElementById('new-comp-owner');
       if (ownerField && ownerField.value) payload.owner_id = parseInt(ownerField.value, 10);
@@ -1409,6 +1460,7 @@ class AccountsPage {
           company_name: payload.company_name,
           website: payload.website || '',
           company_code: payload.company_code || '',
+          linkedin_url: payload.linkedin_url || '',
         });
         if (check.exact_matches.length || check.possible_matches.length) {
           this.pendingCompanyPayload = payload;

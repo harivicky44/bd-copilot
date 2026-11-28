@@ -54,6 +54,7 @@ from backend.app.services.pagination import (
     set_pagination_headers,
 )
 from backend.app.services.audit_service import audit_event_query, record_audit_event
+from backend.app.services.linkedin_connections import cleanup_workspace_member_connection
 from backend.app.time_utils import local_date_range_to_naive_utc
 
 router = APIRouter(prefix="/workspaces", tags=["Workspaces"])
@@ -348,6 +349,15 @@ def update_member(
             metadata={"from": previous_status, "to": payload.status},
             request=request,
         )
+        if payload.status == "suspended":
+            cleanup_workspace_member_connection(
+                db,
+                workspace_id=ctx.workspace.id,
+                user_id=membership.user_id,
+                actor_user_id=ctx.user.id,
+                reason="membership_suspended",
+                request=request,
+            )
 
     db.commit()
     db.refresh(membership)
@@ -377,6 +387,14 @@ def remove_member(
         entity_type="workspace_membership",
         entity_id=membership.id,
         metadata={"role": membership.role, "target_user_id": membership.user_id},
+        request=request,
+    )
+    cleanup_workspace_member_connection(
+        db,
+        workspace_id=ctx.workspace.id,
+        user_id=membership.user_id,
+        actor_user_id=ctx.user.id,
+        reason="membership_removed",
         request=request,
     )
     db.delete(membership)

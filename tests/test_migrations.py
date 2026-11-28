@@ -85,7 +85,7 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
     connection = sqlite3.connect(database_path)
     connection.execute("PRAGMA foreign_keys=ON")
 
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0014",)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0015",)
     tables = {
         row[0]
         for row in connection.execute(
@@ -138,6 +138,10 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
         assert "workspace_id" in columns
         assert connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0] == 0
     assert connection.execute("SELECT COUNT(*) FROM data_provenance").fetchone()[0] == 0
+    provenance_columns = {
+        row[1] for row in connection.execute('PRAGMA table_info("data_provenance")')
+    }
+    assert {"workspace_id", "updated_by_user_id"} <= provenance_columns
     for table in ("companies", "leads", "opportunities", "tasks", "activities"):
         columns = {
             row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')
@@ -342,7 +346,7 @@ def test_existing_database_upgrade_preserves_rows_ids_and_relationships(tmp_path
     connection = sqlite3.connect(database_path)
     connection.execute("PRAGMA foreign_keys=ON")
 
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0014",)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0015",)
     assert connection.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0] == 1
     assert connection.execute("SELECT COUNT(*) FROM workspace_memberships").fetchone()[0] == 1
     assert connection.execute(

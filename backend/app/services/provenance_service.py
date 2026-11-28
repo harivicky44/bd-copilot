@@ -50,6 +50,7 @@ def set_provenance(
     source: str,
     source_detail: Optional[str] = None,
     verified_by_user_id: Optional[int] = None,
+    updated_by_user_id: Optional[int] = None,
 ) -> None:
     if source not in VALID_SOURCES:
         raise ValueError(f"Unknown provenance source: {source}")
@@ -80,6 +81,8 @@ def set_provenance(
         row.source_detail = source_detail
         row.verified_at = utcnow() if source == SOURCE_EXTERNALLY_VERIFIED else None
         row.verified_by_user_id = verified_by_user_id
+        if updated_by_user_id is not None:
+            row.updated_by_user_id = updated_by_user_id
 
 
 def get_provenance(

@@ -353,11 +353,17 @@ class DataProvenance(Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
+    updated_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     workspace = relationship("Workspace", foreign_keys=[workspace_id])
     verified_by = relationship("User", foreign_keys=[verified_by_user_id])
+    updated_by = relationship("User", foreign_keys=[updated_by_user_id])
 
 
 

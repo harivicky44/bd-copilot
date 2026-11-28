@@ -679,7 +679,47 @@ class RelationshipsPage {
 
     // Default Overview Tab
     const summary = lead.ai_relationship_summary;
+    const linkedinUrl = safeUrl(lead.linkedin_url);
+    const linkedinSource = lead.provenance ? lead.provenance['linkedin_url'] : null;
+    const linkedinSourceLabel = linkedinSource
+      ? provenanceLabel(linkedinSource)
+      : 'Source not recorded';
     return `
+      <div class="card" style="margin-bottom: 16px;">
+        <div class="card-header">
+          <h3 class="card-title">LinkedIn Profile Reference</h3>
+          <span class="badge badge-dnd">${escapeHtml(linkedinSourceLabel)}</span>
+        </div>
+        <div class="card-body">
+          ${linkedinUrl ? `
+            <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+              <a class="btn btn-sm btn-secondary" href="${escapeHtml(linkedinUrl)}" target="_blank" rel="noopener noreferrer" title="Open LinkedIn profile in a new tab">
+                Open LinkedIn profile <span aria-hidden="true">&nearr;</span>
+              </a>
+              <button class="btn btn-sm btn-secondary" type="button" data-linkedin-url="${escapeHtml(linkedinUrl)}" onclick="copyLinkedInUrl(this.dataset.linkedinUrl)">Copy URL</button>
+              ${AppState.canEditRecord(lead)
+                ? `<button class="btn btn-sm btn-ghost" type="button" onclick="RelationshipsPage.openEditLeadModal(${lead.id})">Edit URL</button>`
+                : ''}
+            </div>
+            <p style="font-size: 12px; color: var(--text-muted); margin: 10px 0 0; word-break: break-all;">${escapeHtml(lead.linkedin_url)}</p>
+            <p style="font-size: 11px; color: var(--text-subtle); margin: 8px 0 0;">
+              Source: <strong>${escapeHtml(linkedinSourceLabel)}</strong> &middot; External site; opens in a new browser tab.
+              BD_Copilot did not fetch or verify this LinkedIn page.
+            </p>
+          ` : `
+            <p style="font-size: 12px; color: var(--text-muted); margin: 0;">
+              No LinkedIn profile URL is recorded for this contact.
+            </p>
+            <p style="font-size: 11px; color: var(--text-subtle); margin: 6px 0 0;">
+              A user may add a personal profile URL in the lead form. It is stored as a reference only.
+            </p>
+            ${AppState.canEditRecord(lead)
+              ? `<button class="btn btn-sm btn-secondary" style="margin-top: 10px;" type="button" onclick="RelationshipsPage.openEditLeadModal(${lead.id})">Add LinkedIn URL</button>`
+              : ''}
+          `}
+        </div>
+      </div>
+
       <div class="card" style="margin-bottom: 16px; background: linear-gradient(135deg, rgba(99, 102, 241, 0.03) 0%, rgba(139, 92, 246, 0.03) 100%);">
         <div class="card-body">
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px;">
@@ -887,7 +927,8 @@ class RelationshipsPage {
             <label class="form-label">LinkedIn Profile URL</label>
             <input type="url" id="lead-linkedin" class="form-input" placeholder="https://www.linkedin.com/in/..." />
             <p class="workspace-modal-note" style="margin: 6px 0 0; font-size: 11px;">
-              Stored as a user-provided reference only. The app does not scrape LinkedIn or import profile data.
+              Use a personal profile URL in the form https://www.linkedin.com/in/name.
+              Stored as a user-provided reference only; BD_Copilot does not fetch, scrape or verify the LinkedIn page.
             </p>
           </div>
           <div class="form-group">
@@ -1052,7 +1093,10 @@ class RelationshipsPage {
             </div>
             <div class="form-group">
               <label class="form-label">LinkedIn Profile URL</label>
-              <input type="url" id="edit-lead-linkedin" class="form-input" value="${escapeHtml(lead.linkedin_url || '')}" />
+              <input type="url" id="edit-lead-linkedin" class="form-input" value="${escapeHtml(lead.linkedin_url || '')}" placeholder="https://www.linkedin.com/in/..." />
+              <p class="workspace-modal-note" style="margin: 6px 0 0; font-size: 11px;">
+                Personal profile URLs only. Clear the field to remove the stored reference. It is not fetched or verified by BD_Copilot.
+              </p>
             </div>
           </div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">

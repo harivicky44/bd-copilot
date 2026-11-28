@@ -8,6 +8,7 @@ import secrets
 from dataclasses import dataclass
 from typing import Optional
 
+from fastapi import Request
 from sqlalchemy.orm import Session
 
 from backend.app.ai.credentials import (
@@ -21,6 +22,7 @@ from backend.app.models.models import (
     LinkedInOAuthTransaction,
     utcnow,
 )
+from backend.app.services.audit_service import record_audit_event
 from backend.app.services.linkedin_oidc import (
     LINKEDIN_SCOPES,
     LinkedInTokenSet,
@@ -369,3 +371,69 @@ def supersede_pending_transactions(
             synchronize_session=False,
         )
     )
+
+
+def cleanup_workspace_member_connection(
+    db: Session,
+    *,
+    workspace_id: int,
+    user_id: int,
+    actor_user_id: int,
+    reason: str,
+    request: Optional[Request] = None,
+) -> bool:
+    """Delete one workspace member's local OIDC grant and pending authorizations.
+
+    Other workspaces are deliberately untouched. The audit event never contains
+    tokens and never claims that LinkedIn revoked the remote grant.
+    """
+    connection = get_connection(
+        db,
+        workspace_id=workspace_id,
+        user_id=user_id,
+    )
+    pending_cancelled = supersede_pending_transactions(
+        db,
+        workspace_id=workspace_id,
+        user_id=user_id,
+    )
+    if connection is None:
+        if pending_cancelled:
+            record_audit_event(
+                db,
+                action="linkedin.connection_cleaned_up",
+                workspace_id=workspace_id,
+                actor_user_id=actor_user_id,
+                entity_type="linkedin_integration",
+                entity_id=None,
+                metadata={
+                    "reason": reason,
+                    "target_user_id": user_id,
+                    "connection_deleted": False,
+                    "pending_authorization_cancelled": True,
+                    "remote_revocation": False,
+                },
+                request=request,
+            )
+        return False
+
+    record_audit_event(
+        db,
+        action="linkedin.connection_cleaned_up",
+        workspace_id=workspace_id,
+        actor_user_id=actor_user_id,
+        entity_type="linkedin_connection",
+        entity_id=connection.id,
+        metadata={
+            "reason": reason,
+            "target_user_id": user_id,
+            "connection_deleted": True,
+            "pending_authorization_cancelled": bool(pending_cancelled),
+            "scopes": connection.scopes.split(),
+            "consent_version": connection.consent_version,
+            "remote_revocation": False,
+        },
+        request=request,
+    )
+    db.delete(connection)
+    return True

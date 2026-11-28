@@ -57,6 +57,10 @@ from backend.app.services.lifecycle_service import (
     lead_deletion_impact,
     soft_delete_lead,
 )
+from backend.app.services.linkedin_url_service import (
+    LinkedInUrlValidationError,
+    normalize_linkedin_url,
+)
 from backend.app.services.provenance_service import (
     SOURCE_USER_ENTERED,
     get_provenance,
@@ -84,6 +88,7 @@ AUDIT_LEAD_FIELDS = (
     "company_id",
     "owner_id",
     "next_follow_up_at",
+    "linkedin_url",
 )
 
 LEAD_SORT_FIELDS = {
@@ -123,6 +128,16 @@ def _lead_out(
     out.created_by_name = lead.created_by_user.name if lead.created_by_user else None
     out.provenance = provenance if provenance is not None else {}
     return out
+
+
+def _normalize_lead_linkedin_url(value: Optional[str]) -> Optional[str]:
+    try:
+        return normalize_linkedin_url(value, expected_kind="lead")
+    except LinkedInUrlValidationError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=f"linkedin_url: {exc.message}",
+        ) from exc
 
 
 def _lead_duplicate_conflict(check: dict) -> HTTPException:
@@ -493,6 +508,7 @@ def add_lead_note(
         fields=["", "description"],
         source=SOURCE_USER_ENTERED,
         source_detail="Note added through the lead profile.",
+        updated_by_user_id=ctx.user.id,
     )
     record_crm_audit(
         db,
@@ -536,6 +552,7 @@ def create_lead(
 ):
     company = get_company_or_404(db, ctx, lead_in.company_id)
     data = normalize_datetime_fields(lead_in.model_dump(), ("next_follow_up_at",))
+    data["linkedin_url"] = _normalize_lead_linkedin_url(data.get("linkedin_url"))
     allow_duplicate = bool(data.pop("allow_duplicate", False))
     requested_owner_id = data.pop("owner_id", None)
     data.pop("company_id", None)
@@ -573,6 +590,7 @@ def create_lead(
         fields=["", *supplied_fields, "owner_id"],
         source=SOURCE_USER_ENTERED,
         source_detail="Entered through the CRM lead form/API.",
+        updated_by_user_id=ctx.user.id,
     )
     record_crm_audit(
         db,
@@ -588,6 +606,11 @@ def create_lead(
             "company_id": {"to": company.id},
             "relationship_stage": {"to": new_lead.relationship_stage},
             "priority": {"to": new_lead.priority},
+            **(
+                {"linkedin_url": {"to": new_lead.linkedin_url}}
+                if new_lead.linkedin_url
+                else {}
+            ),
         },
     )
     db.commit()
@@ -620,6 +643,8 @@ def update_lead(
         update_data.model_dump(exclude_unset=True),
         ("next_follow_up_at",),
     )
+    if "linkedin_url" in data:
+        data["linkedin_url"] = _normalize_lead_linkedin_url(data["linkedin_url"])
     expected_version = data.pop("expected_version", None)
     if ensure_expected_version(lead, expected_version, entity_type="lead", changes=data):
         company = (
@@ -694,6 +719,7 @@ def update_lead(
             fields=["", *changes.keys()],
             source=SOURCE_USER_ENTERED,
             source_detail="Updated through the CRM lead form/API.",
+            updated_by_user_id=ctx.user.id,
         )
         record_crm_audit(
             db,

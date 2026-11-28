@@ -90,6 +90,7 @@ def _ensure_database_schema() -> None:
         "goals": {"workspace_id", "created_by_user_id", "version"},
         "signals": {"workspace_id", "created_by_user_id"},
         "settings": {"workspace_id", "updated_by_user_id"},
+        "data_provenance": {"workspace_id", "updated_by_user_id"},
         "ai_provider_credentials": {
             "workspace_id",
             "provider_key",

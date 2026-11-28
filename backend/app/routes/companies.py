@@ -60,6 +60,10 @@ from backend.app.services.lifecycle_service import (
     company_deletion_impact,
     soft_delete_company,
 )
+from backend.app.services.linkedin_url_service import (
+    LinkedInUrlValidationError,
+    normalize_linkedin_url,
+)
 from backend.app.services.provenance_service import (
     SOURCE_USER_ENTERED,
     get_provenance,
@@ -120,6 +124,16 @@ def _company_out(
     )
     out.account_health_score_source = out.provenance.get("account_health_score")
     return out
+
+
+def _normalize_company_linkedin_url(value: Optional[str]) -> Optional[str]:
+    try:
+        return normalize_linkedin_url(value, expected_kind="company")
+    except LinkedInUrlValidationError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=f"linkedin_url: {exc.message}",
+        ) from exc
 
 
 def _company_duplicate_conflict(check: dict) -> HTTPException:
@@ -493,6 +507,7 @@ def add_company_note(
         fields=["", "description"],
         source=SOURCE_USER_ENTERED,
         source_detail="Note added through the company profile.",
+        updated_by_user_id=ctx.user.id,
     )
     record_crm_audit(
         db,
@@ -535,6 +550,7 @@ def create_company(
     db: Session = Depends(get_db),
 ):
     data = company_in.model_dump(exclude_unset=False)
+    data["linkedin_url"] = _normalize_company_linkedin_url(data.get("linkedin_url"))
     allow_duplicate = bool(data.pop("allow_duplicate", False))
     requested_owner_id = data.pop("owner_id", None)
 
@@ -567,6 +583,7 @@ def create_company(
         fields=["", *supplied_fields, "owner_id"],
         source=SOURCE_USER_ENTERED,
         source_detail="Entered through the CRM company form/API.",
+        updated_by_user_id=ctx.user.id,
     )
     record_crm_audit(
         db,
@@ -613,6 +630,10 @@ def update_company(
     ensure_can_update_record(ctx, comp)
 
     changes_data = update_data.model_dump(exclude_unset=True)
+    if "linkedin_url" in changes_data:
+        changes_data["linkedin_url"] = _normalize_company_linkedin_url(
+            changes_data["linkedin_url"]
+        )
     expected_version = changes_data.pop("expected_version", None)
     if ensure_expected_version(
         comp,
@@ -679,6 +700,7 @@ def update_company(
             fields=["", *changes.keys()],
             source=SOURCE_USER_ENTERED,
             source_detail="Updated through the CRM company form/API.",
+            updated_by_user_id=ctx.user.id,
         )
         record_crm_audit(
             db,

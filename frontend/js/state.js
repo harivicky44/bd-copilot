@@ -152,6 +152,41 @@ function safeUrl(value) {
   }
 }
 
+async function copyTextToClipboard(value) {
+  const text = String(value || '');
+  if (!text) return false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (error) {
+    // Fall back to a temporary text area when clipboard permissions are absent.
+  }
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    const copied = document.execCommand('copy');
+    document.body.removeChild(area);
+    return copied;
+  } catch (error) {
+    return false;
+  }
+}
+
+async function copyLinkedInUrl(value) {
+  const copied = await copyTextToClipboard(value);
+  Toast.show(
+    copied ? 'LinkedIn URL copied.' : 'Unable to copy the LinkedIn URL.',
+    copied ? 'success' : 'error'
+  );
+}
+
 function initialsFor(name, fallback = '?') {
   const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
   if (!parts.length) return fallback;
@@ -345,6 +380,8 @@ window.escapeHtml = escapeHtml;
 window.formatDateTime = formatDateTime;
 window.formatDate = formatDate;
 window.safeUrl = safeUrl;
+window.copyTextToClipboard = copyTextToClipboard;
+window.copyLinkedInUrl = copyLinkedInUrl;
 window.initialsFor = initialsFor;
 window.formatMoney = formatMoney;
 window.AppState = AppState;

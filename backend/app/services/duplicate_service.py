@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 from sqlalchemy.orm import Session
 
 from backend.app.models.models import Company, Lead
+from backend.app.services.linkedin_url_service import linkedin_duplicate_key
 
 _LEGAL_SUFFIXES = {
     "ag",
@@ -52,21 +53,12 @@ def normalize_email(value: Optional[str]) -> Optional[str]:
 
 
 def normalize_linkedin_url(value: Optional[str]) -> Optional[str]:
-    if not value:
-        return None
-    text = str(value).strip()
-    if not text:
-        return None
-    if "://" not in text:
-        text = f"https://{text}"
-    parsed = urlparse(text)
-    host = (parsed.hostname or "").casefold().rstrip(".")
-    if host.startswith("www."):
-        host = host[4:]
-    path = (parsed.path or "").casefold().rstrip("/")
-    if not host:
-        return text.casefold().rstrip("/")
-    return f"{host}{path}" if path else host
+    """Return the shared duplicate-comparison key for a LinkedIn URL.
+
+    The shared service validates modern LinkedIn URLs and also preserves a
+    conservative fallback for legacy rows that predate the stricter rules.
+    """
+    return linkedin_duplicate_key(value)
 
 
 def normalize_domain(value: Optional[str]) -> Optional[str]:

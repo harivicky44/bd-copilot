@@ -96,6 +96,12 @@ OpenID Connect" product to be enabled and valid credentials to be configured.
 No live verification has been performed in this repository. See
 `docs/PHASE_4B_LINKEDIN_OIDC_IMPLEMENTATION.md`.
 
+Phase 4C adds user-supplied LinkedIn profile/company URLs to the existing lead
+and company records. URLs are validated and normalized without contacting
+LinkedIn, included in duplicate review and CSV import, and stored with
+field-level provenance. Keeping a CRM record's LinkedIn URL is separate from the
+user's own OIDC connection. See `docs/PHASE_4C_LINKEDIN_CRM_ASSOCIATION.md`.
+
 ---
 
 ## System Architecture

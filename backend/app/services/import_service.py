@@ -19,6 +19,10 @@ from backend.app.services.duplicate_service import (
     CompanyDuplicateIndex,
     LeadDuplicateIndex,
 )
+from backend.app.services.linkedin_url_service import (
+    LinkedInUrlValidationError,
+    normalize_linkedin_url,
+)
 from backend.app.services.provenance_service import SOURCE_IMPORTED, set_provenance
 
 
@@ -166,7 +170,7 @@ def import_companies_csv(
         name = _cell(row, "company_name")
         code = _cell(row, "company_code")
         website = _cell(row, "website")
-        linkedin = _cell(row, "linkedin_url")
+        raw_linkedin = _cell(row, "linkedin_url")
 
         if not name:
             _add_row_error(
@@ -176,17 +180,26 @@ def import_companies_csv(
                 row_errors=row_errors,
             )
             continue
-        invalid_url = False
-        for label, value in (("website", website), ("linkedin_url", linkedin)):
-            if value and not is_http_url(value):
-                _add_row_error(
-                    row_idx=row_idx,
-                    message=f"{label} must use http or https.",
-                    errors=errors,
-                    row_errors=row_errors,
-                )
-                invalid_url = True
-        if invalid_url:
+        if website and not is_http_url(website):
+            _add_row_error(
+                row_idx=row_idx,
+                message="website must use http or https.",
+                errors=errors,
+                row_errors=row_errors,
+            )
+            continue
+        try:
+            linkedin = normalize_linkedin_url(
+                raw_linkedin,
+                expected_kind="company",
+            )
+        except LinkedInUrlValidationError as exc:
+            _add_row_error(
+                row_idx=row_idx,
+                message=f"linkedin_url: {exc.message}",
+                errors=errors,
+                row_errors=row_errors,
+            )
             continue
 
         priority = _cell(row, "priority")
@@ -325,6 +338,7 @@ def import_companies_csv(
                 fields=["", *[key for key, value in values.items() if value is not None]],
                 source=SOURCE_IMPORTED,
                 source_detail=source_detail,
+                updated_by_user_id=actor_user_id,
             )
             record_crm_audit(
                 db,
@@ -441,7 +455,7 @@ def import_leads_csv(
         email = _cell(row, "email")
         if email:
             email = email.lower()
-        linkedin = _cell(row, "linkedin_url")
+        raw_linkedin = _cell(row, "linkedin_url")
         company_name_or_code = _cell(row, "company")
 
         if not first_name or not last_name:
@@ -468,10 +482,15 @@ def import_leads_csv(
                 row_errors=row_errors,
             )
             continue
-        if linkedin and not is_http_url(linkedin):
+        try:
+            linkedin = normalize_linkedin_url(
+                raw_linkedin,
+                expected_kind="lead",
+            )
+        except LinkedInUrlValidationError as exc:
             _add_row_error(
                 row_idx=row_idx,
-                message="linkedin_url must use http or https.",
+                message=f"linkedin_url: {exc.message}",
                 errors=errors,
                 row_errors=row_errors,
             )
@@ -599,6 +618,7 @@ def import_leads_csv(
                 fields=["", *[key for key, value in values.items() if value is not None]],
                 source=SOURCE_IMPORTED,
                 source_detail=source_detail,
+                updated_by_user_id=actor_user_id,
             )
             record_crm_audit(
                 db,
