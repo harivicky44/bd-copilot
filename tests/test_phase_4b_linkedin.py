@@ -13,6 +13,7 @@ import uuid
 from datetime import timedelta
 from urllib.parse import parse_qs, urlparse
 
+import httpx
 import pytest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -35,6 +36,7 @@ from backend.app.models.models import (
     utcnow,
 )
 from backend.app.routes.linkedin_integrations import get_linkedin_oidc_client
+from backend.app.services import linkedin_oidc as linkedin_oidc_module
 from backend.app.services.linkedin_connections import connection_aad, state_hash
 from backend.app.services.linkedin_oidc import (
     LINKEDIN_AUTHORIZATION_ENDPOINT,
@@ -73,6 +75,7 @@ DISCOVERY = {
 
 _SIGNING_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 _ALTERNATE_KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+_REAL_HTTPX_CLIENT = httpx.Client
 
 
 def _b64url(value: bytes) -> str:
@@ -1119,6 +1122,151 @@ def test_id_token_validation_checks_signature_algorithm_issuer_audience_times_an
                 expected_nonce="expected-nonce",
             )
         assert exc.value.code == expected_code
+
+
+def _install_mock_http(monkeypatch, handler):
+    def factory(*args, **kwargs):
+        kwargs.pop("transport", None)
+        return _REAL_HTTPX_CLIENT(
+            transport=httpx.MockTransport(handler),
+            **kwargs,
+        )
+
+    monkeypatch.setattr(linkedin_oidc_module.httpx, "Client", factory)
+
+
+def test_real_token_exchange_parses_provider_response(monkeypatch):
+    client = LinkedInOIDCClient()
+    requests = []
+
+    def handler(request: httpx.Request):
+        assert request.url == httpx.URL(LINKEDIN_TOKEN_ENDPOINT)
+        assert request.method == "POST"
+        form = parse_qs(request.content.decode("ascii"))
+        requests.append(form)
+        return httpx.Response(
+            200,
+            json={
+                "access_token": ACCESS_TOKEN,
+                "refresh_token": REFRESH_TOKEN,
+                "token_type": "bearer",
+                "expires_in": 1234,
+                "refresh_token_expires_in": 7200,
+                "scope": "openid profile email",
+                "id_token": "phase4b.header.signature",
+            },
+        )
+
+    _install_mock_http(monkeypatch, handler)
+    token_set = client.exchange_code(
+        code="phase4b-code",
+        redirect_uri=settings.LINKEDIN_REDIRECT_URI,
+        client_id=CLIENT_ID,
+        token_endpoint=LINKEDIN_TOKEN_ENDPOINT,
+        code_verifier="phase4b-verifier",
+    )
+    assert requests
+    assert requests[0]["grant_type"] == ["authorization_code"]
+    assert requests[0]["client_id"] == [CLIENT_ID]
+    assert requests[0]["client_secret"] == [settings.LINKEDIN_CLIENT_SECRET]
+    assert requests[0]["code_verifier"] == ["phase4b-verifier"]
+    assert token_set.access_token == ACCESS_TOKEN
+    assert token_set.refresh_token == REFRESH_TOKEN
+    assert token_set.token_type == "Bearer"
+    assert token_set.scopes == ("openid", "profile", "email")
+    assert token_set.access_token_expires_in == 1234
+    assert token_set.refresh_token_expires_in == 7200
+
+
+def test_real_token_exchange_normalizes_errors_without_secret_material(monkeypatch):
+    client = LinkedInOIDCClient()
+
+    def handler(request: httpx.Request):
+        return httpx.Response(
+            400,
+            json={
+                "error": "invalid_grant",
+                "error_description": "Synthetic provider detail with " + ACCESS_TOKEN,
+            },
+        )
+
+    _install_mock_http(monkeypatch, handler)
+    with pytest.raises(LinkedInOIDCError) as exc:
+        client.exchange_code(
+            code="phase4b-code",
+            redirect_uri=settings.LINKEDIN_REDIRECT_URI,
+            client_id=CLIENT_ID,
+            token_endpoint=LINKEDIN_TOKEN_ENDPOINT,
+        )
+    assert exc.value.code == "authorization_code_rejected"
+    assert ACCESS_TOKEN not in str(exc.value)
+    assert settings.LINKEDIN_CLIENT_SECRET not in str(exc.value)
+
+
+def test_real_userinfo_parses_and_validates_own_profile(monkeypatch):
+    client = LinkedInOIDCClient()
+    seen = {}
+
+    def handler(request: httpx.Request):
+        seen["url"] = str(request.url)
+        seen["authorization"] = request.headers.get("authorization")
+        return httpx.Response(
+            200,
+            json={
+                "sub": "phase4b-subject-a",
+                "name": PROFILE_NAME,
+                "given_name": "Phase4B",
+                "family_name": "Member",
+                "email": PROFILE_EMAIL,
+                "email_verified": True,
+                "locale": "en-US",
+                "picture": PICTURE_URL,
+            },
+        )
+
+    _install_mock_http(monkeypatch, handler)
+    profile = client.fetch_userinfo(
+        ACCESS_TOKEN,
+        userinfo_endpoint=LINKEDIN_USERINFO_ENDPOINT,
+    )
+    assert seen["url"] == LINKEDIN_USERINFO_ENDPOINT
+    assert seen["authorization"] == f"Bearer {ACCESS_TOKEN}"
+    assert profile["sub"] == "phase4b-subject-a"
+    assert profile["email"] == PROFILE_EMAIL
+    assert profile["email_verified"] is True
+    assert profile["picture"] == PICTURE_URL
+
+
+def test_real_userinfo_maps_unauthorized_and_invalid_picture(monkeypatch):
+    client = LinkedInOIDCClient()
+
+    def unauthorized(request: httpx.Request):
+        return httpx.Response(401, json={"message": "expired"})
+
+    _install_mock_http(monkeypatch, unauthorized)
+    with pytest.raises(LinkedInOIDCError) as exc:
+        client.fetch_userinfo(
+            ACCESS_TOKEN,
+            userinfo_endpoint=LINKEDIN_USERINFO_ENDPOINT,
+        )
+    assert exc.value.code == "reauthorization_required"
+
+    def unsafe_picture(request: httpx.Request):
+        return httpx.Response(
+            200,
+            json={
+                "sub": "phase4b-subject-a",
+                "picture": "javascript:window.__xss=1",
+            },
+        )
+
+    _install_mock_http(monkeypatch, unsafe_picture)
+    with pytest.raises(LinkedInOIDCError) as exc:
+        client.fetch_userinfo(
+            ACCESS_TOKEN,
+            userinfo_endpoint=LINKEDIN_USERINFO_ENDPOINT,
+        )
+    assert exc.value.code == "provider_response_invalid"
 
 
 def test_discovery_validation_rejects_wrong_issuer_and_insecure_endpoints():

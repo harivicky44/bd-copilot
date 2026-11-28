@@ -32,6 +32,11 @@ os.environ["AI_CREDENTIAL_ENCRYPTION_KEYS"] = (
     "1:" + base64.b64encode(secrets.token_bytes(32)).decode("ascii")
 )
 os.environ["AI_CREDENTIAL_ENCRYPTION_ACTIVE_KEY_VERSION"] = "1"
+# Browser tests must not depend on a developer's real LinkedIn app or .env.
+# The LinkedIn UI tests intercept all LinkedIn API calls in Playwright.
+os.environ["LINKEDIN_CLIENT_ID"] = ""
+os.environ["LINKEDIN_CLIENT_SECRET"] = ""
+os.environ["LINKEDIN_REDIRECT_URI"] = ""
 
 if not DATABASE.exists():
     from alembic import command

@@ -146,7 +146,8 @@ Important provider deviations:
 
 ### Tests and configuration
 
-- `tests/test_phase_4b_linkedin.py` - 21 mocked backend tests.
+- `tests/test_phase_4b_linkedin.py` - 25 mocked backend tests, including the
+  real token-exchange and userinfo parsers through an `httpx` mock transport.
 - `tests/test_migrations.py` - head `0014` and new-table/column assertions.
 - `tests/conftest.py` - fake deployment values and generated test key ring.
 - `e2e/tests/linkedin-integration.spec.js` - 5 browser tests with mocked API
@@ -307,7 +308,7 @@ values, picture URLs, emails and client secrets never appear.
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-Result: **328 passed** in 258.60s.
+Result: **332 passed** in 147.63s.
 
 ### Browser
 
@@ -316,7 +317,7 @@ $env:BD_E2E_PYTHON='C:\Users\LOQ\Downloads\LinkedInTool\BD_Copilot\.venv\Scripts
 node e2e\node_modules\@playwright\test\cli.js test
 ```
 
-Result: **72 passed** in 6.8 minutes.
+Result: **72 passed** in 4.4 minutes.
 
 ### JavaScript syntax
 
@@ -399,5 +400,6 @@ refuses to start with a partially configured LinkedIn trio.
 ## 12. Commit
 
 Phase 4B implementation commit: **8323ce9** (`feat: add phase 4b linkedin oidc
-connection`). Documentation commit: **the follow-up commit that contains this
-file**.
+connection`). The additional protocol-parser tests and deterministic browser
+test harness were added in a follow-up test commit. Documentation commits
+contain this file.
