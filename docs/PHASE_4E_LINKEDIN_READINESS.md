@@ -628,5 +628,4 @@ complete. Never commit `.env`, client secrets, tokens or key-ring material.
 
 ## 20. Commit
 
-Phase 4E implementation and documentation commit: **recorded after the verified
-commit**.
+Phase 4E implementation and documentation commit: **933e56e**.
