@@ -374,4 +374,4 @@ external product and identity mapping are actually verified.
 
 ## 13. Commit
 
-Phase 4D implementation commit: **recorded after the verified commit**.
+Phase 4D implementation commit: **27285c0**.
