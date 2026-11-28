@@ -43,7 +43,14 @@ LINKEDIN_USERINFO_ENDPOINT = "https://api.linkedin.com/v2/userinfo"
 LINKEDIN_JWKS_URI = "https://www.linkedin.com/oauth/openid/jwks"
 
 LINKEDIN_SCOPES: tuple[str, ...] = ("openid", "profile", "email")
+LINKEDIN_PUBLISHING_SCOPES: tuple[str, ...] = (
+    "openid",
+    "profile",
+    "email",
+    "w_member_social",
+)
 LINKEDIN_CONSENT_VERSION = "2026-11-28.1"
+LINKEDIN_PUBLISHING_CONSENT_VERSION = "2026-11-28.1"
 
 _MAX_DISCOVERY_BYTES = 64 * 1024
 _MAX_JWKS_BYTES = 256 * 1024
@@ -438,6 +445,11 @@ class LinkedInOIDCClient:
                 code_name = "authorization_code_rejected"
             elif response.status_code in {400, 401} and provider_error == "invalid_client":
                 code_name = "client_authentication_failed"
+            elif response.status_code == 400 and provider_error in {
+                "invalid_scope",
+                "unauthorized_scope",
+            }:
+                code_name = "scope_not_provisioned"
             elif response.status_code == 429:
                 code_name = "rate_limited"
             elif response.status_code >= 500:

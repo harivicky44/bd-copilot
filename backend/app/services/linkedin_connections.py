@@ -86,6 +86,9 @@ def start_transaction(
     redirect_uri: str,
     consent_version: str,
     pkce_enabled: bool,
+    scopes: tuple[str, ...] = LINKEDIN_SCOPES,
+    purpose: str = "connect",
+    connection_id: Optional[int] = None,
 ) -> StartedTransaction:
     now = utcnow()
     state = secrets.token_urlsafe(48)
@@ -96,11 +99,13 @@ def start_transaction(
         workspace_id=ctx.workspace.id,
         user_id=ctx.user.id,
         session_id=ctx.session.id,
+        purpose=purpose,
+        connection_id=connection_id,
         client_id=client_id,
         redirect_uri=redirect_uri,
         state_hash=state_hash(state),
         nonce=nonce,
-        scopes=" ".join(LINKEDIN_SCOPES),
+        scopes=" ".join(scopes),
         consent_version=consent_version,
         consented_at=now,
         status="pending",
@@ -212,35 +217,38 @@ def update_connection_tokens(
     *,
     now: datetime.datetime,
 ) -> None:
-    connection.scopes = " ".join(token_set.scopes)[:300]
-    connection.token_type = "Bearer"
-    connection.access_token_encrypted, connection.access_token_key_version = (
-        encrypt_bound_text(
-            token_set.access_token,
+    # Encrypt every replacement grant before mutating the row. If encryption
+    # fails, the caller must keep the previous scopes and tokens intact rather
+    # than persisting a scope set that does not match the stored access token.
+    access_token_encrypted, access_token_key_version = encrypt_bound_text(
+        token_set.access_token,
+        aad=connection_aad(
+            workspace_id=connection.workspace_id,
+            user_id=connection.user_id,
+            connection_id=connection.id,
+            field="access-token",
+        ),
+    )
+    if token_set.refresh_token:
+        refresh_token_encrypted, refresh_token_key_version = encrypt_bound_text(
+            token_set.refresh_token,
             aad=connection_aad(
                 workspace_id=connection.workspace_id,
                 user_id=connection.user_id,
                 connection_id=connection.id,
-                field="access-token",
+                field="refresh-token",
             ),
         )
-    )
-    if token_set.refresh_token:
-        connection.refresh_token_encrypted, connection.refresh_token_key_version = (
-            encrypt_bound_text(
-                token_set.refresh_token,
-                aad=connection_aad(
-                    workspace_id=connection.workspace_id,
-                    user_id=connection.user_id,
-                    connection_id=connection.id,
-                    field="refresh-token",
-                ),
-            )
-        )
     else:
-        connection.refresh_token_encrypted = None
-        connection.refresh_token_key_version = None
+        refresh_token_encrypted = None
+        refresh_token_key_version = None
 
+    connection.scopes = " ".join(token_set.scopes)[:300]
+    connection.token_type = "Bearer"
+    connection.access_token_encrypted = access_token_encrypted
+    connection.access_token_key_version = access_token_key_version
+    connection.refresh_token_encrypted = refresh_token_encrypted
+    connection.refresh_token_key_version = refresh_token_key_version
     connection.access_token_expires_at = (
         now + datetime.timedelta(seconds=token_set.access_token_expires_in)
         if token_set.access_token_expires_in is not None
@@ -310,6 +318,36 @@ def save_connection(
     update_connection_tokens(connection, token_set, now=now)
     db.flush()
     return connection, action
+
+
+def connection_scopes(connection: LinkedInConnection) -> list[str]:
+    return [scope for scope in (connection.scopes or "").split() if scope]
+
+
+def connection_has_sharing_scope(connection: LinkedInConnection) -> bool:
+    return "w_member_social" in connection_scopes(connection)
+
+
+def mark_sharing_authorized(
+    connection: LinkedInConnection,
+    *,
+    now: Optional[datetime.datetime] = None,
+) -> None:
+    now = now or utcnow()
+    connection.sharing_authorized_at = now
+    connection.sharing_revoked_at = None
+    connection.last_sharing_error_code = None
+
+
+def mark_sharing_revoked(
+    connection: LinkedInConnection,
+    *,
+    error_code: str,
+    now: Optional[datetime.datetime] = None,
+) -> None:
+    now = now or utcnow()
+    connection.sharing_revoked_at = now
+    connection.last_sharing_error_code = (error_code or "permission_revoked")[:80]
 
 
 def decrypt_access_token(connection: LinkedInConnection) -> str:

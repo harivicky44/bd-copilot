@@ -66,6 +66,12 @@ _ACTION_INSTRUCTIONS = {
     "email_draft": "Write a business email draft.",
     "meeting_agenda": "Write a meeting preparation agenda and talking points.",
     "proposal_note": "Write a concise proposal summary.",
+    "linkedin_post": (
+        "Write a LinkedIn post draft for the authenticated member from the "
+        "supplied brief. Keep it under 3000 characters, use plain text and do "
+        "not claim it was published, verified or externally researched. Return "
+        "only the post text."
+    ),
     "company_intel": "Write a company summary using only the supplied text.",
     "best_services": "Recommend relevant services using only the supplied text.",
     "who_to_contact": "Suggest who to contact first using only the supplied text.",
@@ -98,6 +104,7 @@ _ACTION_TITLES = {
     "email_draft": "Nova email draft",
     "meeting_agenda": "Nova meeting preparation",
     "proposal_note": "Nova proposal note",
+    "linkedin_post": "Nova LinkedIn post draft",
     "company_intel": "Nova account summary",
     "best_services": "Nova service recommendation",
     "who_to_contact": "Nova contact recommendation",

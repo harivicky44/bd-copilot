@@ -102,6 +102,16 @@ LinkedIn, included in duplicate review and CSV import, and stored with
 field-level provenance. Keeping a CRM record's LinkedIn URL is separate from the
 user's own OIDC connection. See `docs/PHASE_4C_LINKEDIN_CRM_ASSOCIATION.md`.
 
+Phase 4D adds an optional, explicitly reviewed LinkedIn member publishing
+workflow. It requires the separate Share on LinkedIn product and
+`w_member_social`, a second consent flow, a final per-post confirmation and safe
+publication metadata. It never publishes automatically. The current default is
+**publishing disabled** because official documentation does not explicitly
+confirm that the pairwise OIDC `sub` is a Person ID; an operator must verify
+that mapping and set `LINKEDIN_TRUST_OIDC_SUB_AS_PERSON_ID=true` before the
+server will construct an author URN. See
+`docs/PHASE_4D_LINKEDIN_SHARING_IMPLEMENTATION.md`.
+
 ---
 
 ## System Architecture

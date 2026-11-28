@@ -3,6 +3,15 @@ class SettingsPage {
   static currentSettings = null;
   static linkedInStatus = null;
   static linkedInCallbackHandled = null;
+  static linkedInPublishingStatus = null;
+  static linkedInPublishingProfile = null;
+  static linkedInPublishingHistory = [];
+  static linkedInPublishingBusy = false;
+  static linkedInPublishingDraftKey = null;
+  static linkedInPublishingProfileLoading = false;
+  static linkedInPublishingDraft = { content: '', article_url: '', visibility: 'PUBLIC' };
+  static linkedInPublishingUnknownOutcome = false;
+  static linkedInPublishingLastResult = null;
 
   static async render(container, params = {}) {
     NovaCopilotComponent.setContext('settings');
@@ -121,6 +130,13 @@ class SettingsPage {
         description: 'Review the database, your own LinkedIn OIDC connection, and unconfigured services.',
         action: 'View connections',
         onclick: 'SettingsPage.openIntegrationsDrawer()',
+      }),
+      this.settingsCard({
+        icon: '&#128227;',
+        title: 'LinkedIn Publishing',
+        description: 'Explicitly review and publish a text or article post to your own LinkedIn member account.',
+        action: 'Open publisher',
+        onclick: 'SettingsPage.openLinkedInPublishingDrawer()',
       }),
     ];
 
@@ -1106,10 +1122,29 @@ class SettingsPage {
       unavailable: ['LinkedIn OIDC is unavailable on this deployment. No connection was created.', 'error'],
       permission: ['Your role cannot connect a LinkedIn account. No connection was created.', 'error'],
       error: ['LinkedIn connection failed. No tokens were stored. Start again or check the server logs for the normalized error code.', 'error'],
+      publishing_authorized: ['LinkedIn publishing permission granted. Every post still requires preview and explicit confirmation.', 'success'],
+      publishing_denied_usable: ['LinkedIn publishing permission was not granted. Your existing profile connection was checked and remains usable.', 'error'],
+      publishing_denied_reconnect: ['LinkedIn publishing permission was not granted, and the previous access token could not be verified. Reconnect LinkedIn.', 'error'],
+      publishing_denied_unverified: ['LinkedIn publishing permission was not granted. The existing connection could not be verified; check your profile connection before relying on it.', 'error'],
+      publishing_product_not_enabled_usable: ['Share on LinkedIn is not enabled for this application. Your existing profile connection remains usable.', 'error'],
+      publishing_product_not_enabled_reconnect: ['Share on LinkedIn is not enabled, and the previous access token could not be verified. Reconnect LinkedIn.', 'error'],
+      publishing_product_not_enabled_unverified: ['Share on LinkedIn is not enabled. The existing connection could not be verified.', 'error'],
+      publishing_conflict_usable: ['The LinkedIn account returned during publishing authorization did not match the existing connection. The existing profile connection remains usable.', 'error'],
+      publishing_conflict_reconnect: ['The LinkedIn account returned during publishing authorization did not match. The existing connection requires reconnection.', 'error'],
+      publishing_conflict_unverified: ['The LinkedIn account returned during publishing authorization did not match, and the existing connection could not be verified.', 'error'],
+      publishing_failed_usable: ['LinkedIn publishing authorization failed. The existing profile connection remains usable.', 'error'],
+      publishing_failed_reconnect: ['LinkedIn publishing authorization failed, and the existing connection requires reconnection.', 'error'],
+      publishing_failed_unverified: ['LinkedIn publishing authorization failed. The existing connection could not be verified.', 'error'],
+      publishing_failed_missing: ['LinkedIn publishing authorization failed because the existing connection was missing.', 'error'],
+      publishing_reauthorization_required: ['This LinkedIn connection has publishing permission. Use LinkedIn Publishing to reauthorize all current permissions instead of ordinary reconnect.', 'error'],
     };
     const notice = notices[status];
     if (notice) Toast.show(notice[0], notice[1]);
-    this.openIntegrationsDrawer();
+    if (String(status).startsWith('publishing')) {
+      this.openLinkedInPublishingDrawer();
+    } else {
+      this.openIntegrationsDrawer();
+    }
   }
 
   static openIntegrationsDrawer() {
@@ -1155,7 +1190,7 @@ class SettingsPage {
           </div>
         </div>
         <p class="team-muted-paragraph" style="margin-top: 14px;">
-          A connection is shown only after its OAuth flow succeeds. No credentials are stored in this frontend. This integration does not enable LinkedIn scraping, extensions, messaging, posting or Sales Navigator.
+          A connection is shown only after its OAuth flow succeeds. No credentials are stored in this frontend. The OIDC connection does not enable LinkedIn scraping, extensions, messaging or Sales Navigator. Publishing requires the separate, explicitly confirmed LinkedIn Publishing authorization.
         </p>
       `,
     });
@@ -1281,6 +1316,9 @@ class SettingsPage {
       ${connectionDetails}
       ${consentCheckbox}
       ${actions.length ? `<div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px;">${actions.join('')}</div>` : ''}
+      <div style="margin-top: 10px;">
+        <button class="btn btn-sm btn-secondary" type="button" onclick="DrawerManager.close(); SettingsPage.openLinkedInPublishingDrawer()">Open LinkedIn Publishing</button>
+      </div>
       <div id="linkedin-profile-panel" style="margin-top: 10px;"></div>
     `;
   }
@@ -1379,6 +1417,446 @@ class SettingsPage {
       const result = await ApiService.disconnectLinkedIn();
       Toast.show(result.message || 'LinkedIn connection deleted locally.', 'success');
       await this.loadLinkedInIntegration();
+    } catch (err) {
+      Toast.show(err.message, 'error');
+    }
+  }
+
+  static openLinkedInPublishingDrawer() {
+    this.linkedInPublishingDraftKey = null;
+    this.linkedInPublishingUnknownOutcome = false;
+    this.linkedInPublishingLastResult = null;
+    DrawerManager.open({
+      title: 'LinkedIn Publishing',
+      contentHtml: `
+        <div id="linkedin-publishing-root">
+          <p style="font-size: 11px; color: var(--text-muted);">Loading LinkedIn publishing status...</p>
+        </div>
+      `,
+    });
+    this.loadLinkedInPublishing();
+  }
+
+  static async loadLinkedInPublishing() {
+    const root = document.getElementById('linkedin-publishing-root');
+    if (!root) return;
+    root.innerHTML = '<p style="font-size: 11px; color: var(--text-muted);">Loading LinkedIn publishing status...</p>';
+    try {
+      const [status, history] = await Promise.all([
+        ApiService.getLinkedInPublishingStatus(),
+        ApiService.getLinkedInPublishingHistory().catch(() => ({ items: [] })),
+      ]);
+      this.linkedInPublishingStatus = status;
+      this.linkedInPublishingHistory = Array.isArray(history.items) ? history.items : [];
+      this.linkedInPublishingProfile = null;
+      if (status.has_connection && AppState.can('integrations.connect_self')) {
+        this.linkedInPublishingProfileLoading = true;
+        try {
+          this.linkedInPublishingProfile = await ApiService.getLinkedInProfile();
+        } catch (error) {
+          this.linkedInPublishingProfile = null;
+        } finally {
+          this.linkedInPublishingProfileLoading = false;
+        }
+      }
+      if (!document.body.contains(root)) return;
+      this.renderLinkedInPublishing();
+    } catch (err) {
+      if (!document.body.contains(root)) return;
+      root.innerHTML = `
+        <p style="font-size: 11px; color: #B91C1C;">Unable to load LinkedIn publishing: ${escapeHtml(err.message)}</p>
+        <button class="btn btn-sm btn-secondary" type="button" style="margin-top: 8px;" onclick="SettingsPage.loadLinkedInPublishing()">Retry</button>
+      `;
+    }
+  }
+
+  static linkedInPublishingBadge(state) {
+    return {
+      available: ['Available', 'badge-connected'],
+      product_not_enabled: ['Product not enabled', 'badge-no_benefit'],
+      requires_member_authorization: ['Setup required', 'badge-dnd'],
+      authorization_expired: ['Expired', 'badge-no_benefit'],
+      permission_revoked: ['Permission revoked', 'badge-no_benefit'],
+      unavailable: ['Publishing unavailable', 'badge-no_benefit'],
+      not_configured: ['Not configured', 'badge-dnd'],
+    }[state] || ['Unknown', 'badge-dnd'];
+  }
+
+  static linkedInPublishingMemberLabel() {
+    const profile = this.linkedInPublishingProfile;
+    if (profile && profile.name) {
+      return profile.email ? `${profile.name} (${profile.email})` : profile.name;
+    }
+    return 'your connected LinkedIn member account';
+  }
+
+  static linkedInPublishingDisclosureHtml(status) {
+    const disclosure = status.disclosure || {};
+    return `
+      <div style="font-size: 11px; color: var(--text-muted); line-height: 1.55; margin-top: 10px;">
+        <p>${escapeHtml(disclosure.summary || '')}</p>
+        <p style="margin-top: 6px;"><strong>Additional permission:</strong> ${escapeHtml(disclosure.permission || '')}</p>
+        <p style="margin-top: 6px;"><strong>Publishing action:</strong> ${escapeHtml(disclosure.action || '')}</p>
+        <p style="margin-top: 6px;">${escapeHtml(disclosure.storage || '')}</p>
+        <p style="margin-top: 6px;">${escapeHtml(disclosure.control || '')}</p>
+        <p style="margin-top: 6px; color: #92400E;">${escapeHtml(disclosure.identity_notice || '')}</p>
+        <p style="margin-top: 6px;"><strong>Disclosure version:</strong> ${escapeHtml(status.consent_version || '')}</p>
+      </div>
+    `;
+  }
+
+  static renderLinkedInPublishing() {
+    const root = document.getElementById('linkedin-publishing-root');
+    const status = this.linkedInPublishingStatus;
+    if (!root || !status) return;
+    const [badgeLabel, badgeClass] = this.linkedInPublishingBadge(status.state);
+    const canUse = AppState.can('integrations.connect_self');
+    const permissionGranted = Boolean(status.permission_granted);
+    const showComposer = canUse && permissionGranted && [
+      'available',
+      'unavailable',
+    ].includes(status.state);
+    const showEnable = canUse && status.can_authorize;
+    const member = this.linkedInPublishingMemberLabel();
+    const draft = this.linkedInPublishingDraft;
+    const historyHtml = this.linkedInPublishingHistory.length
+      ? this.linkedInPublishingHistory.map((item) => `
+          <div class="action-item-row" style="background: #FFFFFF; border: 1px solid var(--border-color); align-items: flex-start;">
+            <div>
+              <div style="font-weight: 700; font-size: 12px;">${escapeHtml(item.state)}</div>
+              <div style="font-size: 10px; color: var(--text-muted);">
+                ${escapeHtml(formatDateTime(item.created_at))} &middot;
+                ${Number(item.content_length || 0).toLocaleString()} characters &middot;
+                ${item.has_article ? `article (${escapeHtml(item.article_url_host || 'host unavailable')})` : 'text only'} &middot;
+                ${escapeHtml(item.visibility)}
+              </div>
+              ${item.post_id ? `<div style="font-size: 10px; color: var(--text-subtle); word-break: break-all;">Post: ${escapeHtml(item.post_id)}</div>` : ''}
+              ${item.error_code ? `<div style="font-size: 10px; color: #B91C1C;">Error: ${escapeHtml(item.error_code)}</div>` : ''}
+            </div>
+          </div>
+        `).join('')
+      : '<p style="font-size: 11px; color: var(--text-muted);">No publishing attempts recorded for your user in this workspace.</p>';
+
+    const connectionBlock = status.has_connection ? `
+      <div class="lead-meta-pill" style="margin-top: 8px;">
+        Publishing member: <strong>${escapeHtml(member)}</strong>
+      </div>
+    ` : `
+      <div class="team-permission-note" style="margin-top: 10px;">
+        No LinkedIn connection is stored for your user in this workspace.
+        ${canUse ? '<button class="btn btn-sm btn-secondary" type="button" style="margin-left: 8px;" onclick="DrawerManager.close(); SettingsPage.openIntegrationsDrawer()">Open LinkedIn Integrations</button>' : ''}
+      </div>
+    `;
+
+    const enableBlock = showEnable ? `
+      <div class="card" style="padding: 12px; margin-top: 12px; background: #F8FAFC;">
+        <strong style="font-size: 12px;">Enable LinkedIn Publishing</strong>
+        <label style="display: flex; gap: 8px; align-items: flex-start; font-size: 11px; margin-top: 8px;">
+          <input type="checkbox" id="linkedin-publishing-consent" style="margin-top: 2px;" />
+          <span>I authorize BD_Copilot to publish on my behalf using w_member_social. I understand this is separate from the profile connection and can be removed locally.</span>
+        </label>
+        <div id="linkedin-publishing-enable-error" style="display: none; margin-top: 8px; font-size: 11px; color: #B91C1C;"></div>
+        <button class="btn btn-sm btn-primary" type="button" style="margin-top: 10px;" onclick="SettingsPage.enableLinkedInPublishing()">Continue to LinkedIn authorization</button>
+      </div>
+    ` : '';
+
+    const composeBlock = showComposer ? `
+      <div class="card" style="padding: 14px; margin-top: 12px;">
+        <div style="display: flex; justify-content: space-between; gap: 8px; align-items: flex-start;">
+          <div>
+            <strong style="font-size: 13px;">Compose a post</strong>
+            <div style="font-size: 11px; color: var(--text-muted); margin-top: 3px;">Draft only until you press the final Publish button.</div>
+          </div>
+          <span class="badge badge-dnd">User reviewed</span>
+        </div>
+        <div class="form-group" style="margin-top: 10px;">
+          <label class="form-label">Post text</label>
+          <textarea id="linkedin-publish-content" class="form-textarea" rows="7" maxlength="3000" oninput="SettingsPage.updateLinkedInPublishPreview()" placeholder="Write the exact post you want to publish...">${escapeHtml(draft.content)}</textarea>
+          <div style="display: flex; justify-content: space-between; font-size: 10px; color: var(--text-subtle); margin-top: 3px;">
+            <span>Plain text only. No automatic links or hashtags.</span>
+            <span id="linkedin-publish-count">${draft.content.length} / 3000</span>
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Article URL (optional)</label>
+          <input type="url" id="linkedin-publish-article-url" class="form-input" maxlength="2000" value="${escapeHtml(draft.article_url)}" oninput="SettingsPage.updateLinkedInPublishPreview()" placeholder="https://example.com/article" />
+          <p class="workspace-modal-note" style="margin: 5px 0 0; font-size: 10px;">BD_Copilot does not fetch article metadata. LinkedIn may generate its own preview from this URL.</p>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Visibility</label>
+          <select id="linkedin-publish-visibility" class="form-select" onchange="SettingsPage.updateLinkedInPublishPreview()">
+            <option value="PUBLIC" ${draft.visibility === 'PUBLIC' ? 'selected' : ''}>PUBLIC - anyone on LinkedIn</option>
+            <option value="CONNECTIONS" ${draft.visibility === 'CONNECTIONS' ? 'selected' : ''}>CONNECTIONS - first-degree connections only</option>
+          </select>
+        </div>
+        <div class="card" style="padding: 10px; background: #FFFBEB; border-left: 3px solid #F59E0B; margin-bottom: 10px;">
+          <div style="font-size: 11px; font-weight: 700; color: #92400E;">Nova draft assistant</div>
+          <div style="font-size: 10px; color: #92400E; margin-top: 3px;">Nova creates an editable draft only. It cannot publish, and the provider never receives LinkedIn credentials.</div>
+          <div style="display: flex; gap: 6px; margin-top: 7px;">
+            <input type="text" id="linkedin-nova-brief" class="form-input" maxlength="2000" placeholder="Brief for Nova: topic, audience, tone..." />
+            <button class="btn btn-sm btn-secondary" type="button" id="linkedin-nova-draft-btn" onclick="SettingsPage.generateLinkedInPostDraft()">Draft with Nova</button>
+          </div>
+        </div>
+        <div id="linkedin-publish-preview" style="margin-top: 8px;"></div>
+        <div id="linkedin-publish-result" style="margin-top: 10px;"></div>
+        <label style="display: flex; gap: 8px; align-items: flex-start; font-size: 11px; margin-top: 10px; padding: 8px; background: #F8FAFC; border-radius: 6px;">
+          <input type="checkbox" id="linkedin-publish-confirm" ${this.linkedInPublishingUnknownOutcome ? 'disabled' : ''} onchange="SettingsPage.updateLinkedInPublishButton()" style="margin-top: 2px;" />
+          <span>I reviewed the post and confirm that BD_Copilot may publish it now as <strong>${escapeHtml(member)}</strong> using one LinkedIn API request.</span>
+        </label>
+        <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px;">
+          <button class="btn btn-sm btn-primary" type="button" id="linkedin-publish-button" disabled onclick="SettingsPage.publishLinkedInPost()">Publish to LinkedIn</button>
+          <button class="btn btn-sm btn-secondary" type="button" onclick="SettingsPage.resetLinkedInPublishingAttempt()" style="display: ${this.linkedInPublishingUnknownOutcome ? 'inline-flex' : 'none'};">I checked LinkedIn; allow a new attempt</button>
+          ${status.can_authorize ? `<button class="btn btn-sm btn-ghost" type="button" onclick="SettingsPage.enableLinkedInPublishing()">Refresh authorization</button>` : ''}
+        </div>
+        ${status.state === 'unavailable' ? `<p style="font-size: 11px; color: #B91C1C; margin-top: 8px;">${escapeHtml(status.message)}</p>` : ''}
+      </div>
+    ` : '';
+
+    const removalBlock = canUse && status.has_connection && permissionGranted ? `
+      <div style="margin-top: 12px;">
+        <button class="btn btn-sm btn-secondary" type="button" style="color: #B91C1C;" onclick="SettingsPage.removeLinkedInPublishingPermission()">Remove local publishing permission</button>
+        <p style="font-size: 10px; color: var(--text-subtle); margin-top: 4px;">This does not delete the profile connection or revoke the grant in LinkedIn.</p>
+      </div>
+    ` : '';
+
+    root.innerHTML = `
+      <div style="display: flex; justify-content: space-between; gap: 10px; align-items: flex-start;">
+        <div>
+          <strong style="font-size: 13px;">Your own LinkedIn member account</strong>
+          <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">${escapeHtml(status.message)}</div>
+        </div>
+        <span id="linkedin-publishing-badge" class="badge ${badgeClass}">${escapeHtml(badgeLabel)}</span>
+      </div>
+      ${connectionBlock}
+      ${this.linkedInPublishingDisclosureHtml(status)}
+      ${enableBlock}
+      ${composeBlock}
+      ${removalBlock}
+      <div class="card" style="margin-top: 14px;">
+        <div class="card-header"><h3 class="card-title">Recent publishing attempts</h3></div>
+        <div class="card-body">
+          <div style="display: flex; flex-direction: column; gap: 8px;">${historyHtml}</div>
+        </div>
+      </div>
+    `;
+    this.updateLinkedInPublishPreview();
+  }
+
+  static updateLinkedInPublishPreview() {
+    const content = document.getElementById('linkedin-publish-content');
+    const article = document.getElementById('linkedin-publish-article-url');
+    const visibility = document.getElementById('linkedin-publish-visibility');
+    if (content) this.linkedInPublishingDraft.content = content.value;
+    if (article) this.linkedInPublishingDraft.article_url = article.value;
+    if (visibility) this.linkedInPublishingDraft.visibility = visibility.value;
+    const draft = this.linkedInPublishingDraft;
+    const count = document.getElementById('linkedin-publish-count');
+    if (count) count.textContent = `${draft.content.length} / 3000`;
+    const preview = document.getElementById('linkedin-publish-preview');
+    if (preview) {
+      const articleUrl = safeUrl(draft.article_url);
+      preview.innerHTML = `
+        <div style="padding: 10px; border: 1px solid #E2E8F0; border-radius: 8px; background: #FFFFFF; font-size: 11px;">
+          <div style="font-weight: 700; margin-bottom: 5px;">Exact post preview</div>
+          <div style="white-space: pre-wrap; line-height: 1.5;">${escapeHtml(draft.content || 'Nothing written yet.')}</div>
+          ${articleUrl ? `<div style="margin-top: 7px; color: var(--text-muted); word-break: break-all;">Article: ${escapeHtml(articleUrl)}</div>` : ''}
+          <div style="margin-top: 6px; color: var(--text-subtle);">Visible to: ${escapeHtml(draft.visibility === 'CONNECTIONS' ? 'first-degree connections' : 'anyone on LinkedIn')}</div>
+          <div style="margin-top: 6px; color: var(--text-subtle);">Publishing as: ${escapeHtml(this.linkedInPublishingMemberLabel())}</div>
+        </div>
+      `;
+    }
+    this.updateLinkedInPublishButton();
+  }
+
+  static updateLinkedInPublishButton() {
+    const button = document.getElementById('linkedin-publish-button');
+    if (!button) return;
+    const confirm = document.getElementById('linkedin-publish-confirm');
+    const status = this.linkedInPublishingStatus || {};
+    const draft = this.linkedInPublishingDraft;
+    const valid = draft.content.trim().length > 0
+      && draft.content.length <= 3000
+      && status.can_publish === true
+      && !this.linkedInPublishingBusy
+      && !this.linkedInPublishingUnknownOutcome
+      && confirm && confirm.checked;
+    button.disabled = !valid;
+    button.textContent = this.linkedInPublishingBusy ? 'Publishing...' : 'Publish to LinkedIn';
+  }
+
+  static async enableLinkedInPublishing() {
+    const status = this.linkedInPublishingStatus;
+    if (!status) return;
+    const checkbox = document.getElementById('linkedin-publishing-consent');
+    const errorBox = document.getElementById('linkedin-publishing-enable-error');
+    if (!checkbox || !checkbox.checked) {
+      if (errorBox) {
+        errorBox.textContent = 'Accept the publishing disclosure before continuing.';
+        errorBox.style.display = 'block';
+      }
+      return;
+    }
+    if (errorBox) errorBox.style.display = 'none';
+    try {
+      const result = await ApiService.authorizeLinkedInPublishing({
+        consent_accepted: true,
+        consent_version: status.consent_version,
+      });
+      let target;
+      try {
+        target = new URL(result.authorization_url);
+      } catch (error) {
+        throw new Error('The server returned an invalid LinkedIn authorization URL.');
+      }
+      if (target.protocol !== 'https:' || target.hostname !== 'www.linkedin.com') {
+        throw new Error('The server returned an untrusted LinkedIn authorization URL.');
+      }
+      window.location.assign(target.toString());
+    } catch (err) {
+      if (errorBox) {
+        errorBox.textContent = err.message;
+        errorBox.style.display = 'block';
+      }
+      Toast.show(err.message, 'error');
+    }
+  }
+
+  static async generateLinkedInPostDraft() {
+    const input = document.getElementById('linkedin-nova-brief');
+    const button = document.getElementById('linkedin-nova-draft-btn');
+    const brief = input ? input.value.trim() : '';
+    if (!brief) {
+      Toast.show('Enter a short brief for the Nova draft.', 'error');
+      return;
+    }
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Drafting...';
+    }
+    try {
+      const draft = await ApiService.generateLinkedInPostDraft({ brief });
+      const content = document.getElementById('linkedin-publish-content');
+      if (content) content.value = draft.content;
+      this.updateLinkedInPublishPreview();
+      Toast.show(`Nova draft generated with ${draft.provider_key}. Review and edit it before publishing.`, 'success');
+    } catch (err) {
+      Toast.show(err.message, 'error');
+    } finally {
+      if (button) {
+        button.disabled = false;
+        button.textContent = 'Draft with Nova';
+      }
+    }
+  }
+
+  static newLinkedInPublishingKey() {
+    if (window.crypto && window.crypto.randomUUID) {
+      return window.crypto.randomUUID();
+    }
+    return `li-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 14)}`;
+  }
+
+  static async publishLinkedInPost() {
+    if (this.linkedInPublishingBusy) return;
+    const status = this.linkedInPublishingStatus || {};
+    const draft = this.linkedInPublishingDraft;
+    if (!status.can_publish) {
+      Toast.show(status.message || 'LinkedIn publishing is not available.', 'error');
+      return;
+    }
+    if (!draft.content.trim()) {
+      Toast.show('Post text cannot be blank.', 'error');
+      return;
+    }
+    if (draft.content.length > 3000) {
+      Toast.show('Post text must be at most 3000 characters.', 'error');
+      return;
+    }
+    if (!this.linkedInPublishingDraftKey) {
+      this.linkedInPublishingDraftKey = this.newLinkedInPublishingKey();
+    }
+    this.linkedInPublishingBusy = true;
+    this.updateLinkedInPublishButton();
+    const resultBox = document.getElementById('linkedin-publish-result');
+    if (resultBox) resultBox.innerHTML = '<p style="font-size: 11px; color: var(--text-muted);">Sending one publishing request to LinkedIn...</p>';
+    try {
+      const result = await ApiService.publishLinkedInPost({
+        content: draft.content,
+        article_url: draft.article_url.trim() || null,
+        visibility: draft.visibility,
+        idempotency_key: this.linkedInPublishingDraftKey,
+        confirm_publish: true,
+      });
+      this.linkedInPublishingLastResult = result;
+      this.linkedInPublishingDraft = { content: '', article_url: '', visibility: draft.visibility };
+      this.linkedInPublishingDraftKey = null;
+      this.linkedInPublishingUnknownOutcome = false;
+      Toast.show(result.message || 'LinkedIn confirmed the post.', 'success');
+      await this.loadLinkedInPublishing();
+      const newResultBox = document.getElementById('linkedin-publish-result');
+      if (newResultBox) {
+        newResultBox.innerHTML = `
+          <div style="padding: 9px; background: #F0FDF4; border-left: 3px solid #10B981; font-size: 11px; color: #166534;">
+            ${escapeHtml(result.message || 'Published.')}
+            ${result.post_id ? `<div style="margin-top: 4px; word-break: break-all;">Post identifier: ${escapeHtml(result.post_id)}</div>` : ''}
+          </div>
+        `;
+      }
+    } catch (err) {
+      const detail = err.data && err.data.detail ? err.data.detail : null;
+      const code = detail && typeof detail === 'object' ? detail.code : null;
+      if (err.status === 504 || code === 'publish_unknown_outcome') {
+        this.linkedInPublishingUnknownOutcome = true;
+        if (resultBox) {
+          resultBox.innerHTML = `
+            <div style="padding: 9px; background: #FFFBEB; border-left: 3px solid #F59E0B; font-size: 11px; color: #92400E;">
+              <strong>Publication outcome is uncertain.</strong> The request may have reached LinkedIn.
+              Check your LinkedIn account before attempting another publish. BD_Copilot did not retry.
+            </div>
+          `;
+        }
+        const resetButton = document.querySelector('button[onclick="SettingsPage.resetLinkedInPublishingAttempt()"]');
+        if (resetButton) resetButton.style.display = 'inline-flex';
+        Toast.show('LinkedIn publishing outcome is uncertain. Check your LinkedIn account.', 'error');
+      } else {
+        this.linkedInPublishingDraftKey = null;
+        if (resultBox) {
+          resultBox.innerHTML = `<p style="font-size: 11px; color: #B91C1C;">${escapeHtml(err.message)}</p>`;
+        }
+        Toast.show(err.message, 'error');
+        if (err.status === 409) {
+          await this.loadLinkedInPublishing();
+        }
+      }
+    } finally {
+      this.linkedInPublishingBusy = false;
+      this.updateLinkedInPublishButton();
+    }
+  }
+
+  static resetLinkedInPublishingAttempt() {
+    this.linkedInPublishingUnknownOutcome = false;
+    this.linkedInPublishingDraftKey = null;
+    const confirm = document.getElementById('linkedin-publish-confirm');
+    if (confirm) {
+      confirm.disabled = false;
+      confirm.checked = false;
+    }
+    const button = document.querySelector('button[onclick="SettingsPage.resetLinkedInPublishingAttempt()"]');
+    if (button) button.style.display = 'none';
+    this.updateLinkedInPublishButton();
+  }
+
+  static async removeLinkedInPublishingPermission() {
+    const confirmed = window.confirm(
+      'This removes BD_Copilot local publishing permission for your user in this workspace. ' +
+      'The profile connection remains. LinkedIn is not contacted to revoke the grant. Continue?'
+    );
+    if (!confirmed) return;
+    try {
+      const result = await ApiService.removeLinkedInPublishingPermission();
+      Toast.show(result.message || 'Local publishing permission removed.', 'success');
+      await this.loadLinkedInPublishing();
     } catch (err) {
       Toast.show(err.message, 'error');
     }

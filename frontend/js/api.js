@@ -665,6 +665,39 @@ class ApiService {
     return this.request('/integrations/linkedin/connection', { method: 'DELETE' });
   }
 
+  static getLinkedInPublishingStatus() {
+    return this.request('/integrations/linkedin/publishing/status');
+  }
+
+  static authorizeLinkedInPublishing(payload) {
+    return this.request('/integrations/linkedin/publishing/authorize', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  static publishLinkedInPost(payload) {
+    return this.request('/integrations/linkedin/publishing/posts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  static getLinkedInPublishingHistory() {
+    return this.request('/integrations/linkedin/publishing/history');
+  }
+
+  static removeLinkedInPublishingPermission() {
+    return this.request('/integrations/linkedin/publishing/remove', { method: 'POST' });
+  }
+
+  static generateLinkedInPostDraft(payload) {
+    return this.request('/integrations/linkedin/publishing/draft', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
   // Global Search
   static search(query) {
     return this.request(`/search?q=${encodeURIComponent(query)}`);

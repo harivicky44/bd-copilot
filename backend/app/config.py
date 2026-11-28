@@ -37,6 +37,18 @@ class Settings(BaseSettings):
     # transaction remain mandatory.
     LINKEDIN_REQUIRE_ID_TOKEN_NONCE: bool = False
 
+    # Share on LinkedIn is a separate LinkedIn product. The application cannot
+    # query the Developer Portal for product activation, so the operator must
+    # explicitly enable this only after the product and w_member_social are
+    # actually provisioned. Default remains disabled.
+    LINKEDIN_SHARE_PRODUCT_ENABLED: bool = False
+    # The official Share page points to OIDC for the Person URN but does not
+    # explicitly state that the pairwise OIDC ``sub`` is the Person ID. Keep
+    # publishing disabled until an operator confirms and live-tests that
+    # mapping for this application, then explicitly enables this flag. Never
+    # derive a Person URN from a frontend-supplied value.
+    LINKEDIN_TRUST_OIDC_SUB_AS_PERSON_ID: bool = False
+
     CORS_ORIGINS: str = "http://localhost:8000,http://127.0.0.1:8000"
 
     SESSION_COOKIE_NAME: str = "bd_session"

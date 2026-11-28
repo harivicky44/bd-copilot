@@ -1370,6 +1370,12 @@ class LinkedInOAuthTransaction(Base):
         ForeignKey("user_sessions.id", ondelete="CASCADE"),
         nullable=False,
     )
+    purpose = Column(String(30), default="connect", nullable=False)
+    connection_id = Column(
+        Integer,
+        ForeignKey("linkedin_connections.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     client_id = Column(String(255), nullable=False)
     redirect_uri = Column(String(2048), nullable=False)
     state_hash = Column(String(64), nullable=False)
@@ -1442,8 +1448,70 @@ class LinkedInConnection(Base):
     consented_at = Column(DateTime, nullable=False)
     connected_at = Column(DateTime, nullable=False)
     last_verified_at = Column(DateTime, nullable=True)
+    sharing_authorized_at = Column(DateTime, nullable=True)
+    sharing_revoked_at = Column(DateTime, nullable=True)
+    last_sharing_error_code = Column(String(80), nullable=True)
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
 
     workspace = relationship("Workspace", foreign_keys=[workspace_id])
     user = relationship("User", foreign_keys=[user_id])
+
+
+class LinkedInPostPublication(Base):
+    """Safe metadata for one explicitly confirmed member publishing attempt.
+
+    Post text and full provider responses are deliberately not stored. The
+    content hash and length support duplicate/accidental-submission review
+    without retaining content for a broader period than necessary.
+    """
+
+    __tablename__ = "linkedin_post_publications"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "user_id",
+            "idempotency_key",
+            name="uq_linkedin_post_publications_idempotency",
+        ),
+        Index(
+            "ix_linkedin_post_publications_workspace_user_created",
+            "workspace_id",
+            "user_id",
+            "created_at",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    workspace_id = Column(
+        Integer,
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    connection_id = Column(
+        Integer,
+        ForeignKey("linkedin_connections.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    idempotency_key = Column(String(80), nullable=False)
+    content_sha256 = Column(String(64), nullable=False)
+    content_length = Column(Integer, nullable=False)
+    has_article = Column(Boolean, default=False, nullable=False)
+    article_url_host = Column(String(255), nullable=True)
+    article_url_sha256 = Column(String(64), nullable=True)
+    visibility = Column(String(20), nullable=False)
+    status = Column(String(30), default="pending", nullable=False)
+    provider_post_id = Column(String(255), nullable=True)
+    provider_status_code = Column(Integer, nullable=True)
+    error_code = Column(String(80), nullable=True)
+    created_at = Column(DateTime, default=utcnow)
+    completed_at = Column(DateTime, nullable=True)
+
+    workspace = relationship("Workspace", foreign_keys=[workspace_id])
+    user = relationship("User", foreign_keys=[user_id])
+    connection = relationship("LinkedInConnection", foreign_keys=[connection_id])

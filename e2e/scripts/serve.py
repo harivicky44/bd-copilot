@@ -37,6 +37,8 @@ os.environ["AI_CREDENTIAL_ENCRYPTION_ACTIVE_KEY_VERSION"] = "1"
 os.environ["LINKEDIN_CLIENT_ID"] = ""
 os.environ["LINKEDIN_CLIENT_SECRET"] = ""
 os.environ["LINKEDIN_REDIRECT_URI"] = ""
+os.environ["LINKEDIN_SHARE_PRODUCT_ENABLED"] = "false"
+os.environ["LINKEDIN_TRUST_OIDC_SUB_AS_PERSON_ID"] = "false"
 
 if not DATABASE.exists():
     from alembic import command

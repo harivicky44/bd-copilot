@@ -70,6 +70,7 @@ def _ensure_database_schema() -> None:
         "ai_evaluation_results",
         "linkedin_oauth_transactions",
         "linkedin_connections",
+        "linkedin_post_publications",
     }
     missing_tables = required_tables - tables
     if missing_tables:
@@ -136,6 +137,8 @@ def _ensure_database_schema() -> None:
             "workspace_id",
             "user_id",
             "session_id",
+            "purpose",
+            "connection_id",
             "state_hash",
             "nonce",
             "code_verifier_encrypted",
@@ -154,6 +157,25 @@ def _ensure_database_schema() -> None:
             "access_token_expires_at",
             "consent_version",
             "connected_at",
+            "sharing_authorized_at",
+            "sharing_revoked_at",
+            "last_sharing_error_code",
+        },
+        "linkedin_post_publications": {
+            "workspace_id",
+            "user_id",
+            "connection_id",
+            "idempotency_key",
+            "content_sha256",
+            "content_length",
+            "has_article",
+            "article_url_host",
+            "article_url_sha256",
+            "visibility",
+            "status",
+            "provider_post_id",
+            "error_code",
+            "created_at",
         },
     }
     for table_name, expected_columns in required_columns.items():

@@ -85,7 +85,7 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
     connection = sqlite3.connect(database_path)
     connection.execute("PRAGMA foreign_keys=ON")
 
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0015",)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0016",)
     tables = {
         row[0]
         for row in connection.execute(
@@ -119,6 +119,7 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
         "ai_evaluation_results",
         "linkedin_oauth_transactions",
         "linkedin_connections",
+        "linkedin_post_publications",
     } <= tables
 
     assert connection.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0] == 0
@@ -281,6 +282,8 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
         "consent_version",
         "status",
         "expires_at",
+        "purpose",
+        "connection_id",
     } <= linkedin_transaction_columns
     linkedin_connection_columns = {
         row[1] for row in connection.execute('PRAGMA table_info("linkedin_connections")')
@@ -299,6 +302,9 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
         "consent_version",
         "consented_at",
         "connected_at",
+        "sharing_authorized_at",
+        "sharing_revoked_at",
+        "last_sharing_error_code",
     } <= linkedin_connection_columns
     assert {
         "name",
@@ -310,6 +316,36 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
     ).fetchone()[0] == 0
     assert connection.execute(
         "SELECT COUNT(*) FROM linkedin_connections"
+    ).fetchone()[0] == 0
+    publication_columns = {
+        row[1]
+        for row in connection.execute(
+            'PRAGMA table_info("linkedin_post_publications")'
+        )
+    }
+    assert {
+        "workspace_id",
+        "user_id",
+        "connection_id",
+        "idempotency_key",
+        "content_sha256",
+        "content_length",
+        "has_article",
+        "article_url_host",
+        "article_url_sha256",
+        "visibility",
+        "status",
+        "provider_post_id",
+        "provider_status_code",
+        "error_code",
+        "created_at",
+        "completed_at",
+    } <= publication_columns
+    assert {"content", "text", "access_token", "article_url"}.isdisjoint(
+        publication_columns
+    )
+    assert connection.execute(
+        "SELECT COUNT(*) FROM linkedin_post_publications"
     ).fetchone()[0] == 0
     goal_columns = {
         row[1] for row in connection.execute('PRAGMA table_info("goals")')
@@ -346,7 +382,7 @@ def test_existing_database_upgrade_preserves_rows_ids_and_relationships(tmp_path
     connection = sqlite3.connect(database_path)
     connection.execute("PRAGMA foreign_keys=ON")
 
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0015",)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0016",)
     assert connection.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0] == 1
     assert connection.execute("SELECT COUNT(*) FROM workspace_memberships").fetchone()[0] == 1
     assert connection.execute(
