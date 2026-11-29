@@ -88,6 +88,15 @@ def _prepare_test_database() -> None:
     os.environ["EMAIL_ENCRYPTION_ACTIVE_KEY_VERSION"] = "1"
     os.environ["EMAIL_DELIVERY_ENABLED"] = "false"
     os.environ["EMAIL_REQUEST_COOLDOWN_SECONDS"] = "0"
+    os.environ["BACKUP_ENCRYPTION_KEYS"] = (
+        "1:" + base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+    )
+    os.environ["BACKUP_ENCRYPTION_ACTIVE_KEY_VERSION"] = "1"
+    os.environ["BACKUP_STORAGE_BACKEND"] = "filesystem"
+    os.environ["BACKUP_LOCAL_PATH"] = str(TEST_DB_DIR / "backups")
+    os.environ["BACKUP_WORK_DIR"] = str(TEST_DB_DIR / "backup_work")
+    os.environ["BACKUP_RETENTION_DAYS"] = "0"
+    os.environ["BACKUP_RETENTION_MIN_COUNT"] = "3"
 
     # Fake deployment-level LinkedIn OIDC settings. These are not real
     # credentials and no live LinkedIn call is made; protocol tests override

@@ -158,6 +158,36 @@ links are written to the git-ignored `dev_outbox/` directory. The outbox stores
 only encrypted payloads and hashes bearer tokens; successful delivery clears the
 encrypted payload. See `docs/PHASE_5E_TRANSACTIONAL_EMAIL.md`.
 
+### Encrypted backups and recovery
+
+Database backups are encrypted with the dedicated `BACKUP_ENCRYPTION_KEYS` key
+ring. Generate the key the same way as the email key, but do not reuse a key:
+
+```bash
+python -c "import base64,secrets; print('1:'+base64.b64encode(secrets.token_bytes(32)).decode())"
+```
+
+Create, list, verify and drill a restore:
+
+```bash
+python -m backend.app.cli backup create --label "pre-deploy"
+python -m backend.app.cli backup list
+python -m backend.app.cli backup verify --backup-id <id>
+python -m backend.app.cli backup restore-verify --backup-id <id>
+```
+
+SQLite backups use SQLite's backup API; PostgreSQL backups use `pg_dump` custom
+format. Restore requires a new, explicitly confirmed target and never overwrites
+the configured database or the original `bd_copilot.db`.
+
+The default `filesystem` storage is local-only and is **not** independent
+off-host disaster recovery. Set `BACKUP_STORAGE_BACKEND=s3` with a compatible
+endpoint and bucket for an off-host destination; no provider account is created
+by this repository. Pruning is disabled until an owner-approved
+`BACKUP_RETENTION_DAYS` policy is configured. See
+`docs/PHASE_5F_BACKUP_RECOVERY.md` for the full runbook and unresolved RPO/RTO
+decisions.
+
 SQLite in production is opt-in and single-worker only:
 
 ```dotenv
@@ -174,7 +204,10 @@ LinkedIn tokens still require the `AI_CREDENTIAL_ENCRYPTION_KEYS` key ring.
 See `docs/PHASE_5B_PRODUCTION_FOUNDATION.md` for runtime, security, readiness,
 logging, PostgreSQL CI and rollback details; `docs/PHASE_5D_ACCOUNT_LIFECYCLE.md`
 for first-Owner bootstrap, password/session security and operator account
-commands; and `docs/BASELINE.md` for the verified baseline and safe next steps.
+commands; `docs/PHASE_5E_TRANSACTIONAL_EMAIL.md` for email delivery and account
+email workflows; `docs/PHASE_5F_BACKUP_RECOVERY.md` for backup, restore and
+disaster-recovery operations; and `docs/BASELINE.md` for the verified baseline
+and safe next steps.
 
 ---
 

@@ -92,6 +92,34 @@ class Settings(BaseSettings):
     PASSWORD_RESET_TTL_MINUTES: int = 30
     READINESS_REQUIRE_EMAIL: bool = False
 
+    # Backup, restore and disaster-recovery foundation. Backups are always
+    # encrypted with a dedicated key ring; no plaintext database is written to
+    # the configured destination. Local filesystem storage is for development
+    # and isolated testing. Production disaster recovery requires an off-host
+    # backend.
+    BACKUP_STORAGE_BACKEND: str = "filesystem"  # filesystem | s3
+    BACKUP_LOCAL_PATH: str = "backups"
+    BACKUP_WORK_DIR: str = ""  # empty -> temporary directory
+    BACKUP_ENCRYPTION_KEYS: str = ""
+    BACKUP_ENCRYPTION_ACTIVE_KEY_VERSION: int = 1
+    BACKUP_CHUNK_SIZE_BYTES: int = 1048576
+    BACKUP_LOCK_STALE_SECONDS: int = 86400
+    BACKUP_RETENTION_DAYS: int = 0  # 0 disables pruning
+    BACKUP_RETENTION_MIN_COUNT: int = 3
+    BACKUP_PG_DUMP_PATH: str = ""
+    BACKUP_PG_RESTORE_PATH: str = ""
+    BACKUP_PG_TIMEOUT_SECONDS: int = 3600
+    BACKUP_VERIFY_DATABASE_NAME_TOKENS: str = "test,verify,restore,scratch,drill"
+    BACKUP_APPLICATION_COMMIT: str = ""
+    BACKUP_S3_ENDPOINT_URL: str = ""
+    BACKUP_S3_BUCKET: str = ""
+    BACKUP_S3_PREFIX: str = "bd_copilot"
+    BACKUP_S3_REGION: str = "us-east-1"
+    BACKUP_S3_ACCESS_KEY_ID: str = ""
+    BACKUP_S3_SECRET_ACCESS_KEY: str = ""
+    BACKUP_S3_SESSION_TOKEN: str = ""
+    BACKUP_S3_TIMEOUT_SECONDS: int = 60
+
     # Workspace AI credentials are encrypted with this environment key ring.
     # Format: ``version:base64-32-byte-key`` entries, comma/newline separated.
     # There is deliberately no fallback key.
@@ -222,6 +250,35 @@ class Settings(BaseSettings):
         if normalized not in {"plain", "json"}:
             raise ValueError("LOG_FORMAT must be either 'plain' or 'json'.")
         return normalized
+
+    @field_validator("BACKUP_STORAGE_BACKEND")
+    @classmethod
+    def validate_backup_storage_backend(cls, value: str) -> str:
+        normalized = str(value or "filesystem").strip().lower()
+        if normalized not in {"filesystem", "s3"}:
+            raise ValueError("BACKUP_STORAGE_BACKEND must be filesystem or s3.")
+        return normalized
+
+    @field_validator("BACKUP_S3_ENDPOINT_URL")
+    @classmethod
+    def validate_backup_s3_endpoint(cls, value: str) -> str:
+        cleaned = str(value or "").strip().rstrip("/")
+        if not cleaned:
+            return cleaned
+        parsed = urlsplit(cleaned)
+        if (
+            parsed.scheme.lower() not in {"http", "https"}
+            or not parsed.netloc
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                "BACKUP_S3_ENDPOINT_URL must be an absolute HTTP(S) URL without "
+                "credentials, query or fragment."
+            )
+        return cleaned
 
     @field_validator("SMTP_SECURITY")
     @classmethod
@@ -382,6 +439,44 @@ class Settings(BaseSettings):
         if self.is_production and urlsplit(self.PUBLIC_APP_BASE_URL).scheme != "https":
             raise ValueError("PUBLIC_APP_BASE_URL must use HTTPS in production.")
 
+        if self.BACKUP_CHUNK_SIZE_BYTES < 64 * 1024:
+            raise ValueError("BACKUP_CHUNK_SIZE_BYTES must be at least 65536.")
+        if self.BACKUP_CHUNK_SIZE_BYTES > 16 * 1024 * 1024:
+            raise ValueError("BACKUP_CHUNK_SIZE_BYTES must be at most 16777216.")
+        if self.BACKUP_LOCK_STALE_SECONDS < 60:
+            raise ValueError("BACKUP_LOCK_STALE_SECONDS must be at least 60.")
+        if self.BACKUP_RETENTION_DAYS < 0:
+            raise ValueError("BACKUP_RETENTION_DAYS cannot be negative.")
+        if self.BACKUP_RETENTION_MIN_COUNT < 1:
+            raise ValueError("BACKUP_RETENTION_MIN_COUNT must be at least 1.")
+        if self.BACKUP_PG_TIMEOUT_SECONDS < 1:
+            raise ValueError("BACKUP_PG_TIMEOUT_SECONDS must be at least 1.")
+        if not str(self.BACKUP_LOCAL_PATH or "").strip():
+            raise ValueError("BACKUP_LOCAL_PATH must not be empty.")
+        if self.BACKUP_STORAGE_BACKEND == "s3":
+            missing_backup = [
+                name
+                for name, value in (
+                    ("BACKUP_S3_ENDPOINT_URL", self.BACKUP_S3_ENDPOINT_URL),
+                    ("BACKUP_S3_BUCKET", self.BACKUP_S3_BUCKET),
+                    ("BACKUP_S3_ACCESS_KEY_ID", self.BACKUP_S3_ACCESS_KEY_ID),
+                    ("BACKUP_S3_SECRET_ACCESS_KEY", self.BACKUP_S3_SECRET_ACCESS_KEY),
+                )
+                if not str(value or "").strip()
+            ]
+            if missing_backup:
+                raise ValueError(
+                    "BACKUP_STORAGE_BACKEND=s3 requires: "
+                    + ", ".join(missing_backup)
+                    + "."
+                )
+            if self.is_production and not self.BACKUP_S3_ENDPOINT_URL.startswith(
+                "https://"
+            ):
+                raise ValueError(
+                    "BACKUP_S3_ENDPOINT_URL must use HTTPS in production."
+                )
+
         linkedin_values = (
             self.LINKEDIN_CLIENT_ID,
             self.LINKEDIN_CLIENT_SECRET,
@@ -456,6 +551,18 @@ class Settings(BaseSettings):
     @property
     def email_requires_configuration(self) -> bool:
         return self.is_production or self.READINESS_REQUIRE_EMAIL
+
+    @property
+    def backup_storage_is_off_host(self) -> bool:
+        return self.BACKUP_STORAGE_BACKEND == "s3"
+
+    @property
+    def backup_verify_name_tokens(self) -> list[str]:
+        return [
+            token.strip().lower()
+            for token in self.BACKUP_VERIFY_DATABASE_NAME_TOKENS.split(",")
+            if token.strip()
+        ]
 
     @property
     def cookie_samesite(self) -> str:
