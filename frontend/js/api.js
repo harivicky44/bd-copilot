@@ -127,6 +127,22 @@ class ApiService {
     });
   }
 
+  static changePassword(currentPassword, newPassword, confirmPassword) {
+    return this.request('/auth/password', {
+      method: 'POST',
+      body: JSON.stringify({
+        current_password: currentPassword,
+        new_password: newPassword,
+        confirm_password: confirmPassword,
+      }),
+      suppressAuthEvent: true,
+    });
+  }
+
+  static revokeOtherSessions() {
+    return this.request('/auth/sessions/revoke-others', { method: 'POST' });
+  }
+
   // Workspaces and team
   static getWorkspaces() {
     return this.request('/workspaces');

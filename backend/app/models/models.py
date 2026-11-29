@@ -312,6 +312,70 @@ class AuditEvent(Base):
     actor = relationship("User", foreign_keys=[actor_user_id])
 
 
+class PlatformSecurityEvent(Base):
+    """Append-only platform/account security event outside workspace audit.
+
+    Operator CLI actions have no authenticated workspace user. They are
+    attributed with ``operator_label`` rather than a forged user ID. These
+    records are intentionally not exposed by workspace audit APIs.
+    """
+
+    __tablename__ = "platform_security_events"
+    __table_args__ = (
+        CheckConstraint(
+            "actor_type IN ('user', 'operator', 'system')",
+            name="ck_platform_security_events_actor_type",
+        ),
+        CheckConstraint(
+            "source IN ('api', 'cli', 'system')",
+            name="ck_platform_security_events_source",
+        ),
+        Index(
+            "ix_platform_security_events_type_created",
+            "event_type",
+            "created_at",
+        ),
+        Index(
+            "ix_platform_security_events_target_created",
+            "target_user_id",
+            "created_at",
+        ),
+        Index(
+            "ix_platform_security_events_operator_created",
+            "operator_label",
+            "created_at",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    event_type = Column(String(80), nullable=False)
+    actor_type = Column(String(20), nullable=False)
+    actor_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    operator_label = Column(String(120), nullable=True)
+    target_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    workspace_id = Column(
+        Integer,
+        ForeignKey("workspaces.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    reason = Column(String(500), nullable=True)
+    source = Column(String(20), nullable=False, default="api")
+    metadata_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
+
+    actor_user = relationship("User", foreign_keys=[actor_user_id])
+    target_user = relationship("User", foreign_keys=[target_user_id])
+    workspace = relationship("Workspace", foreign_keys=[workspace_id])
+
+
 class DataProvenance(Base):
     """Field-level provenance for important CRM values.
 

@@ -3,7 +3,9 @@
 **Status:** Implemented and verified locally against SQLite and a disposable
 PostgreSQL 16.2 server. CI now includes a PostgreSQL 16 service job.
 
-**Alembic head:** `0016` (unchanged revision IDs and order).
+**Alembic head at Phase 5B completion:** `0016`. Later phases add revisions;
+the current head is documented in the latest phase document and must be verified
+with `alembic heads` before deployment.
 
 **Scope:** PostgreSQL support, production runtime/configuration, request
 security, health/readiness probes, structured logging, CI and documentation.

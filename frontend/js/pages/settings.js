@@ -74,6 +74,13 @@ class SettingsPage {
         onclick: 'SettingsPage.openProfileDrawer()',
       }),
       this.settingsCard({
+        icon: '🔒',
+        title: 'Password & Sessions',
+        description: 'Change your password or sign out other active sessions. Security events are recorded server-side.',
+        action: 'Manage security',
+        onclick: 'SettingsPage.openSecurityDrawer()',
+      }),
+      this.settingsCard({
         icon: '🎯',
         title: 'Business Goals',
         description: 'Review workspace revenue, call, pilot and reply targets. Progress comes from stored CRM records.',
@@ -239,6 +246,97 @@ class SettingsPage {
       Toast.show('Profile updated.', 'success');
     } catch (e) {
       Toast.show(e.message, 'error');
+    }
+  }
+
+  static openSecurityDrawer() {
+    DrawerManager.open({
+      title: 'Password & Session Security',
+      contentHtml: `
+        <div style="padding: 10px; background: #F8FAFC; border: 1px solid var(--border-color); border-radius: 8px; font-size: 11px; color: var(--text-muted); margin-bottom: 16px;">
+          Changing your password signs out every session, including this one. You will need to sign in again with the new password. Passwords are hashed with Argon2id and never displayed.
+        </div>
+        <form id="security-password-form" onsubmit="event.preventDefault(); SettingsPage.handleChangePassword();">
+          <div class="form-group">
+            <label class="form-label" for="sec-current-password">Current password</label>
+            <input id="sec-current-password" class="form-input" type="password" autocomplete="current-password" required />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="sec-new-password">New password</label>
+            <input id="sec-new-password" class="form-input" type="password" autocomplete="new-password" required />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="sec-confirm-password">Confirm new password</label>
+            <input id="sec-confirm-password" class="form-input" type="password" autocomplete="new-password" required />
+          </div>
+          <div id="security-password-error" style="display: none; margin: 8px 0; padding: 8px; border-left: 3px solid #B91C1C; background: #FEF2F2; font-size: 11px; color: #991B1B;"></div>
+          <div style="display: flex; justify-content: space-between; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 16px;">
+            <button type="button" class="btn btn-secondary" onclick="SettingsPage.revokeOtherSessions()">Sign out other sessions</button>
+            <button type="submit" class="btn btn-primary">Change password</button>
+          </div>
+        </form>
+        <div id="security-session-result" style="display: none; margin-top: 12px; padding: 9px; border-left: 3px solid #10B981; background: #ECFDF5; font-size: 11px; color: #065F46;"></div>
+      `,
+    });
+  }
+
+  static async handleChangePassword() {
+    const currentPassword = document.getElementById('sec-current-password').value;
+    const newPassword = document.getElementById('sec-new-password').value;
+    const confirmPassword = document.getElementById('sec-confirm-password').value;
+    const errorBox = document.getElementById('security-password-error');
+    if (errorBox) {
+      errorBox.style.display = 'none';
+      errorBox.textContent = '';
+    }
+    if (!currentPassword) {
+      SettingsPage.showSecurityError('Enter your current password.');
+      return;
+    }
+    if (newPassword.length < 8) {
+      SettingsPage.showSecurityError('The new password must be at least 8 characters long.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      SettingsPage.showSecurityError('The new password confirmation does not match.');
+      return;
+    }
+    if (newPassword === currentPassword) {
+      SettingsPage.showSecurityError('The new password must differ from the current password.');
+      return;
+    }
+    try {
+      await ApiService.changePassword(currentPassword, newPassword, confirmPassword);
+      DrawerManager.close();
+      ApiService.clearCsrfToken();
+      AppState.resetAll();
+      AppState.ready = false;
+      AuthPage.renderLogin('Password changed. All sessions were signed out. Sign in again with the new password.');
+    } catch (error) {
+      SettingsPage.showSecurityError(error.message || 'Unable to change the password.');
+    }
+  }
+
+  static showSecurityError(message) {
+    const errorBox = document.getElementById('security-password-error');
+    if (errorBox) {
+      errorBox.textContent = message;
+      errorBox.style.display = 'block';
+    }
+    Toast.show(message, 'error');
+  }
+
+  static async revokeOtherSessions() {
+    const resultBox = document.getElementById('security-session-result');
+    try {
+      const result = await ApiService.revokeOtherSessions();
+      if (resultBox) {
+        resultBox.textContent = result.message || 'Other sessions signed out.';
+        resultBox.style.display = 'block';
+      }
+      Toast.show(result.message || 'Other sessions signed out.', 'success');
+    } catch (error) {
+      SettingsPage.showSecurityError(error.message || 'Unable to sign out other sessions.');
     }
   }
 

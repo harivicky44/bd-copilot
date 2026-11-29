@@ -8,7 +8,15 @@ from sqlalchemy.orm import Session
 
 from backend.app.auth.dependencies import RequestContext, get_current_session, get_current_workspace
 from backend.app.auth.passwords import verify_dummy_password, verify_password
-from backend.app.auth.schemas import AuthResponse, LoginRequest, MessageResponse, UserOut
+from backend.app.auth.schemas import (
+    AuthResponse,
+    LoginRequest,
+    MessageResponse,
+    PasswordChangeRequest,
+    PasswordChangeResponse,
+    SessionRevokeResponse,
+    UserOut,
+)
 from backend.app.auth.sessions import (
     clear_auth_cookies,
     create_session,
@@ -19,6 +27,11 @@ from backend.app.auth.throttle import login_throttle
 from backend.app.config import settings
 from backend.app.database import get_db
 from backend.app.models.models import User, UserSession, utcnow
+from backend.app.services.account_lifecycle import (
+    AccountLifecycleError,
+    change_password,
+    revoke_other_sessions,
+)
 
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -120,6 +133,66 @@ def logout(
     clear_auth_cookies(response)
     response.headers["Cache-Control"] = "no-store"
     return MessageResponse(status="success", message="Logged out.")
+
+
+@router.post("/password", response_model=PasswordChangeResponse)
+def change_local_password(
+    payload: PasswordChangeRequest,
+    request: Request,
+    response: Response,
+    session: UserSession = Depends(get_current_session),
+    db: Session = Depends(get_db),
+):
+    client_key = _client_key(request)
+    throttle_key = f"password-change:{session.user_id}:{client_key}"
+    login_throttle.hit(throttle_key)
+    try:
+        change_password(
+            db,
+            user_id=session.user_id,
+            current_password=payload.current_password,
+            new_password=payload.new_password,
+            confirm_password=payload.confirm_password,
+        )
+    except AccountLifecycleError as exc:
+        message = str(exc)
+        status_code = (
+            status.HTTP_400_BAD_REQUEST
+            if message == "Current password is incorrect."
+            else status.HTTP_422_UNPROCESSABLE_CONTENT
+        )
+        raise HTTPException(status_code=status_code, detail=message) from exc
+
+    login_throttle.reset(throttle_key)
+    clear_auth_cookies(response)
+    response.headers["Cache-Control"] = "no-store"
+    return PasswordChangeResponse(
+        status="success",
+        message=(
+            "Password changed. All sessions were signed out; sign in again with "
+            "the new password."
+        ),
+        reauth_required=True,
+    )
+
+
+@router.post("/sessions/revoke-others", response_model=SessionRevokeResponse)
+def revoke_other_active_sessions(
+    response: Response,
+    session: UserSession = Depends(get_current_session),
+    db: Session = Depends(get_db),
+):
+    count = revoke_other_sessions(
+        db,
+        user_id=session.user_id,
+        current_session_id=session.id,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return SessionRevokeResponse(
+        status="success",
+        message=f"Signed out {count} other active session(s).",
+        revoked_count=count,
+    )
 
 
 @router.post("/session/rotate", response_model=AuthResponse)

@@ -45,3 +45,17 @@ class AuthResponse(BaseModel):
 class MessageResponse(BaseModel):
     status: str
     message: str
+
+
+class PasswordChangeRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=1024)
+    new_password: str = Field(min_length=1, max_length=1024)
+    confirm_password: str = Field(min_length=1, max_length=1024)
+
+
+class PasswordChangeResponse(MessageResponse):
+    reauth_required: bool = True
+
+
+class SessionRevokeResponse(MessageResponse):
+    revoked_count: int

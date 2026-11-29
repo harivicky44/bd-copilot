@@ -96,7 +96,18 @@ deployment.
    `postgresql://user:password@host/database` URL is normalized to the pinned
    `psycopg` driver.
 3. Apply migrations with `alembic -c backend/alembic.ini upgrade head`.
-4. Start the production ASGI launcher:
+4. On a genuinely fresh database, create the first Owner/workspace with the
+   audited bootstrap command. It prompts for a hidden password and never accepts
+   one on the command line:
+
+   ```bash
+   python -m backend.app.cli bootstrap --operator "deployment-operator"
+   ```
+
+   Bootstrap refuses to run if any application data already exists and uses
+   PostgreSQL advisory locking or SQLite `BEGIN IMMEDIATE` to prevent concurrent
+   initial Owners.
+5. Start the production ASGI launcher:
 
    ```bash
    python run_production.py
@@ -104,10 +115,10 @@ deployment.
 
    `run.py` remains the localhost-only development launcher and refuses to run
    with `ENVIRONMENT=production`.
-5. Terminate TLS at a trusted reverse proxy. Only peers listed in
+6. Terminate TLS at a trusted reverse proxy. Only peers listed in
    `TRUSTED_PROXY_IPS` may supply `X-Forwarded-For` / `X-Forwarded-Proto`.
    Keep the proxy's Host handling consistent with `TRUSTED_HOSTS`.
-6. Probe `GET /health` for liveness and `GET /ready` for database, Alembic
+7. Probe `GET /health` for liveness and `GET /ready` for database, Alembic
    schema and credential-encryption readiness. Readiness returns HTTP 503 when
    it cannot verify those checks. Neither probe calls an AI provider or
    LinkedIn.
@@ -125,9 +136,10 @@ The default CSP allows inline scripts/styles because the current frontend uses
 them extensively; it does not allow `unsafe-eval`. Provider credentials and
 LinkedIn tokens still require the `AI_CREDENTIAL_ENCRYPTION_KEYS` key ring.
 
-See `docs/PHASE_5B_PRODUCTION_FOUNDATION.md` for the full runtime, security,
-readiness, logging, PostgreSQL CI and rollback details, and `docs/BASELINE.md`
-for the verified baseline, known limitations and safe next steps.
+See `docs/PHASE_5B_PRODUCTION_FOUNDATION.md` for runtime, security, readiness,
+logging, PostgreSQL CI and rollback details; `docs/PHASE_5D_ACCOUNT_LIFECYCLE.md`
+for first-Owner bootstrap, password/session security and operator account
+commands; and `docs/BASELINE.md` for the verified baseline and safe next steps.
 
 ---
 

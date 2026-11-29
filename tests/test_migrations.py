@@ -85,7 +85,7 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
     connection = sqlite3.connect(database_path)
     connection.execute("PRAGMA foreign_keys=ON")
 
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0016",)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0017",)
     tables = {
         row[0]
         for row in connection.execute(
@@ -99,6 +99,7 @@ def test_fresh_database_creates_team_schema_without_inventing_a_workspace(tmp_pa
         "user_sessions",
         "user_tokens",
         "audit_events",
+        "platform_security_events",
         "data_provenance",
         "opportunity_history",
         "companies",
@@ -382,7 +383,7 @@ def test_existing_database_upgrade_preserves_rows_ids_and_relationships(tmp_path
     connection = sqlite3.connect(database_path)
     connection.execute("PRAGMA foreign_keys=ON")
 
-    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0016",)
+    assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0017",)
     assert connection.execute("SELECT COUNT(*) FROM workspaces").fetchone()[0] == 1
     assert connection.execute("SELECT COUNT(*) FROM workspace_memberships").fetchone()[0] == 1
     assert connection.execute(
@@ -569,6 +570,7 @@ def test_downgrade_restores_legacy_shape_and_preserves_crm_rows(tmp_path):
         "user_sessions",
         "user_tokens",
         "audit_events",
+        "platform_security_events",
         "data_provenance",
         "opportunity_history",
     }.isdisjoint(tables)
