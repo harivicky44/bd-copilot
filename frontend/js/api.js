@@ -185,6 +185,86 @@ class ApiService {
     });
   }
 
+  static async download(endpoint) {
+    const response = await fetch(`${API_BASE}${endpoint}`, {
+      method: 'GET',
+      credentials: 'include',
+      headers: {},
+    });
+    if (!response.ok) {
+      let data = null;
+      try {
+        data = await response.json();
+      } catch (error) {
+        data = null;
+      }
+      const message = ApiService._errorMessage(data, response.statusText || 'Download failed');
+      if (response.status === 401) {
+        window.dispatchEvent(new CustomEvent('auth:required', { detail: { message } }));
+      }
+      throw new ApiError(message, response.status, data);
+    }
+    const disposition = response.headers.get('content-disposition') || '';
+    const match = disposition.match(/filename="?([^";]+)"?/i);
+    return {
+      blob: await response.blob(),
+      filename: match ? match[1] : 'download.zip',
+    };
+  }
+
+  static requestWorkspaceExport() {
+    return this.request('/exports/workspace', { method: 'POST' });
+  }
+
+  static requestAccountExport() {
+    return this.request('/exports/account', { method: 'POST' });
+  }
+
+  static getExports() {
+    return this.request('/exports');
+  }
+
+  static getExport(exportId) {
+    return this.request(`/exports/${encodeURIComponent(exportId)}`);
+  }
+
+  static downloadExport(exportId) {
+    return this.download(`/exports/${encodeURIComponent(exportId)}/download`);
+  }
+
+  static cancelExport(exportId) {
+    return this.request(`/exports/${encodeURIComponent(exportId)}`, { method: 'DELETE' });
+  }
+
+  static getWorkspaceDeletionPreview() {
+    return this.request('/data-lifecycle/workspace/deletion/preview');
+  }
+
+  static requestWorkspaceDeletion(payload) {
+    return this.request('/data-lifecycle/workspace/deletion/request', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  static cancelWorkspaceDeletion(workspaceId) {
+    return this.request(`/data-lifecycle/workspaces/${workspaceId}/deletion/cancel`, {
+      method: 'POST',
+    });
+  }
+
+  static getAccountDeletionPreview() {
+    return this.request('/data-lifecycle/account/deletion/preview');
+  }
+
+  static requestAccountDeletion(payload) {
+    return this.request('/data-lifecycle/account/deletion/request', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      suppressAuthEvent: true,
+    });
+  }
+
   // Workspaces and team
   static getWorkspaces() {
     return this.request('/workspaces');

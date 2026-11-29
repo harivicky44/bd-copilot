@@ -56,6 +56,8 @@ from backend.app.routes import (
     audit,
     ai_providers,
     linkedin_integrations,
+    exports as exports_routes,
+    data_lifecycle,
 )
 
 # Initialize database schema
@@ -77,6 +79,10 @@ def _ensure_database_schema() -> None:
         "platform_security_events",
         "email_outbox",
         "email_request_cooldowns",
+        "data_exports",
+        "deletion_requests",
+        "data_holds",
+        "retention_policies",
         "companies",
         "leads",
         "activities",
@@ -348,6 +354,8 @@ app.add_middleware(SecurityHeadersMiddleware)
 app.include_router(auth_routes.router, prefix=settings.API_V1_STR)
 app.include_router(workspaces.router, prefix=settings.API_V1_STR)
 app.include_router(invitations.router, prefix=settings.API_V1_STR)
+app.include_router(exports_routes.router, prefix=settings.API_V1_STR)
+app.include_router(data_lifecycle.router, prefix=settings.API_V1_STR)
 
 for router_module in (
     dashboard,

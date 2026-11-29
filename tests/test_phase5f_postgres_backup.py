@@ -23,6 +23,7 @@ from backend.app.backup.snapshots import (
 )
 from backend.app.backup.service import BackupService
 from backend.app.config import settings
+from backend.app.database import ALEMBIC_HEAD
 
 
 pytestmark = pytest.mark.usefixtures("postgresql_database")
@@ -135,7 +136,7 @@ def test_postgresql_backup_and_restore_preserves_schema_sequences_and_foreign_ke
 
     manifest = service.create(label="postgres restore test")
     assert manifest.database_dialect == "postgresql"
-    assert manifest.alembic_head == "0018"
+    assert manifest.alembic_head == ALEMBIC_HEAD
     assert "PostgreSQL" in manifest.database_version
     assert manifest.pg_tool_version
     assert service.verify(manifest.backup_id)["status"] == "verified"
@@ -150,7 +151,7 @@ def test_postgresql_backup_and_restore_preserves_schema_sequences_and_foreign_ke
             confirm_target=target_name,
         )
         assert result["status"] == "restored"
-        checks = verify_postgres_database(target_url, expected_head="0018")
+        checks = verify_postgres_database(target_url, expected_head=ALEMBIC_HEAD)
         assert checks["foreign_key_count"] > 0
         assert checks["foreign_key_orphans"] == 0
         assert _sequence_state(target_url) == source_sequence
@@ -161,7 +162,7 @@ def test_postgresql_backup_and_restore_preserves_schema_sequences_and_foreign_ke
             with target_engine.connect() as connection:
                 assert connection.execute(
                     text("SELECT version_num FROM alembic_version")
-                ).scalar_one() == "0018"
+                ).scalar_one() == ALEMBIC_HEAD
         finally:
             target_engine.dispose()
     finally:

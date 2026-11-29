@@ -7,7 +7,10 @@ development and controlled single-server use with one worker.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from sqlalchemy import create_engine, event
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 from backend.app.config import settings
@@ -16,11 +19,27 @@ from backend.app.config import settings
 # Keep this in lock-step with Alembic. The application refuses to start if the
 # database is at another revision, rather than silently serving a mismatched
 # schema.
-ALEMBIC_HEAD = "0018"
+ALEMBIC_HEAD = "0019"
 
 
 def _sqlite_is_memory(database_url: str) -> bool:
     return ":memory:" in database_url or "mode=memory" in database_url
+
+
+def _legacy_original_database_path() -> Path:
+    return (Path(__file__).resolve().parents[2] / "bd_copilot.db").resolve()
+
+
+def _is_legacy_original_database(database_url: str) -> bool:
+    if not database_url.startswith("sqlite") or _sqlite_is_memory(database_url):
+        return False
+    database = make_url(database_url).database
+    if not database:
+        return False
+    path = Path(database).expanduser()
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    return path.resolve() == _legacy_original_database_path()
 
 
 def _engine_options(database_url: str) -> tuple[dict, dict]:
@@ -68,6 +87,11 @@ def bind_sqlite_pragmas(engine, database_url: str) -> None:
 
     @event.listens_for(engine, "connect")
     def _configure_sqlite(dbapi_connection, connection_record):
+        if _is_legacy_original_database(database_url):
+            raise RuntimeError(
+                "The original bd_copilot.db is immutable and must not be opened "
+                "by the application. Use a disposable migrated copy."
+            )
         cursor = dbapi_connection.cursor()
         try:
             cursor.execute("PRAGMA foreign_keys=ON")

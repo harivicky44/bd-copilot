@@ -18,9 +18,30 @@ from backend.app.backup.errors import BackupError, BackupValidationError
 from backend.app.backup.service import BackupService, backup_capability_report
 from backend.app.backup.storage import storage_description
 from backend.app.database import ALEMBIC_HEAD, SessionLocal, engine
+from backend.app.exports.errors import DataLifecycleError
+from backend.app.exports.service import (
+    cleanup_exports,
+    export_status_summary,
+)
+from backend.app.services.data_lifecycle import (
+    create_hold,
+    execute_account_erasure,
+    execute_workspace_deletion,
+    list_holds,
+    release_hold,
+    cancel_account_deletion,
+    workspace_deletion_preview,
+    account_deletion_preview,
+    deletion_status,
+)
+from backend.app.services.retention import (
+    retention_status,
+    run_retention,
+    set_retention_policy,
+)
 from backend.app.email.transport import EmailConfigurationError
 from backend.app.email.worker import run_worker
-from backend.app.models.models import User
+from backend.app.models.models import User, Workspace
 from backend.app.services.account_lifecycle import (
     AccountLifecycleError,
     BootstrapError,
@@ -474,6 +495,216 @@ def backup_command(args) -> int:
     return 2
 
 
+def _exports_command(args) -> int:
+    try:
+        if args.exports_command == "status":
+            report = export_status_summary()
+            for key in sorted(report):
+                print(f"{key}: {report[key]}")
+            return 0
+        if args.exports_command == "cleanup":
+            if args.execute and not args.operator:
+                _print_safe_error("Export cleanup requires an explicit --operator label.")
+                return 2
+            with SessionLocal() as db:
+                report = cleanup_exports(
+                    db,
+                    execute=args.execute,
+                    operator_label=args.operator,
+                )
+            print(f"Export cleanup {report['mode']}: {len(report['candidates'])} candidate(s)")
+            for item in report["candidates"]:
+                print(f"{item['action']}: {item['export_id']} ({item['scope']})")
+            if not args.execute:
+                print("Dry run only. Re-run with --execute after review.")
+            return 0
+    except DataLifecycleError as exc:
+        _print_safe_error(f"{exc.code}: {exc}")
+        return exc.exit_code
+    return 2
+
+
+def _retention_command(args) -> int:
+    try:
+        with SessionLocal() as db:
+            if args.retention_command == "status":
+                for item in retention_status(db):
+                    state = "enabled" if item["enabled"] else "disabled"
+                    print(
+                        f"{item['category']}: {state}; days={item['retention_days']} "
+                        f"minimum={item['minimum_retained']}"
+                    )
+                return 0
+            if args.retention_command == "policy":
+                result = set_retention_policy(
+                    db,
+                    category=args.category,
+                    enabled=args.enable,
+                    retention_days=args.days,
+                    minimum_retained=args.minimum_retained,
+                )
+                print(
+                    f"{result['category']}: enabled={result['enabled']} "
+                    f"days={result['retention_days']} minimum={result['minimum_retained']}"
+                )
+                return 0
+            if args.retention_command == "cleanup":
+                if args.execute and not args.operator:
+                    _print_safe_error(
+                        "Retention execution requires an explicit --operator label."
+                    )
+                    return 2
+                if args.category:
+                    categories = [args.category]
+                else:
+                    categories = [
+                        item["category"]
+                        for item in retention_status(db)
+                        if item["enabled"]
+                    ]
+                if not categories:
+                    _print_safe_error("No retention categories are enabled.")
+                    return 2
+                for category in categories:
+                    report = run_retention(
+                        db,
+                        category=category,
+                        execute=args.execute,
+                        operator_label=args.operator,
+                        reason=args.reason,
+                    )
+                    print(json.dumps(report, sort_keys=True))
+                if not args.execute:
+                    print("Dry run only. Re-run with --execute after review.")
+                return 0
+    except (DataLifecycleError, ValueError) as exc:
+        _print_safe_error(str(exc))
+        return 2
+    except Exception:
+        _print_safe_error("Retention command failed safely.")
+        return 1
+    return 2
+
+
+def _hold_command(args) -> int:
+    try:
+        with SessionLocal() as db:
+            if args.hold_command == "create":
+                result = create_hold(
+                    db,
+                    scope=args.scope,
+                    workspace_id=args.workspace_id,
+                    user_id=args.user_id,
+                    reason=args.reason,
+                    operator_label=args.operator,
+                )
+                print(json.dumps(result, indent=2, sort_keys=True))
+                return 0
+            if args.hold_command == "release":
+                result = release_hold(
+                    db,
+                    hold_id=args.hold_id,
+                    operator_label=args.operator,
+                    reason=args.reason,
+                )
+                print(json.dumps(result, indent=2, sort_keys=True))
+                return 0
+            if args.hold_command == "list":
+                for item in list_holds(db, scope=args.scope):
+                    print(json.dumps(item, sort_keys=True))
+                return 0
+    except DataLifecycleError as exc:
+        _print_safe_error(f"{exc.code}: {exc}")
+        return exc.exit_code
+    except ValueError as exc:
+        _print_safe_error(str(exc))
+        return 2
+    return 2
+
+
+def _deletion_command(args) -> int:
+    try:
+        with SessionLocal() as db:
+            if args.deletion_command == "preview":
+                if args.scope == "workspace":
+                    if args.workspace_id is None:
+                        raise DataLifecycleError("Workspace ID is required.")
+                    workspace = db.get(Workspace, args.workspace_id)
+                    if workspace is None:
+                        raise DataLifecycleError("Workspace not found.")
+                    result = workspace_deletion_preview(db, workspace)
+                else:
+                    user = _user_for_deletion(db, args.email)
+                    result = account_deletion_preview(db, user)
+                print(json.dumps(result, indent=2, sort_keys=True))
+                return 0
+            if args.deletion_command == "status":
+                result = deletion_status(
+                    db,
+                    scope=args.scope,
+                    workspace_id=args.workspace_id,
+                    user_id=_user_for_deletion(db, args.email).id
+                    if args.email
+                    else None,
+                )
+                print(json.dumps(result, indent=2, sort_keys=True))
+                return 0
+            if args.deletion_command == "execute-workspace":
+                result = execute_workspace_deletion(
+                    db,
+                    workspace_id=args.workspace_id,
+                    confirm_workspace_name=args.confirm_name,
+                    operator_label=args.operator,
+                    reason=args.reason,
+                )
+                print(json.dumps(result, indent=2, sort_keys=True))
+                return 0
+            if args.deletion_command == "execute-account":
+                user = _user_for_deletion(db, args.email)
+                result = execute_account_erasure(
+                    db,
+                    user_id=user.id,
+                    confirm_email=args.confirm_email,
+                    operator_label=args.operator,
+                    reason=args.reason,
+                )
+                print(json.dumps(result, indent=2, sort_keys=True))
+                return 0
+            if args.deletion_command == "cancel-account":
+                user = _user_for_deletion(db, args.email)
+                result = cancel_account_deletion(
+                    db,
+                    user_id=user.id,
+                    operator_label=args.operator,
+                    reason=args.reason,
+                )
+                print(json.dumps(result, indent=2, sort_keys=True))
+                return 0
+    except DataLifecycleError as exc:
+        _print_safe_error(f"{exc.code}: {exc}")
+        return exc.exit_code
+    except ValueError as exc:
+        _print_safe_error(str(exc))
+        return 2
+    except Exception:
+        _print_safe_error("Deletion command failed safely.")
+        return 1
+    return 2
+
+
+def _user_for_deletion(db, email: str | None) -> User:
+    if not email:
+        raise DataLifecycleError("An account email is required.")
+    user = (
+        db.query(User)
+        .filter(func.lower(User.email) == email.strip().lower())
+        .first()
+    )
+    if user is None:
+        raise DataLifecycleError("Account not found.")
+    return user
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m backend.app.cli",
@@ -599,6 +830,104 @@ def build_parser() -> argparse.ArgumentParser:
         "status", help="Show non-sensitive backup capability and configuration state."
     )
 
+    exports_parser = subparsers.add_parser(
+        "exports", help="Inspect or clean temporary export artifacts."
+    )
+    exports_sub = exports_parser.add_subparsers(
+        dest="exports_command", required=True
+    )
+    exports_sub.add_parser("status", help="Show export capability state.")
+    exports_cleanup = exports_sub.add_parser(
+        "cleanup", help="Dry-run or delete expired/stale export artifacts."
+    )
+    exports_cleanup.add_argument("--execute", action="store_true")
+    exports_cleanup.add_argument("--operator", default=None)
+
+    retention_parser = subparsers.add_parser(
+        "retention", help="Inspect or run default-disabled retention policies."
+    )
+    retention_sub = retention_parser.add_subparsers(
+        dest="retention_command", required=True
+    )
+    retention_sub.add_parser("status", help="Show per-category retention policy state.")
+    retention_policy = retention_sub.add_parser(
+        "policy", help="Set one owner-approved retention policy."
+    )
+    retention_policy.add_argument("--category", required=True)
+    retention_policy.add_argument("--days", type=int, default=None)
+    retention_policy.add_argument("--minimum-retained", type=int, default=0)
+    retention_group = retention_policy.add_mutually_exclusive_group(required=True)
+    retention_group.add_argument("--enable", action="store_true")
+    retention_group.add_argument("--disable", action="store_true")
+    retention_cleanup = retention_sub.add_parser(
+        "cleanup", help="Dry-run or execute enabled retention categories."
+    )
+    retention_cleanup.add_argument("--category", default=None)
+    retention_cleanup.add_argument("--execute", action="store_true")
+    retention_cleanup.add_argument("--operator", default=None)
+    retention_cleanup.add_argument(
+        "--reason", default="operator-approved retention cleanup"
+    )
+
+    hold_parser = subparsers.add_parser(
+        "hold", help="Create, list or release application preservation holds."
+    )
+    hold_sub = hold_parser.add_subparsers(dest="hold_command", required=True)
+    hold_create = hold_sub.add_parser("create", help="Create a preservation hold.")
+    hold_create.add_argument("--scope", choices=["workspace", "account"], required=True)
+    hold_create.add_argument("--workspace-id", type=int, default=None)
+    hold_create.add_argument("--user-id", type=int, default=None)
+    hold_create.add_argument("--reason", required=True)
+    hold_create.add_argument("--operator", required=True)
+    hold_list = hold_sub.add_parser("list", help="List preservation holds.")
+    hold_list.add_argument("--scope", choices=["workspace", "account"], default=None)
+    hold_release = hold_sub.add_parser("release", help="Release a preservation hold.")
+    hold_release.add_argument("--hold-id", required=True)
+    hold_release.add_argument("--operator", required=True)
+    hold_release.add_argument("--reason", required=True)
+
+    deletion_parser = subparsers.add_parser(
+        "deletion", help="Preview, inspect or execute staged deletions."
+    )
+    deletion_sub = deletion_parser.add_subparsers(
+        dest="deletion_command", required=True
+    )
+    deletion_preview = deletion_sub.add_parser("preview", help="Show deletion impact.")
+    deletion_preview.add_argument("--scope", choices=["workspace", "account"], required=True)
+    deletion_preview.add_argument("--workspace-id", type=int, default=None)
+    deletion_preview.add_argument("--email", default=None)
+    deletion_status_parser = deletion_sub.add_parser(
+        "status", help="Show deletion request state."
+    )
+    deletion_status_parser.add_argument(
+        "--scope", choices=["workspace", "account"], required=True
+    )
+    deletion_status_parser.add_argument("--workspace-id", type=int, default=None)
+    deletion_status_parser.add_argument("--email", default=None)
+    deletion_workspace = deletion_sub.add_parser(
+        "execute-workspace",
+        help="Permanently delete a workspace after the configured grace period.",
+    )
+    deletion_workspace.add_argument("--workspace-id", type=int, required=True)
+    deletion_workspace.add_argument("--confirm-name", required=True)
+    deletion_workspace.add_argument("--operator", required=True)
+    deletion_workspace.add_argument("--reason", required=True)
+    deletion_account = deletion_sub.add_parser(
+        "execute-account",
+        help="Erase/anonymize an account after the configured grace period.",
+    )
+    deletion_account.add_argument("--email", required=True)
+    deletion_account.add_argument("--confirm-email", required=True)
+    deletion_account.add_argument("--operator", required=True)
+    deletion_account.add_argument("--reason", required=True)
+    deletion_cancel_account = deletion_sub.add_parser(
+        "cancel-account",
+        help="Cancel a pending account deletion request and reactivate the account.",
+    )
+    deletion_cancel_account.add_argument("--email", required=True)
+    deletion_cancel_account.add_argument("--operator", required=True)
+    deletion_cancel_account.add_argument("--reason", required=True)
+
     for command, help_text in (
         ("deactivate-account", "Deactivate an account and revoke its sessions."),
         ("reactivate-account", "Reactivate an account without restoring sessions."),
@@ -647,6 +976,14 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     if args.command == "backup":
         return backup_command(args)
+    if args.command == "exports":
+        return _exports_command(args)
+    if args.command == "retention":
+        return _retention_command(args)
+    if args.command == "hold":
+        return _hold_command(args)
+    if args.command == "deletion":
+        return _deletion_command(args)
     if args.command == "deactivate-account":
         return _operator_action(
             "deactivate",

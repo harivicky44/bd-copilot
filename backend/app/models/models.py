@@ -48,6 +48,8 @@ class User(Base):
     password_hash = Column(String(255), nullable=True)
     email_verified_at = Column(DateTime, nullable=True)
     pending_email = Column(String(255), nullable=True)
+    deletion_requested_at = Column(DateTime, nullable=True)
+    anonymized_at = Column(DateTime, nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
     last_login_at = Column(DateTime, nullable=True)
     failed_login_count = Column(Integer, default=0, nullable=False)
@@ -100,6 +102,15 @@ class Workspace(Base):
     created_at = Column(DateTime, default=utcnow)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
     deleted_at = Column(DateTime, nullable=True)
+    deletion_requested_at = Column(DateTime, nullable=True)
+    deletion_scheduled_for = Column(DateTime, nullable=True)
+    deletion_requested_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    deletion_reason = Column(String(500), nullable=True)
+    deletion_cancelled_at = Column(DateTime, nullable=True)
 
     owner = relationship(
         "User",
@@ -1656,3 +1667,220 @@ class LinkedInPostPublication(Base):
     workspace = relationship("Workspace", foreign_keys=[workspace_id])
     user = relationship("User", foreign_keys=[user_id])
     connection = relationship("LinkedInConnection", foreign_keys=[connection_id])
+
+
+class DataExport(Base):
+    """Durable metadata for an expiring encrypted export artifact."""
+
+    __tablename__ = "data_exports"
+    __table_args__ = (
+        CheckConstraint(
+            "scope IN ('workspace', 'account')",
+            name="ck_data_exports_scope",
+        ),
+        CheckConstraint(
+            "status IN ('processing', 'completed', 'failed', 'cancelled', 'expired')",
+            name="ck_data_exports_status",
+        ),
+        UniqueConstraint("export_id", name="uq_data_exports_export_id"),
+        Index("ix_data_exports_workspace_created", "workspace_id", "created_at"),
+        Index("ix_data_exports_account_created", "account_user_id", "created_at"),
+        Index(
+            "uq_data_exports_active_workspace",
+            "workspace_id",
+            unique=True,
+            sqlite_where=text("status = 'processing' AND workspace_id IS NOT NULL"),
+            postgresql_where=text(
+                "status = 'processing' AND workspace_id IS NOT NULL"
+            ),
+        ),
+        Index(
+            "uq_data_exports_active_account",
+            "account_user_id",
+            unique=True,
+            sqlite_where=text(
+                "status = 'processing' AND account_user_id IS NOT NULL"
+            ),
+            postgresql_where=text(
+                "status = 'processing' AND account_user_id IS NOT NULL"
+            ),
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    export_id = Column(String(64), nullable=False, unique=True, index=True)
+    scope = Column(String(20), nullable=False)
+    workspace_id = Column(
+        Integer,
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    requested_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    account_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    status = Column(String(20), nullable=False, default="processing")
+    format_version = Column(String(20), nullable=False, default="1.0")
+    artifact_filename = Column(String(255), nullable=True)
+    artifact_sha256 = Column(String(64), nullable=True)
+    artifact_size = Column(Integer, nullable=True)
+    encryption_key_version = Column(Integer, nullable=True)
+    counts_json = Column(Text, nullable=True)
+    failure_code = Column(String(80), nullable=True)
+    failure_message = Column(String(300), nullable=True)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
+    completed_at = Column(DateTime, nullable=True)
+    expires_at = Column(DateTime, nullable=True)
+    downloaded_at = Column(DateTime, nullable=True)
+    download_count = Column(Integer, default=0, nullable=False)
+    cancelled_at = Column(DateTime, nullable=True)
+    deleted_at = Column(DateTime, nullable=True)
+
+    workspace = relationship("Workspace", foreign_keys=[workspace_id])
+    requested_by = relationship("User", foreign_keys=[requested_by_user_id])
+    account_user = relationship("User", foreign_keys=[account_user_id])
+
+
+class DeletionRequest(Base):
+    """Staged workspace/account deletion request with a grace period."""
+
+    __tablename__ = "deletion_requests"
+    __table_args__ = (
+        CheckConstraint(
+            "scope IN ('workspace', 'account')",
+            name="ck_deletion_requests_scope",
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'cancelled', 'completed', 'failed')",
+            name="ck_deletion_requests_status",
+        ),
+        UniqueConstraint("request_id", name="uq_deletion_requests_request_id"),
+        Index("ix_deletion_requests_workspace_status", "workspace_id", "status"),
+        Index("ix_deletion_requests_user_status", "target_user_id", "status"),
+        Index(
+            "uq_deletion_requests_pending_workspace",
+            "workspace_id",
+            unique=True,
+            sqlite_where=text("status = 'pending' AND workspace_id IS NOT NULL"),
+            postgresql_where=text("status = 'pending' AND workspace_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_deletion_requests_pending_account",
+            "target_user_id",
+            unique=True,
+            sqlite_where=text(
+                "scope = 'account' AND status = 'pending' "
+                "AND target_user_id IS NOT NULL"
+            ),
+            postgresql_where=text(
+                "scope = 'account' AND status = 'pending' "
+                "AND target_user_id IS NOT NULL"
+            ),
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    request_id = Column(String(64), nullable=False, unique=True, index=True)
+    scope = Column(String(20), nullable=False)
+    workspace_id = Column(
+        Integer,
+        ForeignKey("workspaces.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    target_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    requested_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    status = Column(String(20), nullable=False, default="pending")
+    reason = Column(String(500), nullable=True)
+    impact_json = Column(Text, nullable=True)
+    requested_at = Column(DateTime, default=utcnow, nullable=False)
+    grace_until = Column(DateTime, nullable=True)
+    executed_at = Column(DateTime, nullable=True)
+    cancelled_at = Column(DateTime, nullable=True)
+    failure_code = Column(String(80), nullable=True)
+    failure_message = Column(String(300), nullable=True)
+
+    workspace = relationship("Workspace", foreign_keys=[workspace_id])
+    target_user = relationship("User", foreign_keys=[target_user_id])
+    requested_by = relationship("User", foreign_keys=[requested_by_user_id])
+
+
+class DataHold(Base):
+    """Application-level preservation hold. Not a legal-compliance claim."""
+
+    __tablename__ = "data_holds"
+    __table_args__ = (
+        CheckConstraint(
+            "scope IN ('workspace', 'account')",
+            name="ck_data_holds_scope",
+        ),
+        CheckConstraint(
+            "status IN ('active', 'released')",
+            name="ck_data_holds_status",
+        ),
+        UniqueConstraint("hold_id", name="uq_data_holds_hold_id"),
+        Index("ix_data_holds_workspace_status", "workspace_id", "status"),
+        Index("ix_data_holds_user_status", "target_user_id", "status"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    hold_id = Column(String(64), nullable=False, unique=True, index=True)
+    scope = Column(String(20), nullable=False)
+    workspace_id = Column(
+        Integer,
+        ForeignKey("workspaces.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    target_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    reason = Column(String(500), nullable=False)
+    status = Column(String(20), nullable=False, default="active")
+    created_by_operator = Column(String(120), nullable=True)
+    released_by_operator = Column(String(120), nullable=True)
+    release_reason = Column(String(500), nullable=True)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
+    released_at = Column(DateTime, nullable=True)
+
+    workspace = relationship("Workspace", foreign_keys=[workspace_id])
+    target_user = relationship("User", foreign_keys=[target_user_id])
+
+
+class RetentionPolicy(Base):
+    """Per-category, default-disabled retention configuration."""
+
+    __tablename__ = "retention_policies"
+    __table_args__ = (
+        UniqueConstraint("category", name="uq_retention_policies_category"),
+        Index("ix_retention_policies_enabled", "enabled"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    category = Column(String(60), nullable=False, unique=True, index=True)
+    enabled = Column(Boolean, default=False, nullable=False)
+    retention_days = Column(Integer, nullable=True)
+    minimum_retained = Column(Integer, default=0, nullable=False)
+    updated_by_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    created_at = Column(DateTime, default=utcnow, nullable=False)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+
+    updated_by = relationship("User", foreign_keys=[updated_by_user_id])

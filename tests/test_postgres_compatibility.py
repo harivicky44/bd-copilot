@@ -105,7 +105,7 @@ def test_clean_database_full_chain_and_schema(clean_postgres):
     with psycopg.connect(_psycopg_url()) as connection:
         assert connection.execute(
             "SELECT version_num FROM alembic_version"
-        ).fetchone() == ("0018",)
+        ).fetchone() == ("0019",)
 
         boolean_columns = {
             ("ai_usage_policies", "hard_limit_enabled"),
@@ -170,7 +170,7 @@ def test_legacy_data_upgrade_preserves_ids_and_backfills_workspace(clean_postgre
     with psycopg.connect(_psycopg_url()) as connection:
         assert connection.execute(
             "SELECT version_num FROM alembic_version"
-        ).fetchone() == ("0018",)
+        ).fetchone() == ("0019",)
         assert connection.execute(
             "SELECT name, slug, owner_user_id, is_demo FROM workspaces"
         ).fetchone() == ("Default Workspace", "default", 1, True)
@@ -335,7 +335,7 @@ def test_downgrade_to_baseline_and_reupgrade(clean_postgres):
     with psycopg.connect(_psycopg_url()) as connection:
         assert connection.execute(
             "SELECT version_num FROM alembic_version"
-        ).fetchone() == ("0018",)
+        ).fetchone() == ("0019",)
 
 
 def test_postgres_engine_pool_and_readiness(clean_postgres):

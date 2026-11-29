@@ -62,6 +62,10 @@ APPLICATION_STATE_TABLES: tuple[str, ...] = (
     "linkedin_oauth_transactions",
     "linkedin_connections",
     "linkedin_post_publications",
+    "data_exports",
+    "deletion_requests",
+    "data_holds",
+    "retention_policies",
 )
 
 # A stable signed 64-bit key for PostgreSQL transaction-scoped advisory locks.

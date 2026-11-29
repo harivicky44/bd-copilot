@@ -38,8 +38,9 @@ from backend.app.backup.storage import (
     S3CompatibleStorage,
     build_backup_storage,
 )
-from backend.app.cli import build_parser, main
+from backend.app.database import ALEMBIC_HEAD
 from backend.app.config import settings
+from backend.app.cli import build_parser, main
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -73,7 +74,7 @@ def _make_sqlite_source(path: Path, *, wal: bool = True, extra_bytes: int = 0):
     connection.executescript(
         """
         CREATE TABLE alembic_version (version_num VARCHAR(32) PRIMARY KEY);
-        INSERT INTO alembic_version VALUES ('0018');
+        INSERT INTO alembic_version VALUES ('0019');
         CREATE TABLE users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             email TEXT UNIQUE NOT NULL,
@@ -165,7 +166,7 @@ def test_sqlite_wal_backup_encrypts_verifies_and_restores_unchanged_source(
         manifest = service.create(database_url=_url(source), label="wal test")
 
         assert manifest.database_dialect == "sqlite"
-        assert manifest.alembic_head == "0018"
+        assert manifest.alembic_head == ALEMBIC_HEAD
         assert manifest.encryption_key_version == 1
         assert manifest.status == "complete"
         assert manifest.plaintext_size > 0

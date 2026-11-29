@@ -164,6 +164,14 @@ class SettingsPage {
       }));
     }
 
+    cards.push(this.settingsCard({
+      icon: '🗂️',
+      title: 'Data & Privacy',
+      description: 'Download your account data, review workspace export history, or request a staged deletion.',
+      action: 'Manage data',
+      onclick: 'SettingsPage.openDataPrivacyDrawer()',
+    }));
+
     if (AppState.can('crm.delete')) {
       cards.push(this.settingsCard({
         icon: '♻️',
@@ -2326,6 +2334,220 @@ class SettingsPage {
       if (!showVersionConflict(error, () => SettingsPage.loadArchivedRecords())) {
         Toast.show(error.message || 'Unable to restore the record.', 'error');
       }
+    }
+  }
+
+  static openDataPrivacyDrawer() {
+    DrawerManager.open({
+      title: 'Data & Privacy',
+      contentHtml: '<div id="data-privacy-root"><p style="font-size: 11px; color: var(--text-muted);">Loading data lifecycle status...</p></div>',
+    });
+    SettingsPage.loadDataPrivacy();
+  }
+
+  static async loadDataPrivacy() {
+    const root = document.getElementById('data-privacy-root');
+    if (!root) return;
+    try {
+      const [exports, accountPreview] = await Promise.all([
+        ApiService.getExports(),
+        ApiService.getAccountDeletionPreview(),
+      ]);
+      let workspacePreview = null;
+      if (AppState.role === 'Owner') {
+        try {
+          workspacePreview = await ApiService.getWorkspaceDeletionPreview();
+        } catch (error) {
+          workspacePreview = null;
+        }
+      }
+      if (!document.body.contains(root)) return;
+      root.innerHTML = SettingsPage.renderDataPrivacy(exports, accountPreview, workspacePreview);
+    } catch (error) {
+      if (!document.body.contains(root)) return;
+      root.innerHTML = `<p style="font-size: 12px; color: #B91C1C;">${escapeHtml(error.message || 'Unable to load data lifecycle status.')}</p>`;
+    }
+  }
+
+  static exportStatusBadge(item) {
+    const labels = {
+      completed: 'Ready',
+      processing: 'Processing',
+      failed: 'Failed',
+      cancelled: 'Cancelled',
+      expired: 'Expired',
+    };
+    return `<span class="badge badge-${item.status === 'completed' ? 'connected' : 'dnd'}">${escapeHtml(labels[item.status] || item.status)}</span>`;
+  }
+
+  static renderDataPrivacy(exports, accountPreview, workspacePreview) {
+    const rows = Array.isArray(exports) ? exports : [];
+    const exportRows = rows.length ? rows.map((item) => `
+      <div class="data-export-row" data-export-scope="${escapeHtml(item.scope)}" style="display:flex; justify-content:space-between; gap:10px; align-items:flex-start; padding:8px 0; border-bottom:1px solid var(--border-color);">
+        <div style="min-width:0;">
+          <div style="font-size:11px; font-weight:700; word-break:break-all;">${escapeHtml(item.scope === 'workspace' ? 'Workspace export' : 'Account export')} · ${escapeHtml(item.export_id)}</div>
+          <div style="font-size:10px; color:var(--text-muted); margin-top:3px;">Created ${escapeHtml(formatDateTime(item.created_at))}${item.expires_at ? ` · Expires ${escapeHtml(formatDateTime(item.expires_at))}` : ''}</div>
+          <div style="font-size:10px; color:var(--text-muted); margin-top:2px;">${escapeHtml(JSON.stringify(item.counts || {}))}</div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:5px; align-items:flex-end;">
+          ${SettingsPage.exportStatusBadge(item)}
+          ${item.status === 'completed' ? `<button type="button" class="btn btn-sm btn-primary" onclick="SettingsPage.downloadExport('${escapeHtml(item.export_id)}')">Download</button>` : ''}
+          ${item.status !== 'cancelled' && item.status !== 'expired' ? `<button type="button" class="btn btn-sm btn-secondary" onclick="SettingsPage.cancelExport('${escapeHtml(item.export_id)}')">Cancel</button>` : ''}
+        </div>
+      </div>
+    `).join('') : '<p style="font-size:11px; color:var(--text-muted);">No exports requested yet.</p>';
+
+    const accountRequest = accountPreview.pending_request;
+    const workspaceRequest = workspacePreview && workspacePreview.pending_request;
+    const workspaceDeleteEnabled = workspacePreview ? workspacePreview.deletion_enabled : false;
+    const accountDeleteEnabled = accountPreview.deletion_enabled;
+    const ownerWorkspaceSection = AppState.role === 'Owner' && workspacePreview ? `
+      <div class="card" style="padding:14px; margin-top:14px;">
+        <h4 style="font-size:13px; font-weight:700; margin-bottom:6px;">Workspace export & deletion</h4>
+        <p style="font-size:11px; color:var(--text-muted); line-height:1.5;">Complete exports include workspace CRM records, history and safe integration metadata. They never include credentials or tokens. The Owner is the only role allowed to request them. Data is a point-in-time logical copy.</p>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:8px;">
+          <button type="button" class="btn btn-sm btn-primary" onclick="SettingsPage.createWorkspaceExport()">Create workspace export</button>
+        </div>
+        <div style="margin-top:12px; padding:10px; background:#FFFBEB; border-left:3px solid #F59E0B; font-size:11px; color:#92400E; line-height:1.5;">
+          <strong>Deletion is staged.</strong> A request immediately restricts the workspace but permanent execution is disabled until an operator configures a grace period and approves execution. Backups are separate and are never deleted by this workflow.
+        </div>
+        ${workspaceRequest ? `<p style="font-size:11px; color:var(--text-muted); margin-top:8px;">Pending request ${escapeHtml(workspaceRequest.request_id)} · grace until ${workspaceRequest.grace_until ? escapeHtml(formatDateTime(workspaceRequest.grace_until)) : 'not configured'}.</p>` : ''}
+        ${workspacePreview.active_hold ? `<p style="font-size:11px; color:#92400E; margin-top:8px;">An active preservation hold blocks deletion.</p>` : ''}
+        ${workspacePreview.processing_export ? `<p style="font-size:11px; color:#92400E; margin-top:8px;">An export is processing; wait for it to finish.</p>` : ''}
+        ${!workspaceRequest && !workspacePreview.active_hold ? `
+          <div style="margin-top:12px; border-top:1px solid var(--border-color); padding-top:10px;">
+            <div style="font-size:11px; font-weight:700;">Request workspace deletion</div>
+            <p style="font-size:10px; color:var(--text-muted); margin:4px 0 8px;">Permanent execution remains unavailable until configured. CRM data is not deleted by this request.</p>
+            <div class="form-group"><label class="form-label">Workspace name</label><input id="data-delete-workspace-confirm" class="form-input" type="text" autocomplete="off" /></div>
+            <div class="form-group"><label class="form-label">Current password</label><input id="data-delete-workspace-password" class="form-input" type="password" autocomplete="current-password" /></div>
+            <div class="form-group"><label class="form-label">Reason (optional)</label><input id="data-delete-workspace-reason" class="form-input" type="text" maxlength="500" /></div>
+            <button type="button" class="btn btn-sm btn-secondary" onclick="SettingsPage.requestWorkspaceDeletion()">Request deletion</button>
+          </div>
+        ` : ''}
+        ${workspaceRequest ? `<button type="button" class="btn btn-sm btn-secondary" style="margin-top:10px;" onclick="SettingsPage.cancelWorkspaceDeletion()">Cancel pending deletion</button>` : ''}
+      </div>
+    ` : '';
+    return `
+      <div style="display:flex; flex-direction:column; gap:4px;">
+        <p style="font-size:11px; color:var(--text-muted); line-height:1.5;">Exports are encrypted at rest, available only to the original requester, rechecked at download time, and expire automatically. Downloads are not cacheable.</p>
+        <div class="card" style="padding:14px; margin-top:8px;">
+          <h4 style="font-size:13px; font-weight:700; margin-bottom:6px;">Your export history</h4>
+          ${exportRows}
+          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
+            <button type="button" class="btn btn-sm btn-primary" onclick="SettingsPage.createAccountExport()">Create account export</button>
+          </div>
+        </div>
+        <div class="card" style="padding:14px; margin-top:10px;">
+          <h4 style="font-size:13px; font-weight:700; margin-bottom:6px;">Account deletion</h4>
+          <p style="font-size:11px; color:var(--text-muted); line-height:1.5;">Account erasure removes personal identifiers, sessions, account tokens and personal integrations. It preserves shared CRM records and pseudonymous audit attribution. Ownership of every workspace must be transferred first.</p>
+          ${accountPreview.active_hold ? `<p style="font-size:11px; color:#92400E;">An active preservation hold blocks account deletion.</p>` : ''}
+          ${accountPreview.owner_memberships && accountPreview.owner_memberships.length ? `<p style="font-size:11px; color:#92400E;">Transfer ownership of these workspaces first: ${accountPreview.owner_memberships.map((item) => escapeHtml(item.workspace_name || String(item.workspace_id))).join(', ')}</p>` : ''}
+          ${accountPreview.pending_request ? `<p style="font-size:11px; color:var(--text-muted);">Pending request ${escapeHtml(accountPreview.pending_request.request_id)} · grace until ${accountPreview.pending_request.grace_until ? escapeHtml(formatDateTime(accountPreview.pending_request.grace_until)) : 'not configured'}.</p>` : ''}
+          ${!accountPreview.pending_request && !accountPreview.active_hold && !(accountPreview.owner_memberships || []).length ? `
+            <div class="form-group"><label class="form-label">Confirm account email</label><input id="data-delete-account-email" class="form-input" type="email" autocomplete="email" /></div>
+            <div class="form-group"><label class="form-label">Current password</label><input id="data-delete-account-password" class="form-input" type="password" autocomplete="current-password" /></div>
+            <div class="form-group"><label class="form-label">Reason (optional)</label><input id="data-delete-account-reason" class="form-input" type="text" maxlength="500" /></div>
+            <button type="button" class="btn btn-sm btn-secondary" onclick="SettingsPage.requestAccountDeletion()">Request account deletion</button>
+            <p style="font-size:10px; color:var(--text-muted); margin-top:6px;">Permanent execution is ${accountDeleteEnabled ? 'enabled by deployment policy' : 'disabled until an operator configures a grace period and approval policy'}.</p>
+          ` : ''}
+        </div>
+        ${ownerWorkspaceSection}
+      </div>
+    `;
+  }
+
+  static async createWorkspaceExport() {
+    try {
+      const result = await ApiService.requestWorkspaceExport();
+      Toast.show(`Workspace export ${result.status}.`, 'success');
+      await SettingsPage.loadDataPrivacy();
+    } catch (error) {
+      Toast.show(error.message || 'Unable to create workspace export.', 'error');
+    }
+  }
+
+  static async createAccountExport() {
+    try {
+      const result = await ApiService.requestAccountExport();
+      Toast.show(`Account export ${result.status}.`, 'success');
+      await SettingsPage.loadDataPrivacy();
+    } catch (error) {
+      Toast.show(error.message || 'Unable to create account export.', 'error');
+    }
+  }
+
+  static async downloadExport(exportId) {
+    try {
+      const { blob, filename } = await ApiService.downloadExport(exportId);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename || 'bd_copilot_export.zip';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      Toast.show('Encrypted export decrypted for download.', 'success');
+    } catch (error) {
+      Toast.show(error.message || 'Unable to download export.', 'error');
+    }
+  }
+
+  static async cancelExport(exportId) {
+    if (!window.confirm('Cancel this export and delete its encrypted artifact?')) return;
+    try {
+      await ApiService.cancelExport(exportId);
+      Toast.show('Export cancelled.', 'success');
+      await SettingsPage.loadDataPrivacy();
+    } catch (error) {
+      Toast.show(error.message || 'Unable to cancel export.', 'error');
+    }
+  }
+
+  static async requestWorkspaceDeletion() {
+    const confirmName = document.getElementById('data-delete-workspace-confirm')?.value || '';
+    const password = document.getElementById('data-delete-workspace-password')?.value || '';
+    const reason = document.getElementById('data-delete-workspace-reason')?.value || '';
+    if (!window.confirm('Request deletion of this workspace? Access will be restricted immediately. Permanent deletion still requires an operator-approved grace period.')) return;
+    try {
+      await ApiService.requestWorkspaceDeletion({
+        current_password: password,
+        confirm_workspace_name: confirmName,
+        reason,
+      });
+      Toast.show('Workspace deletion request recorded. Access is restricted.', 'success');
+      setTimeout(() => window.location.reload(), 1200);
+    } catch (error) {
+      Toast.show(error.message || 'Unable to request workspace deletion.', 'error');
+    }
+  }
+
+  static async cancelWorkspaceDeletion() {
+    if (!window.confirm('Cancel the pending workspace deletion request and restore access?')) return;
+    try {
+      await ApiService.cancelWorkspaceDeletion(AppState.workspaceId);
+      Toast.show('Workspace deletion request cancelled.', 'success');
+      setTimeout(() => window.location.reload(), 1000);
+    } catch (error) {
+      Toast.show(error.message || 'Unable to cancel workspace deletion.', 'error');
+    }
+  }
+
+  static async requestAccountDeletion() {
+    const email = document.getElementById('data-delete-account-email')?.value || '';
+    const password = document.getElementById('data-delete-account-password')?.value || '';
+    const reason = document.getElementById('data-delete-account-reason')?.value || '';
+    if (!window.confirm('Request permanent erasure of your account? Shared workspace CRM records will not be deleted. You will be signed out.')) return;
+    try {
+      await ApiService.requestAccountDeletion({
+        current_password: password,
+        confirm_email: email,
+        reason,
+      });
+      Toast.show('Account deletion request recorded. You have been signed out.', 'success');
+      setTimeout(() => window.location.reload(), 1200);
+    } catch (error) {
+      Toast.show(error.message || 'Unable to request account deletion.', 'error');
     }
   }
 

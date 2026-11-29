@@ -74,6 +74,7 @@ def enqueue_email(
 def cancel_outbox_messages(
     db: Session,
     *,
+    workspace_id: Optional[int] = None,
     invitation_id: Optional[int] = None,
     target_user_id: Optional[int] = None,
     template_type: Optional[str] = None,
@@ -84,6 +85,8 @@ def cancel_outbox_messages(
             ["pending", "retry_scheduled", "processing"]
         )
     )
+    if workspace_id is not None:
+        query = query.filter(EmailOutbox.workspace_id == workspace_id)
     if invitation_id is not None:
         query = query.filter(EmailOutbox.invitation_id == invitation_id)
     if target_user_id is not None:

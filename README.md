@@ -188,6 +188,29 @@ by this repository. Pruning is disabled until an owner-approved
 `docs/PHASE_5F_BACKUP_RECOVERY.md` for the full runbook and unresolved RPO/RTO
 decisions.
 
+### Data exports, deletion and retention
+
+Owners can request a complete encrypted workspace export from Settings. Every
+authenticated user can request a personal account export. Exports are temporary
+encrypted ZIP artifacts, scoped to the requester, expiring, and downloadable
+only after rechecking session, membership and workspace context. They exclude
+passwords, tokens, credentials and platform operator metadata.
+
+```bash
+python -m backend.app.cli exports status
+python -m backend.app.cli exports cleanup
+python -m backend.app.cli retention status
+python -m backend.app.cli retention cleanup --category expired_sessions
+python -m backend.app.cli hold list
+python -m backend.app.cli deletion preview --scope workspace --workspace-id 1
+```
+
+Workspace and account deletion use staged requests. Permanent execution is
+disabled by default and requires explicit operator configuration, a non-zero
+grace period, confirmation and an operator audit event. Shared CRM records are
+never deleted merely because an individual account is erased. See
+`docs/PHASE_5G_DATA_LIFECYCLE.md`.
+
 SQLite in production is opt-in and single-worker only:
 
 ```dotenv
@@ -206,7 +229,8 @@ logging, PostgreSQL CI and rollback details; `docs/PHASE_5D_ACCOUNT_LIFECYCLE.md
 for first-Owner bootstrap, password/session security and operator account
 commands; `docs/PHASE_5E_TRANSACTIONAL_EMAIL.md` for email delivery and account
 email workflows; `docs/PHASE_5F_BACKUP_RECOVERY.md` for backup, restore and
-disaster-recovery operations; and `docs/BASELINE.md` for the verified baseline
+disaster-recovery operations; `docs/PHASE_5G_DATA_LIFECYCLE.md` for exports,
+deletion, holds and retention; and `docs/BASELINE.md` for the verified baseline
 and safe next steps.
 
 ---

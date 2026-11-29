@@ -120,6 +120,29 @@ class Settings(BaseSettings):
     BACKUP_S3_SESSION_TOKEN: str = ""
     BACKUP_S3_TIMEOUT_SECONDS: int = 60
 
+    # Data exports. Artifacts are encrypted with a dedicated key ring and are
+    # temporary delivery files, not a business-data retention mechanism.
+    EXPORT_STORAGE_PATH: str = "exports"
+    EXPORT_WORK_DIR: str = ""  # empty -> temporary directory
+    EXPORT_ENCRYPTION_KEYS: str = ""
+    EXPORT_ENCRYPTION_ACTIVE_KEY_VERSION: int = 1
+    EXPORT_CHUNK_SIZE_BYTES: int = 1048576
+    EXPORT_BATCH_SIZE: int = 500
+    EXPORT_ARTIFACT_TTL_HOURS: int = 24
+    EXPORT_STALE_PROCESSING_MINUTES: int = 60
+
+    # Destructive lifecycle execution is disabled until an operator explicitly
+    # configures a non-zero grace period and enables the relevant command.
+    WORKSPACE_DELETION_ENABLED: bool = False
+    WORKSPACE_DELETION_GRACE_PERIOD_HOURS: int = 0
+    ACCOUNT_DELETION_ENABLED: bool = False
+    ACCOUNT_DELETION_GRACE_PERIOD_HOURS: int = 0
+
+    # Retention cleanup batches are resumable; policy periods are stored in the
+    # database and no category is enabled by default.
+    RETENTION_BATCH_SIZE: int = 500
+    RETENTION_MAX_BATCHES: int = 20
+
     # Workspace AI credentials are encrypted with this environment key ring.
     # Format: ``version:base64-32-byte-key`` entries, comma/newline separated.
     # There is deliberately no fallback key.
@@ -476,6 +499,35 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "BACKUP_S3_ENDPOINT_URL must use HTTPS in production."
                 )
+
+        if not str(self.EXPORT_STORAGE_PATH or "").strip():
+            raise ValueError("EXPORT_STORAGE_PATH must not be empty.")
+        if self.EXPORT_CHUNK_SIZE_BYTES < 64 * 1024:
+            raise ValueError("EXPORT_CHUNK_SIZE_BYTES must be at least 65536.")
+        if self.EXPORT_CHUNK_SIZE_BYTES > 16 * 1024 * 1024:
+            raise ValueError("EXPORT_CHUNK_SIZE_BYTES must be at most 16777216.")
+        if self.EXPORT_BATCH_SIZE < 1:
+            raise ValueError("EXPORT_BATCH_SIZE must be at least 1.")
+        if self.EXPORT_ARTIFACT_TTL_HOURS < 0:
+            raise ValueError("EXPORT_ARTIFACT_TTL_HOURS cannot be negative.")
+        if self.EXPORT_STALE_PROCESSING_MINUTES < 1:
+            raise ValueError("EXPORT_STALE_PROCESSING_MINUTES must be at least 1.")
+        if self.WORKSPACE_DELETION_GRACE_PERIOD_HOURS < 0:
+            raise ValueError(
+                "WORKSPACE_DELETION_GRACE_PERIOD_HOURS cannot be negative."
+            )
+        if self.ACCOUNT_DELETION_GRACE_PERIOD_HOURS < 0:
+            raise ValueError("ACCOUNT_DELETION_GRACE_PERIOD_HOURS cannot be negative.")
+        if self.WORKSPACE_DELETION_ENABLED and self.WORKSPACE_DELETION_GRACE_PERIOD_HOURS <= 0:
+            raise ValueError(
+                "WORKSPACE_DELETION_ENABLED requires a non-zero grace period."
+            )
+        if self.ACCOUNT_DELETION_ENABLED and self.ACCOUNT_DELETION_GRACE_PERIOD_HOURS <= 0:
+            raise ValueError(
+                "ACCOUNT_DELETION_ENABLED requires a non-zero grace period."
+            )
+        if self.RETENTION_BATCH_SIZE < 1 or self.RETENTION_MAX_BATCHES < 1:
+            raise ValueError("Retention batch settings must be at least 1.")
 
         linkedin_values = (
             self.LINKEDIN_CLIENT_ID,

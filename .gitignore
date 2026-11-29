@@ -25,7 +25,7 @@ env/
 backups/
 
 # Generated exports and logs
-exports/
+/exports/
 *.log
 logs/
 dev_outbox/

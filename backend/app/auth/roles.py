@@ -29,6 +29,8 @@ INTEGRATIONS_CONNECT_SELF = "integrations.connect_self"
 MEMBERS_MANAGE = "members.manage"
 AUDIT_READ = "audit.read"
 WORKSPACE_ARCHIVE = "workspace.archive"
+WORKSPACE_EXPORT = "workspace.export"
+WORKSPACE_DELETE = "workspace.delete"
 OWNERSHIP_TRANSFER = "ownership.transfer"
 
 _OWNER_ADMIN_BASE = frozenset(
@@ -52,7 +54,12 @@ _OWNER_ADMIN_BASE = frozenset(
 )
 
 ROLE_PERMISSIONS: dict[str, FrozenSet[str]] = {
-    ROLE_OWNER: _OWNER_ADMIN_BASE | {WORKSPACE_ARCHIVE, OWNERSHIP_TRANSFER},
+    ROLE_OWNER: _OWNER_ADMIN_BASE | {
+        WORKSPACE_ARCHIVE,
+        WORKSPACE_EXPORT,
+        WORKSPACE_DELETE,
+        OWNERSHIP_TRANSFER,
+    },
     ROLE_ADMIN: _OWNER_ADMIN_BASE,
     ROLE_MANAGER: frozenset(
         {
