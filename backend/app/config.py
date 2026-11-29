@@ -66,6 +66,32 @@ class Settings(BaseSettings):
     # development may explicitly opt in without blocking CRM-only use.
     READINESS_REQUIRE_ENCRYPTION: bool = False
 
+    # Transactional email. SMTP is the initial provider-neutral transport.
+    # Email delivery is opt-in outside development/test; production readiness
+    # fails if it is enabled without a complete configuration.
+    EMAIL_DELIVERY_ENABLED: bool = False
+    SMTP_HOST: str = ""
+    SMTP_PORT: int = 587
+    SMTP_USERNAME: str = ""
+    SMTP_PASSWORD: str = ""
+    SMTP_SECURITY: str = "starttls"  # starttls | ssl | none
+    SMTP_TIMEOUT_SECONDS: int = 10
+    EMAIL_FROM_ADDRESS: str = ""
+    EMAIL_FROM_NAME: str = "BD_Copilot"
+    PUBLIC_APP_BASE_URL: str = "http://localhost:8000"
+    EMAIL_ENCRYPTION_KEYS: str = ""
+    EMAIL_ENCRYPTION_ACTIVE_KEY_VERSION: int = 1
+    EMAIL_MAX_ATTEMPTS: int = 5
+    EMAIL_RETRY_BASE_SECONDS: int = 30
+    EMAIL_RETRY_MAX_SECONDS: int = 3600
+    EMAIL_BATCH_SIZE: int = 20
+    EMAIL_WORKER_POLL_SECONDS: int = 5
+    EMAIL_PROCESSING_TIMEOUT_SECONDS: int = 900
+    EMAIL_REQUEST_COOLDOWN_SECONDS: int = 60
+    EMAIL_VERIFICATION_TTL_MINUTES: int = 1440
+    PASSWORD_RESET_TTL_MINUTES: int = 30
+    READINESS_REQUIRE_EMAIL: bool = False
+
     # Workspace AI credentials are encrypted with this environment key ring.
     # Format: ``version:base64-32-byte-key`` entries, comma/newline separated.
     # There is deliberately no fallback key.
@@ -197,6 +223,33 @@ class Settings(BaseSettings):
             raise ValueError("LOG_FORMAT must be either 'plain' or 'json'.")
         return normalized
 
+    @field_validator("SMTP_SECURITY")
+    @classmethod
+    def validate_smtp_security(cls, value: str) -> str:
+        normalized = str(value or "starttls").strip().lower()
+        if normalized not in {"starttls", "ssl", "none"}:
+            raise ValueError("SMTP_SECURITY must be starttls, ssl or none.")
+        return normalized
+
+    @field_validator("PUBLIC_APP_BASE_URL")
+    @classmethod
+    def validate_public_app_base_url(cls, value: str) -> str:
+        cleaned = str(value or "").strip().rstrip("/")
+        parsed = urlsplit(cleaned)
+        if (
+            parsed.scheme.lower() not in {"http", "https"}
+            or not parsed.netloc
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                "PUBLIC_APP_BASE_URL must be an absolute HTTP(S) URL without "
+                "credentials, query or fragment."
+            )
+        return cleaned
+
     @field_validator("LOG_LEVEL")
     @classmethod
     def validate_log_level(cls, value: str) -> str:
@@ -283,6 +336,52 @@ class Settings(BaseSettings):
         if self.SQLITE_BUSY_TIMEOUT_MS < 0:
             raise ValueError("SQLITE_BUSY_TIMEOUT_MS cannot be negative.")
 
+        if self.SMTP_PORT < 1 or self.SMTP_PORT > 65535:
+            raise ValueError("SMTP_PORT must be between 1 and 65535.")
+        if self.SMTP_TIMEOUT_SECONDS < 1:
+            raise ValueError("SMTP_TIMEOUT_SECONDS must be at least 1.")
+        if self.EMAIL_MAX_ATTEMPTS < 1:
+            raise ValueError("EMAIL_MAX_ATTEMPTS must be at least 1.")
+        if self.EMAIL_BATCH_SIZE < 1:
+            raise ValueError("EMAIL_BATCH_SIZE must be at least 1.")
+        if self.EMAIL_RETRY_BASE_SECONDS < 0:
+            raise ValueError("EMAIL_RETRY_BASE_SECONDS cannot be negative.")
+        if self.EMAIL_RETRY_MAX_SECONDS < self.EMAIL_RETRY_BASE_SECONDS:
+            raise ValueError(
+                "EMAIL_RETRY_MAX_SECONDS must be at least EMAIL_RETRY_BASE_SECONDS."
+            )
+        if self.EMAIL_REQUEST_COOLDOWN_SECONDS < 0:
+            raise ValueError("EMAIL_REQUEST_COOLDOWN_SECONDS cannot be negative.")
+        if self.EMAIL_VERIFICATION_TTL_MINUTES < 1:
+            raise ValueError("EMAIL_VERIFICATION_TTL_MINUTES must be at least 1.")
+        if self.PASSWORD_RESET_TTL_MINUTES < 1:
+            raise ValueError("PASSWORD_RESET_TTL_MINUTES must be at least 1.")
+        if self.EMAIL_DELIVERY_ENABLED:
+            missing = [
+                name
+                for name, value in (
+                    ("SMTP_HOST", self.SMTP_HOST),
+                    ("EMAIL_FROM_ADDRESS", self.EMAIL_FROM_ADDRESS),
+                    ("EMAIL_ENCRYPTION_KEYS", self.EMAIL_ENCRYPTION_KEYS),
+                )
+                if not str(value or "").strip()
+            ]
+            if missing:
+                raise ValueError(
+                    "Email delivery is enabled but required configuration is "
+                    f"missing: {', '.join(missing)}."
+                )
+            if self.SMTP_USERNAME and not self.SMTP_PASSWORD:
+                raise ValueError(
+                    "SMTP_PASSWORD is required when SMTP_USERNAME is configured."
+                )
+            if self.is_production and self.SMTP_SECURITY == "none":
+                raise ValueError(
+                    "SMTP_SECURITY=none is not allowed in production."
+                )
+        if self.is_production and urlsplit(self.PUBLIC_APP_BASE_URL).scheme != "https":
+            raise ValueError("PUBLIC_APP_BASE_URL must use HTTPS in production.")
+
         linkedin_values = (
             self.LINKEDIN_CLIENT_ID,
             self.LINKEDIN_CLIENT_SECRET,
@@ -353,6 +452,10 @@ class Settings(BaseSettings):
     @property
     def demo_seeding_enabled(self) -> bool:
         return self.ENVIRONMENT in {"development", "local", "test"}
+
+    @property
+    def email_requires_configuration(self) -> bool:
+        return self.is_production or self.READINESS_REQUIRE_EMAIL
 
     @property
     def cookie_samesite(self) -> str:

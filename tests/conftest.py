@@ -82,6 +82,12 @@ def _prepare_test_database() -> None:
         "1:" + base64.b64encode(secrets.token_bytes(32)).decode("ascii")
     )
     os.environ["AI_CREDENTIAL_ENCRYPTION_ACTIVE_KEY_VERSION"] = "1"
+    os.environ["EMAIL_ENCRYPTION_KEYS"] = (
+        "1:" + base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+    )
+    os.environ["EMAIL_ENCRYPTION_ACTIVE_KEY_VERSION"] = "1"
+    os.environ["EMAIL_DELIVERY_ENABLED"] = "false"
+    os.environ["EMAIL_REQUEST_COOLDOWN_SECONDS"] = "0"
 
     # Fake deployment-level LinkedIn OIDC settings. These are not real
     # credentials and no live LinkedIn call is made; protocol tests override

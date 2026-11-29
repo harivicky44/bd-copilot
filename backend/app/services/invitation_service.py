@@ -4,6 +4,7 @@ import datetime
 import hashlib
 import secrets
 from typing import Optional
+from urllib.parse import quote
 
 from fastapi import HTTPException, Request, status
 from sqlalchemy import func, update
@@ -25,6 +26,13 @@ from backend.app.models.models import (
     WorkspaceMembership,
     utcnow,
 )
+from backend.app.email.outbox import (
+    EmailDeliveryUnavailable,
+    cancel_invitation_messages,
+    enqueue_email,
+)
+from backend.app.email.templates import invitation_email
+from backend.app.email.workflows import EmailWorkflowError, enforce_cooldown
 from backend.app.services.audit_service import record_audit_event
 from backend.app.services.dev_outbox import is_enabled, record_invitation
 
@@ -56,7 +64,7 @@ def invitation_status(invitation: WorkspaceInvitation, now: Optional[datetime.da
 
 
 def _require_delivery() -> None:
-    if not is_enabled():
+    if not settings.EMAIL_DELIVERY_ENABLED and not is_enabled():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
@@ -64,6 +72,54 @@ def _require_delivery() -> None:
                 "Real email delivery is not available in this environment."
             ),
         )
+
+
+def _invitation_link(raw_token: str) -> str:
+    return (
+        f"{settings.PUBLIC_APP_BASE_URL.rstrip('/')}/#invite?"
+        f"token={quote(raw_token)}"
+    )
+
+
+def _queue_invitation_email(
+    db: Session,
+    *,
+    workspace: Workspace,
+    invitation: WorkspaceInvitation,
+    raw_token: str,
+    inviter_name: Optional[str],
+) -> None:
+    try:
+        enqueue_email(
+            db,
+            recipient_email=invitation.email_normalized,
+            template_type="workspace_invitation",
+            content=invitation_email(
+                workspace_name=workspace.name,
+                inviter_name=inviter_name,
+                role=invitation.role,
+                expires_at=invitation.expires_at.isoformat(),
+                link=_invitation_link(raw_token),
+            ),
+            workspace_id=workspace.id,
+            invitation_id=invitation.id,
+            deduplication_key=f"invitation:{invitation.id}:{invitation.token_hash}",
+            context={
+                "invitation_id": invitation.id,
+                "email": invitation.email_normalized,
+                "token": raw_token,
+                "purpose": "workspace_invitation",
+            },
+        )
+    except EmailDeliveryUnavailable as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "Transactional email encryption is not configured; the "
+                "invitation was not created."
+            ),
+        ) from exc
 
 
 def _validate_invitation_role(role: str) -> str:
@@ -109,6 +165,19 @@ def _pending_invitation(
     )
 
 
+def _enforce_invitation_cooldown(
+    db: Session, *, workspace_id: int, email: str
+) -> None:
+    digest = hashlib.sha256(normalize_email(email).encode("utf-8")).hexdigest()
+    try:
+        enforce_cooldown(db, key=f"invitation:{workspace_id}:{digest}")
+    except EmailWorkflowError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=str(exc),
+        ) from exc
+
+
 def create_invitation(
     db: Session,
     *,
@@ -138,6 +207,8 @@ def create_invitation(
             detail="A pending invitation already exists for that email.",
         )
 
+    _enforce_invitation_cooldown(db, workspace_id=workspace.id, email=email)
+
     raw_token = generate_invitation_token()
     invitation = WorkspaceInvitation(
         workspace_id=workspace.id,
@@ -160,6 +231,14 @@ def create_invitation(
         entity_id=invitation.id,
         metadata={"role": role},
         request=request,
+    )
+    inviter = db.get(User, invited_by_user_id)
+    _queue_invitation_email(
+        db,
+        workspace=workspace,
+        invitation=invitation,
+        raw_token=raw_token,
+        inviter_name=inviter.name if inviter else None,
     )
     db.commit()
     db.refresh(invitation)
@@ -201,6 +280,13 @@ def resend_invitation(
             detail="This invitation has an invalid role.",
         )
 
+    _enforce_invitation_cooldown(
+        db,
+        workspace_id=invitation.workspace_id,
+        email=invitation.email_normalized,
+    )
+
+    cancel_invitation_messages(db, invitation.id)
     raw_token = generate_invitation_token()
     invitation.token_hash = hash_invitation_token(raw_token)
     invitation.expires_at = now + datetime.timedelta(days=max(1, settings.INVITATION_EXPIRY_DAYS))
@@ -217,6 +303,14 @@ def resend_invitation(
         entity_id=invitation.id,
         metadata={"role": invitation.role},
         request=request,
+    )
+    inviter = db.get(User, actor_user_id)
+    _queue_invitation_email(
+        db,
+        workspace=invitation.workspace,
+        invitation=invitation,
+        raw_token=raw_token,
+        inviter_name=inviter.name if inviter else None,
     )
     db.commit()
     db.refresh(invitation)
@@ -246,6 +340,7 @@ def revoke_invitation(
             detail="Accepted invitations cannot be revoked.",
         )
     if invitation.revoked_at is None:
+        cancel_invitation_messages(db, invitation.id)
         invitation.revoked_at = utcnow()
         record_audit_event(
             db,
@@ -427,6 +522,13 @@ def accept_invitation(
         metadata={"role": invitation.role},
         request=request,
     )
+    # Possession of the single-use link sent to this exact normalized address
+    # is evidence of control. It never verifies a different address.
+    if (
+        user.email_verified_at is None
+        and normalize_email(user.email) == email
+    ):
+        user.email_verified_at = now
     try:
         db.commit()
     except IntegrityError:

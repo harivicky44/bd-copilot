@@ -16,7 +16,7 @@ from backend.app.config import settings
 # Keep this in lock-step with Alembic. The application refuses to start if the
 # database is at another revision, rather than silently serving a mismatched
 # schema.
-ALEMBIC_HEAD = "0017"
+ALEMBIC_HEAD = "0018"
 
 
 def _sqlite_is_memory(database_url: str) -> bool:

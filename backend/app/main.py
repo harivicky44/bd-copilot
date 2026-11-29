@@ -75,6 +75,8 @@ def _ensure_database_schema() -> None:
         "user_tokens",
         "audit_events",
         "platform_security_events",
+        "email_outbox",
+        "email_request_cooldowns",
         "companies",
         "leads",
         "activities",

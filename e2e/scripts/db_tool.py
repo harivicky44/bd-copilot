@@ -66,7 +66,7 @@ def expire_invitation(email: str) -> int:
         return len(invitations)
 
 
-def create_user(email: str) -> int:
+def create_user(email: str, *, verified: bool = False) -> int:
     with SessionLocal() as db:
         workspace = (
             db.query(Workspace)
@@ -78,6 +78,7 @@ def create_user(email: str) -> int:
             email=email.lower(),
             password_hash=hash_password(E2E_PASSWORD),
             is_active=True,
+            email_verified_at=utcnow() if verified else None,
         )
         db.add(user)
         db.flush()
@@ -98,7 +99,12 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "command",
-        choices=["expire-sessions", "expire-invitation", "create-user"],
+        choices=[
+            "expire-sessions",
+            "expire-invitation",
+            "create-user",
+            "create-verified-user",
+        ],
     )
     parser.add_argument("--email", required=True)
     args = parser.parse_args()
@@ -108,7 +114,10 @@ def main() -> int:
     elif args.command == "expire-invitation":
         count = expire_invitation(args.email)
     else:
-        count = create_user(args.email)
+        count = create_user(
+            args.email,
+            verified=args.command == "create-verified-user",
+        )
     print(f"{args.command}: {count}")
     return 0
 

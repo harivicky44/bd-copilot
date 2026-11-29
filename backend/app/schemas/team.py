@@ -143,6 +143,7 @@ class InvitationOut(BaseModel):
     accepted_by_user_id: Optional[int] = None
     revoked_at: Optional[datetime] = None
     created_at: Optional[datetime] = None
+    delivery: Optional[str] = None
 
 
 class InvitationDeliveryOut(InvitationOut):

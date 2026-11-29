@@ -13,6 +13,8 @@ from backend.app.auth.dependencies import (
 from backend.app.auth.permissions import ensure_permission
 from backend.app.auth.roles import MEMBERS_MANAGE
 from backend.app.database import get_db
+from backend.app.config import settings
+from backend.app.email.outbox import invitation_delivery_status
 from backend.app.models.models import UserSession, WorkspaceInvitation
 from backend.app.schemas.team import (
     InvitationAcceptRequest,
@@ -32,7 +34,16 @@ from backend.app.services.invitation_service import (
 router = APIRouter(tags=["Invitations"])
 
 
-def _invitation_out(invitation: WorkspaceInvitation) -> InvitationOut:
+def _invitation_out(
+    db: Session, invitation: WorkspaceInvitation
+) -> InvitationOut:
+    delivery = invitation_delivery_status(db, invitation.id)
+    if (
+        not settings.EMAIL_DELIVERY_ENABLED
+        and settings.ENVIRONMENT in {"development", "local", "test"}
+        and delivery in {"not_queued", "pending", "processing", "retry_scheduled"}
+    ):
+        delivery = "dev_outbox"
     return InvitationOut(
         id=invitation.id,
         email=invitation.email_normalized,
@@ -44,14 +55,17 @@ def _invitation_out(invitation: WorkspaceInvitation) -> InvitationOut:
         accepted_by_user_id=invitation.accepted_by_user_id,
         revoked_at=invitation.revoked_at,
         created_at=invitation.created_at,
+        delivery=delivery,
     )
 
 
-def _delivery_out(invitation: WorkspaceInvitation) -> InvitationDeliveryOut:
-    return InvitationDeliveryOut(
-        **_invitation_out(invitation).model_dump(),
-        delivery="dev_outbox",
-    )
+def _delivery_out(
+    db: Session, invitation: WorkspaceInvitation
+) -> InvitationDeliveryOut:
+    invitation_out = _invitation_out(db, invitation)
+    if not invitation_out.delivery:
+        invitation_out.delivery = "unknown"
+    return InvitationDeliveryOut(**invitation_out.model_dump())
 
 
 def _invitation_for_workspace(
@@ -95,7 +109,7 @@ def create_workspace_invitation(
         invited_by_user_id=ctx.user.id,
         request=request,
     )
-    return _delivery_out(invitation)
+    return _delivery_out(db, invitation)
 
 
 @router.get(
@@ -114,7 +128,7 @@ def list_workspace_invitations(
         .order_by(WorkspaceInvitation.created_at.desc(), WorkspaceInvitation.id.desc())
         .all()
     )
-    return [_invitation_out(invitation) for invitation in invitations]
+    return [_invitation_out(db, invitation) for invitation in invitations]
 
 
 @router.post(
@@ -136,7 +150,7 @@ def revoke_workspace_invitation(
         actor_user_id=ctx.user.id,
         request=request,
     )
-    return _invitation_out(revoked)
+    return _invitation_out(db, revoked)
 
 
 @router.post(
@@ -158,7 +172,7 @@ def resend_workspace_invitation(
         actor_user_id=ctx.user.id,
         request=request,
     )
-    return _delivery_out(refreshed)
+    return _delivery_out(db, refreshed)
 
 
 @router.post("/invitations/accept", response_model=InvitationAcceptResponse)

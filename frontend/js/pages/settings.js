@@ -81,6 +81,13 @@ class SettingsPage {
         onclick: 'SettingsPage.openSecurityDrawer()',
       }),
       this.settingsCard({
+        icon: '✉️',
+        title: 'Email & Verification',
+        description: 'Check whether your email is verified, resend verification, or request a verified email change.',
+        action: 'Manage email',
+        onclick: 'SettingsPage.openEmailDrawer()',
+      }),
+      this.settingsCard({
         icon: '🎯',
         title: 'Business Goals',
         description: 'Review workspace revenue, call, pilot and reply targets. Progress comes from stored CRM records.',
@@ -209,7 +216,8 @@ class SettingsPage {
           </div>
           <div class="form-group">
             <label class="form-label">Email Address</label>
-            <input type="email" id="prof-email" class="form-input" value="${escapeHtml(profile.email || '')}" required />
+            <input type="email" id="prof-email" class="form-input" value="${escapeHtml(profile.email || '')}" disabled />
+            <p style="font-size: 10px; color: var(--text-muted); margin-top: 4px;">Email changes require verification. Use Email &amp; Verification in Settings.</p>
           </div>
           <div class="form-group">
             <label class="form-label">Designation</label>
@@ -231,12 +239,11 @@ class SettingsPage {
 
   static async handleSaveProfile() {
     const name = document.getElementById('prof-name').value.trim();
-    const email = document.getElementById('prof-email').value.trim();
     const designation = document.getElementById('prof-desig').value.trim();
     const timezone = document.getElementById('prof-tz').value;
 
     try {
-      const result = await ApiService.updateProfile({ name, email, designation, timezone });
+      const result = await ApiService.updateProfile({ name, designation, timezone });
       if (result && result.profile) {
         AppState.user = { ...AppState.user, ...result.profile };
         if (this.currentSettings) this.currentSettings.profile = result.profile;
@@ -337,6 +344,89 @@ class SettingsPage {
       Toast.show(result.message || 'Other sessions signed out.', 'success');
     } catch (error) {
       SettingsPage.showSecurityError(error.message || 'Unable to sign out other sessions.');
+    }
+  }
+
+  static openEmailDrawer() {
+    const profile = (this.currentSettings && this.currentSettings.profile) || AppState.user || {};
+    const verified = Boolean(profile.email_verified || profile.email_verified_at);
+    const pending = profile.pending_email || '';
+    const statusText = pending
+      ? `Pending verification for <strong>${escapeHtml(pending)}</strong>. Your current email remains active until confirmed.`
+      : (verified ? 'Your current email address is verified.' : 'Your current email address is not verified.');
+    DrawerManager.open({
+      title: 'Email & Verification',
+      contentHtml: `
+        <div style="padding: 12px; background: #F8FAFC; border: 1px solid var(--border-color); border-radius: 8px; font-size: 12px; line-height: 1.6;">
+          <div><strong>Current email:</strong> ${escapeHtml(profile.email || '')}</div>
+          <div style="margin-top: 6px; color: ${verified ? '#065F46' : '#92400E'};">${statusText}</div>
+          ${pending ? `<div style="font-size: 11px; margin-top: 4px; color: var(--text-muted);">A confirmation link was queued for the pending address. Check its inbox.</div>` : ''}
+        </div>
+        ${!pending ? `<div style="display:flex; gap:8px; flex-wrap:wrap; margin-top: 14px;">
+          <button type="button" class="btn btn-secondary" onclick="SettingsPage.requestEmailVerification()">Send verification email</button>
+        </div>` : ''}
+        <div class="auth-divider" style="margin:18px 0 12px;"><span>Change email address</span></div>
+        <form onsubmit="event.preventDefault(); SettingsPage.handleRequestEmailChange();">
+          <div class="form-group">
+            <label class="form-label" for="email-change-new">New email address</label>
+            <input id="email-change-new" class="form-input" type="email" autocomplete="email" required />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="email-change-password">Current password</label>
+            <input id="email-change-password" class="form-input" type="password" autocomplete="current-password" required />
+          </div>
+          <div id="email-change-error" style="display:none; margin:8px 0; padding:8px; border-left:3px solid #B91C1C; background:#FEF2F2; font-size:11px; color:#991B1B;"></div>
+          <div style="display:flex; justify-content:flex-end; gap:8px;">
+            <button type="submit" class="btn btn-primary">Send confirmation</button>
+          </div>
+        </form>
+        <div id="email-change-result" style="display:none; margin-top:12px; padding:9px; border-left:3px solid #10B981; background:#ECFDF5; font-size:11px; color:#065F46;"></div>
+      `,
+    });
+  }
+
+  static showEmailError(message) {
+    const box = document.getElementById('email-change-error');
+    if (box) {
+      box.textContent = message;
+      box.style.display = 'block';
+    }
+    Toast.show(message, 'error');
+  }
+
+  static async requestEmailVerification() {
+    try {
+      const result = await ApiService.requestEmailVerification();
+      Toast.show(result.message || 'Verification email queued.', 'success');
+      await SettingsPage.render(App.workspaceContainer());
+    } catch (error) {
+      Toast.show(error.message || 'Unable to request email verification.', 'error');
+    }
+  }
+
+  static async handleRequestEmailChange() {
+    const newEmail = document.getElementById('email-change-new').value.trim();
+    const currentPassword = document.getElementById('email-change-password').value;
+    const errorBox = document.getElementById('email-change-error');
+    const resultBox = document.getElementById('email-change-result');
+    if (errorBox) {
+      errorBox.style.display = 'none';
+      errorBox.textContent = '';
+    }
+    if (!newEmail || !currentPassword) {
+      SettingsPage.showEmailError('Enter the new email address and your current password.');
+      return;
+    }
+    try {
+      const result = await ApiService.requestEmailChange(newEmail, currentPassword);
+      if (resultBox) {
+        resultBox.textContent = result.message || 'Confirmation email queued.';
+        resultBox.style.display = 'block';
+      }
+      Toast.show('Confirmation email queued for the new address.', 'success');
+      await SettingsPage.render(App.workspaceContainer());
+    } catch (error) {
+      SettingsPage.showEmailError(error.message || 'Unable to request an email change.');
     }
   }
 

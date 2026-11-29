@@ -79,12 +79,169 @@ class AuthPage {
             </div>
             <button id="login-submit" class="btn btn-primary auth-submit" type="submit">Sign in</button>
           </form>
+          <button class="auth-link-btn" type="button" onclick="AuthPage.renderForgotPassword()">Forgot password?</button>
           <p class="auth-footnote">Access is invitation-based for new team members.</p>
         </div>
       </div>
     `);
     document.getElementById('login-form').addEventListener('submit', AuthPage.handleLogin);
     document.getElementById('login-email').focus();
+  }
+
+  static renderForgotPassword(message = '') {
+    AuthPage.showView('forgot-password', `
+      <div class="auth-shell">
+        <div class="auth-card">
+          ${AuthPage.brandMark()}
+          <div class="auth-heading">
+            <h1>Reset your password</h1>
+            <p>Enter your account email. We will send a reset link if the account is eligible. The response is the same whether or not an account exists.</p>
+          </div>
+          ${message ? `<div class="auth-alert auth-alert-info">${escapeHtml(message)}</div>` : ''}
+          <div id="forgot-error" class="auth-alert auth-alert-error auth-hidden"></div>
+          <form id="forgot-form" class="auth-form">
+            <div class="form-group">
+              <label class="form-label" for="forgot-email">Email address</label>
+              <input id="forgot-email" class="form-input" type="email" autocomplete="email" required />
+            </div>
+            <button id="forgot-submit" class="btn btn-primary auth-submit" type="submit">Send reset link</button>
+          </form>
+          <button class="auth-link-btn" type="button" onclick="window.location.hash='#login'; AuthPage.renderLogin()">Back to sign in</button>
+        </div>
+      </div>
+    `);
+    document.getElementById('forgot-form').addEventListener('submit', AuthPage.handleForgotPassword);
+    document.getElementById('forgot-email').focus();
+  }
+
+  static async handleForgotPassword(event) {
+    event.preventDefault();
+    const email = document.getElementById('forgot-email').value.trim();
+    const button = document.getElementById('forgot-submit');
+    const errorBox = document.getElementById('forgot-error');
+    if (errorBox) errorBox.classList.add('auth-hidden');
+    button.disabled = true;
+    button.textContent = 'Sending...';
+    try {
+      const result = await ApiService.requestPasswordReset(email);
+      AuthPage.renderForgotPassword(result.message || 'If an eligible account exists, a reset email has been queued.');
+    } catch (error) {
+      if (errorBox) {
+        errorBox.textContent = error.message || 'Unable to request a reset link.';
+        errorBox.classList.remove('auth-hidden');
+      }
+      button.disabled = false;
+      button.textContent = 'Send reset link';
+    }
+  }
+
+  static async handleEmailVerificationLink() {
+    const token = AuthPage.getTokenFromHash();
+    if (!token) {
+      AuthPage.renderEmailVerificationResult(false, 'This verification link is incomplete.');
+      return;
+    }
+    AuthPage.showView('verify-email', `
+      <div class="auth-shell"><div class="auth-card">
+        ${AuthPage.brandMark()}
+        <div class="auth-loading"><p>Verifying your email...</p></div>
+      </div></div>
+    `);
+    try {
+      const result = await ApiService.confirmEmailVerification(token);
+      AuthPage.renderEmailVerificationResult(true, result.message || 'Email address verified.');
+    } catch (error) {
+      AuthPage.renderEmailVerificationResult(false, error.message || 'This verification link is invalid or expired.');
+    }
+  }
+
+  static async goToLogin(message = '') {
+    try {
+      await ApiService.logout();
+    } catch (error) {
+      // A password reset may already have revoked the session.
+    }
+    ApiService.clearCsrfToken();
+    window.location.hash = '#login';
+    if (window.AppState) {
+      window.AppState.resetAll();
+      window.AppState.ready = false;
+    }
+    AuthPage.renderLogin(message);
+  }
+
+  static renderEmailVerificationResult(success, message) {
+    AuthPage.showView('verify-email-result', `
+      <div class="auth-shell"><div class="auth-card">
+        ${AuthPage.brandMark()}
+        <div class="auth-heading">
+          <h1>${success ? 'Email verified' : 'Verification unavailable'}</h1>
+          <p>${escapeHtml(message)}</p>
+        </div>
+        <button class="btn btn-primary auth-submit" type="button" onclick="AuthPage.goToLogin(${success ? "'Email verified. Sign in to continue.'" : "''"})">Go to sign in</button>
+      </div></div>
+    `);
+  }
+
+  static renderResetPassword(token, message = '') {
+    if (!token) {
+      AuthPage.showView('reset-password-result', `
+        <div class="auth-shell"><div class="auth-card">
+          ${AuthPage.brandMark()}
+          <div class="auth-heading"><h1>Reset link unavailable</h1><p>This password reset link is incomplete or expired.</p></div>
+          <button class="btn btn-primary auth-submit" type="button" onclick="window.location.hash='#login'; AuthPage.renderLogin()">Go to sign in</button>
+        </div></div>
+      `);
+      return;
+    }
+    AuthPage.showView('reset-password', `
+      <div class="auth-shell"><div class="auth-card">
+        ${AuthPage.brandMark()}
+        <div class="auth-heading"><h1>Choose a new password</h1><p>Your reset link is single-use. After the password changes, all sessions are signed out.</p></div>
+        ${message ? `<div class="auth-alert auth-alert-info">${escapeHtml(message)}</div>` : ''}
+        <div id="reset-error" class="auth-alert auth-alert-error auth-hidden"></div>
+        <form id="reset-form" class="auth-form">
+          <div class="form-group"><label class="form-label" for="reset-new">New password</label><input id="reset-new" class="form-input" type="password" autocomplete="new-password" required /></div>
+          <div class="form-group"><label class="form-label" for="reset-confirm">Confirm new password</label><input id="reset-confirm" class="form-input" type="password" autocomplete="new-password" required /></div>
+          <button id="reset-submit" class="btn btn-primary auth-submit" type="submit">Reset password</button>
+        </form>
+        <button class="auth-link-btn" type="button" onclick="window.location.hash='#login'; AuthPage.renderLogin()">Back to sign in</button>
+      </div></div>
+    `);
+    document.getElementById('reset-form').addEventListener('submit', (event) => AuthPage.handleResetPassword(event, token));
+  }
+
+  static async handleResetPassword(event, token) {
+    event.preventDefault();
+    const newPassword = document.getElementById('reset-new').value;
+    const confirmPassword = document.getElementById('reset-confirm').value;
+    const errorBox = document.getElementById('reset-error');
+    if (errorBox) errorBox.classList.add('auth-hidden');
+    if (newPassword !== confirmPassword) {
+      if (errorBox) { errorBox.textContent = 'Passwords do not match.'; errorBox.classList.remove('auth-hidden'); }
+      return;
+    }
+    const button = document.getElementById('reset-submit');
+    button.disabled = true;
+    button.textContent = 'Resetting...';
+    try {
+      await ApiService.confirmPasswordReset(token, newPassword, confirmPassword);
+      AuthPage.renderResetPasswordSuccess();
+    } catch (error) {
+      if (errorBox) { errorBox.textContent = error.message || 'Unable to reset the password.'; errorBox.classList.remove('auth-hidden'); }
+      button.disabled = false;
+      button.textContent = 'Reset password';
+    }
+  }
+
+  static renderResetPasswordSuccess() {
+    AuthPage.showView('reset-password-success', `
+      <div class="auth-shell"><div class="auth-card">
+        ${AuthPage.brandMark()}
+        <div class="auth-heading"><h1>Password reset</h1><p>Your password was changed and all sessions were signed out. Sign in with the new password.</p></div>
+        <button class="btn btn-primary auth-submit" type="button" onclick="AuthPage.goToLogin('Password reset complete. Sign in with the new password.')">Go to sign in</button>
+      </div></div>
+    `);
   }
 
   static async handleLogin(event) {

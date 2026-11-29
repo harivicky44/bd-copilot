@@ -26,6 +26,7 @@ const WORKSPACES = {
 
 const RUN_DIR = process.env.BD_E2E_RUN_DIR;
 const OUTBOX = RUN_DIR ? path.join(RUN_DIR, 'dev_outbox', 'invitations.jsonl') : null;
+const EMAIL_OUTBOX = RUN_DIR ? path.join(RUN_DIR, 'dev_outbox', 'emails.jsonl') : null;
 const PYTHON = process.env.BD_E2E_PYTHON || 'python';
 const SCREENSHOT_DIR = process.env.BD_E2E_SCREENSHOT_DIR
   || path.resolve(__dirname, '..', '..', 'docs', 'screenshots', 'slice-1f');
@@ -105,6 +106,16 @@ function latestInvitationToken(email) {
   return messages[messages.length - 1].token;
 }
 
+function latestEmailToken(type, email) {
+  if (!EMAIL_OUTBOX || !fs.existsSync(EMAIL_OUTBOX)) return null;
+  const messages = fs.readFileSync(EMAIL_OUTBOX, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line))
+    .filter((item) => item.type === type && item.email.toLowerCase() === email.toLowerCase());
+  return messages.length ? messages[messages.length - 1].token : null;
+}
+
 function runDbTool(command, email) {
   return execFileSync(PYTHON, [path.join(__dirname, '..', 'scripts', 'db_tool.py'), command, '--email', email], {
     cwd: path.resolve(__dirname, '..', '..'),
@@ -136,6 +147,7 @@ module.exports = {
   WORKSPACES,
   RUN_DIR,
   OUTBOX,
+  EMAIL_OUTBOX,
   SCREENSHOT_DIR,
   login,
   waitForWorkspaceApp,
@@ -144,6 +156,7 @@ module.exports = {
   openTeamTab,
   readOutbox,
   latestInvitationToken,
+  latestEmailToken,
   runDbTool,
   capture,
   invitationUrl,

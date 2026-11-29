@@ -14,6 +14,8 @@ from sqlalchemy.exc import OperationalError
 
 from backend.app.auth.passwords import hash_password, validate_password
 from backend.app.database import ALEMBIC_HEAD, SessionLocal, engine
+from backend.app.email.transport import EmailConfigurationError
+from backend.app.email.worker import run_worker
 from backend.app.models.models import User
 from backend.app.services.account_lifecycle import (
     AccountLifecycleError,
@@ -284,6 +286,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     inspect_parser.add_argument("--email", required=True)
 
+    email_parser = subparsers.add_parser(
+        "email-worker",
+        help="Deliver queued transactional email; use --once for a single batch.",
+    )
+    email_parser.add_argument("--once", action="store_true")
+    email_parser.add_argument("--limit", type=int, default=None)
+
     for command, help_text in (
         ("deactivate-account", "Deactivate an account and revoke its sessions."),
         ("reactivate-account", "Reactivate an account without restoring sessions."),
@@ -324,6 +333,12 @@ def main(argv: list[str] | None = None) -> int:
         return set_password(args.email, password_stdin=args.password_stdin)
     if args.command == "inspect-account":
         return inspect_user(args.email)
+    if args.command == "email-worker":
+        try:
+            return run_worker(once=args.once, limit=args.limit)
+        except EmailConfigurationError as exc:
+            _print_safe_error(str(exc))
+            return 2
     if args.command == "deactivate-account":
         return _operator_action(
             "deactivate",

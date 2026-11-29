@@ -13,6 +13,14 @@ class App {
           AuthPage.renderInvitation();
           return;
         }
+        if (window.location.hash.startsWith('#verify-email')) {
+          AuthPage.handleEmailVerificationLink();
+          return;
+        }
+        if (window.location.hash.startsWith('#reset-password')) {
+          AuthPage.renderResetPassword(new URLSearchParams(window.location.hash.split('?')[1] || '').get('token') || '');
+          return;
+        }
         if (!AppState.ready) return;
         AuthPage.hide();
         this.handleRoute();
@@ -28,6 +36,14 @@ class App {
     const rawHash = window.location.hash || '';
     if (rawHash.startsWith('#invite')) {
       await AuthPage.renderInvitation();
+      return;
+    }
+    if (rawHash.startsWith('#verify-email')) {
+      await AuthPage.handleEmailVerificationLink();
+      return;
+    }
+    if (rawHash.startsWith('#reset-password')) {
+      AuthPage.renderResetPassword(new URLSearchParams(rawHash.split('?')[1] || '').get('token') || '');
       return;
     }
 

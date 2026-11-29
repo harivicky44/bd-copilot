@@ -143,6 +143,48 @@ class ApiService {
     return this.request('/auth/sessions/revoke-others', { method: 'POST' });
   }
 
+  static requestEmailVerification() {
+    return this.request('/auth/email-verification/request', { method: 'POST' });
+  }
+
+  static confirmEmailVerification(token) {
+    return this.request('/auth/email-verification/confirm', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+      suppressAuthEvent: true,
+    });
+  }
+
+  static requestEmailChange(newEmail, currentPassword) {
+    return this.request('/auth/email-change/request', {
+      method: 'POST',
+      body: JSON.stringify({
+        new_email: newEmail,
+        current_password: currentPassword,
+      }),
+    });
+  }
+
+  static requestPasswordReset(email) {
+    return this.request('/auth/password-reset/request', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+      suppressAuthEvent: true,
+    });
+  }
+
+  static confirmPasswordReset(token, newPassword, confirmPassword) {
+    return this.request('/auth/password-reset/confirm', {
+      method: 'POST',
+      body: JSON.stringify({
+        token,
+        new_password: newPassword,
+        confirm_password: confirmPassword,
+      }),
+      suppressAuthEvent: true,
+    });
+  }
+
   // Workspaces and team
   static getWorkspaces() {
     return this.request('/workspaces');

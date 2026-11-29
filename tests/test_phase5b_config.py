@@ -16,6 +16,7 @@ def _production_settings(**overrides) -> Settings:
         "SESSION_COOKIE_SAMESITE": "lax",
         "TRUSTED_HOSTS": "app.example.com",
         "CORS_ORIGINS": "https://app.example.com",
+        "PUBLIC_APP_BASE_URL": "https://app.example.com",
         "DATABASE_URL": "postgresql+psycopg://app:secret@db.example.com:5432/app",
         # Clear values inherited from tests/conftest.py.
         "LINKEDIN_CLIENT_ID": "",

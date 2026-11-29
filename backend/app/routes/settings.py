@@ -34,7 +34,7 @@ SETTING_CATEGORIES = {
     "integrations": "Integrations",
 }
 
-PROFILE_FIELDS = {"name", "email", "designation", "timezone", "avatar"}
+PROFILE_FIELDS = {"name", "designation", "timezone", "avatar"}
 _SECRET_KEY_PARTS = ("password", "token", "secret", "api_key", "apikey", "credential")
 
 
@@ -46,6 +46,9 @@ def _safe_profile(user: User) -> Dict[str, Any]:
         "designation": user.designation,
         "timezone": user.timezone,
         "avatar": user.avatar,
+        "email_verified": user.email_verified_at is not None,
+        "email_verified_at": user.email_verified_at,
+        "pending_email": user.pending_email,
     }
 
 
@@ -178,6 +181,17 @@ def update_profile(
     ctx: RequestContext = Depends(get_current_workspace),
     db: Session = Depends(get_db),
 ):
+    if "email" in data:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "email_change_requires_verification",
+                "message": (
+                    "Use the email-change verification workflow to update your "
+                    "email address."
+                ),
+            },
+        )
     updates = {key: value for key, value in data.items() if key in PROFILE_FIELDS}
     if not updates:
         raise HTTPException(status_code=400, detail="No supported profile fields supplied.")

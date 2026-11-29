@@ -27,6 +27,11 @@ On first launch, `run.py` copies the legacy demo database to
 `bd_copilot.dev.db`, applies the Alembic migrations to that copy and uses it for
 local development. The original `bd_copilot.db` is never migrated in place.
 
+Invitation and account-email workflows require `EMAIL_ENCRYPTION_KEYS` even in
+local development; see [Transactional email](#transactional-email) for the
+one-line key generator. Without it, invitations fail with an explicit 503 rather
+than storing a plaintext link.
+
 ---
 
 ## Development setup and verification
@@ -122,6 +127,36 @@ deployment.
    schema and credential-encryption readiness. Readiness returns HTTP 503 when
    it cannot verify those checks. Neither probe calls an AI provider or
    LinkedIn.
+
+### Transactional email
+
+Invitation, verification, email-change and password-recovery links are delivered
+through a durable encrypted outbox. Set `EMAIL_DELIVERY_ENABLED=true` with
+`SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURITY`, sender details, the canonical HTTPS
+`PUBLIC_APP_BASE_URL` and `EMAIL_ENCRYPTION_KEYS`. Production `/ready` fails if
+transactional email is required but not fully configured.
+
+`EMAIL_ENCRYPTION_KEYS` is required even when delivery is disabled, because
+queued links are always encrypted at rest. Generate a dedicated key for the
+environment; do not reuse `AI_CREDENTIAL_ENCRYPTION_KEYS`:
+
+```bash
+python -c "import base64,secrets; print('1:'+base64.b64encode(secrets.token_bytes(32)).decode())"
+```
+
+Retain old versions in the key ring until pending outbox rows have been drained.
+
+Run the delivery worker as a separate process or scheduled single batch:
+
+```bash
+python -m backend.app.cli email-worker
+python -m backend.app.cli email-worker --once --limit 20
+```
+
+Development and test modes do not contact SMTP; invitation and account email
+links are written to the git-ignored `dev_outbox/` directory. The outbox stores
+only encrypted payloads and hashes bearer tokens; successful delivery clears the
+encrypted payload. See `docs/PHASE_5E_TRANSACTIONAL_EMAIL.md`.
 
 SQLite in production is opt-in and single-worker only:
 

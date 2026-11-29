@@ -540,12 +540,14 @@ def test_new_user_account_through_invitation(team_data):
     )
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["email"] == email
-    assert accepted.json()["email_verified"] is False
+    # Possession of the single-use invitation link sent to this exact address
+    # is accepted as email-control evidence by Phase 5E.
+    assert accepted.json()["email_verified"] is True
 
     with SessionLocal() as db:
         user = db.query(User).filter(User.email == email).first()
         assert user is not None
-        assert user.email_verified_at is None
+        assert user.email_verified_at is not None
         assert user.password_hash.startswith("$argon2id$")
         membership = db.query(WorkspaceMembership).filter(
             WorkspaceMembership.workspace_id == team_data["A"]["id"],

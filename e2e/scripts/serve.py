@@ -32,6 +32,12 @@ os.environ["AI_CREDENTIAL_ENCRYPTION_KEYS"] = (
     "1:" + base64.b64encode(secrets.token_bytes(32)).decode("ascii")
 )
 os.environ["AI_CREDENTIAL_ENCRYPTION_ACTIVE_KEY_VERSION"] = "1"
+os.environ["EMAIL_ENCRYPTION_KEYS"] = (
+    "1:" + base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+)
+os.environ["EMAIL_ENCRYPTION_ACTIVE_KEY_VERSION"] = "1"
+os.environ["EMAIL_DELIVERY_ENABLED"] = "false"
+os.environ["EMAIL_REQUEST_COOLDOWN_SECONDS"] = "0"
 # Browser tests must not depend on a developer's real LinkedIn app or .env.
 # The LinkedIn UI tests intercept all LinkedIn API calls in Playwright.
 os.environ["LINKEDIN_CLIENT_ID"] = ""

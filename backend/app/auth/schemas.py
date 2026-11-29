@@ -32,6 +32,7 @@ class UserOut(BaseModel):
     avatar: Optional[str] = None
     is_active: bool
     email_verified_at: Optional[datetime] = None
+    pending_email: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
 
@@ -59,3 +60,63 @@ class PasswordChangeResponse(MessageResponse):
 
 class SessionRevokeResponse(MessageResponse):
     revoked_count: int
+
+
+class EmailVerificationRequest(BaseModel):
+    pass
+
+
+class EmailVerificationConfirmRequest(BaseModel):
+    token: str = Field(min_length=20, max_length=500)
+
+    @field_validator("token")
+    @classmethod
+    def trim_token(cls, value: str) -> str:
+        return value.strip()
+
+
+class EmailVerificationResponse(MessageResponse):
+    email: Optional[str] = None
+    email_verified: bool = False
+    pending_email: Optional[str] = None
+    promoted: bool = False
+
+
+class EmailChangeRequest(BaseModel):
+    new_email: str = Field(min_length=3, max_length=255)
+    current_password: str = Field(min_length=1, max_length=1024)
+
+    @field_validator("new_email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if "@" not in normalized or normalized.startswith("@") or normalized.endswith("@"):
+            raise ValueError("A valid email address is required.")
+        return normalized
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if "@" not in normalized or normalized.startswith("@") or normalized.endswith("@"):
+            raise ValueError("A valid email address is required.")
+        return normalized
+
+
+class ForgotPasswordResponse(MessageResponse):
+    pass
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(min_length=20, max_length=500)
+    new_password: str = Field(min_length=1, max_length=1024)
+    confirm_password: str = Field(min_length=1, max_length=1024)
+
+    @field_validator("token")
+    @classmethod
+    def trim_token(cls, value: str) -> str:
+        return value.strip()

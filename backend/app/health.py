@@ -15,6 +15,22 @@ from sqlalchemy.engine import Engine
 from backend.app.ai.credentials import encryption_status
 from backend.app.config import settings
 from backend.app.database import ALEMBIC_HEAD, engine as default_engine
+from backend.app.email.crypto import email_encryption_status
+from backend.app.email.transport import EmailConfigurationError, SMTPConfig
+
+
+def email_readiness_status() -> dict:
+    """Check configuration only; never send an email or contact SMTP."""
+    if not settings.EMAIL_DELIVERY_ENABLED:
+        return {"configured": False, "state": "disabled"}
+    try:
+        SMTPConfig.from_settings().validate()
+    except EmailConfigurationError:
+        return {"configured": False, "state": "configuration_invalid"}
+    encryption = email_encryption_status()
+    if not encryption.get("configured"):
+        return {"configured": False, "state": "encryption_unavailable"}
+    return {"configured": True, "state": "configured"}
 
 
 def readiness_payload(
@@ -51,14 +67,21 @@ def readiness_payload(
     encryption_ready = bool(encryption.get("configured"))
     checks["encryption"] = "ok" if encryption_ready else "not_configured"
 
+    email = email_readiness_status()
+    checks["email"] = email["state"]
+    email_ready = bool(email["configured"])
+    require_email = settings.email_requires_configuration
+
     ready = (
         checks["database"] == "ok"
         and checks["schema"] == "ok"
         and (encryption_ready or not require_encryption)
+        and (email_ready or not require_email)
     )
     return {
         "status": "ready" if ready else "not_ready",
         "ready": ready,
         "checks": checks,
         "required_encryption": bool(require_encryption),
+        "required_email": bool(require_email),
     }

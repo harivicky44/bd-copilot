@@ -29,6 +29,15 @@ def utcnow():
 
 class User(Base):
     __tablename__ = "users"
+    __table_args__ = (
+        Index(
+            "uq_users_pending_email",
+            "pending_email",
+            unique=True,
+            sqlite_where=text("pending_email IS NOT NULL"),
+            postgresql_where=text("pending_email IS NOT NULL"),
+        ),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(255), nullable=False)
@@ -38,6 +47,7 @@ class User(Base):
     avatar = Column(String(500), nullable=True)
     password_hash = Column(String(255), nullable=True)
     email_verified_at = Column(DateTime, nullable=True)
+    pending_email = Column(String(255), nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
     last_login_at = Column(DateTime, nullable=True)
     failed_login_count = Column(Integer, default=0, nullable=False)
@@ -257,6 +267,7 @@ class UserToken(Base):
     )
     purpose = Column(String(50), nullable=False)
     token_hash = Column(String(128), nullable=False, unique=True, index=True)
+    email_normalized = Column(String(255), nullable=True)
     expires_at = Column(DateTime, nullable=False)
     used_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=utcnow)
@@ -310,6 +321,70 @@ class AuditEvent(Base):
 
     workspace = relationship("Workspace", foreign_keys=[workspace_id])
     actor = relationship("User", foreign_keys=[actor_user_id])
+
+
+class EmailOutbox(Base):
+    """Transactional email queue with encrypted bearer-link payloads."""
+
+    __tablename__ = "email_outbox"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'processing', 'sent', 'retry_scheduled', "
+            "'failed', 'cancelled')",
+            name="ck_email_outbox_status",
+        ),
+        Index("ix_email_outbox_status_next", "status", "next_attempt_at"),
+        Index("ix_email_outbox_recipient_created", "recipient_email", "created_at"),
+        Index("ix_email_outbox_invitation_status", "invitation_id", "status"),
+        Index("ix_email_outbox_dedupe_status", "deduplication_key", "status"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    workspace_id = Column(
+        Integer,
+        ForeignKey("workspaces.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    invitation_id = Column(
+        Integer,
+        ForeignKey("workspace_invitations.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    target_user_id = Column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    recipient_email = Column(String(255), nullable=False)
+    template_type = Column(String(40), nullable=False)
+    status = Column(String(30), nullable=False, default="pending")
+    attempt_count = Column(Integer, nullable=False, default=0)
+    max_attempts = Column(Integer, nullable=False, default=5)
+    next_attempt_at = Column(DateTime, nullable=True)
+    processing_started_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
+    sent_at = Column(DateTime, nullable=True)
+    last_error_category = Column(String(60), nullable=True)
+    deduplication_key = Column(String(160), nullable=True)
+    encrypted_payload = Column(Text, nullable=True)
+    encryption_key_version = Column(Integer, nullable=True)
+
+
+class EmailRequestCooldown(Base):
+    """Database-backed cooldown shared by multiple application workers."""
+
+    __tablename__ = "email_request_cooldowns"
+    __table_args__ = (
+        UniqueConstraint("key", name="uq_email_request_cooldowns_key"),
+        Index("ix_email_request_cooldowns_last_requested", "last_requested_at"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    key = Column(String(160), nullable=False)
+    last_requested_at = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
 
 
 class PlatformSecurityEvent(Base):

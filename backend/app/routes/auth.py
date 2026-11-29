@@ -10,10 +10,16 @@ from backend.app.auth.dependencies import RequestContext, get_current_session, g
 from backend.app.auth.passwords import verify_dummy_password, verify_password
 from backend.app.auth.schemas import (
     AuthResponse,
+    EmailChangeRequest,
+    EmailVerificationConfirmRequest,
+    EmailVerificationResponse,
+    ForgotPasswordRequest,
+    ForgotPasswordResponse,
     LoginRequest,
     MessageResponse,
     PasswordChangeRequest,
     PasswordChangeResponse,
+    ResetPasswordRequest,
     SessionRevokeResponse,
     UserOut,
 )
@@ -31,6 +37,14 @@ from backend.app.services.account_lifecycle import (
     AccountLifecycleError,
     change_password,
     revoke_other_sessions,
+)
+from backend.app.email.workflows import (
+    EmailWorkflowError,
+    confirm_password_reset,
+    request_email_change,
+    request_email_verification,
+    request_password_reset,
+    verify_email_token,
 )
 
 
@@ -192,6 +206,124 @@ def revoke_other_active_sessions(
         status="success",
         message=f"Signed out {count} other active session(s).",
         revoked_count=count,
+    )
+
+
+def _email_workflow_error(exc: EmailWorkflowError) -> HTTPException:
+    return HTTPException(
+        status_code=exc.status_code,
+        detail={"code": exc.code, "message": str(exc)},
+    )
+
+
+@router.post(
+    "/email-verification/request",
+    response_model=EmailVerificationResponse,
+)
+def request_email_verification_endpoint(
+    session: UserSession = Depends(get_current_session),
+    db: Session = Depends(get_db),
+):
+    try:
+        result = request_email_verification(db, user=session.user)
+    except EmailWorkflowError as exc:
+        raise _email_workflow_error(exc) from exc
+    user = session.user
+    return EmailVerificationResponse(
+        status=result["status"],
+        message=result["message"],
+        email=user.pending_email or user.email,
+        email_verified=user.email_verified_at is not None,
+        pending_email=user.pending_email,
+    )
+
+
+@router.post(
+    "/email-verification/confirm",
+    response_model=EmailVerificationResponse,
+)
+def confirm_email_verification_endpoint(
+    payload: EmailVerificationConfirmRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    login_throttle.hit(f"verify-token:{_client_key(request)}")
+    try:
+        result = verify_email_token(db, payload.token)
+    except EmailWorkflowError as exc:
+        raise _email_workflow_error(exc) from exc
+    return EmailVerificationResponse(
+        status="verified",
+        message="Email address verified.",
+        email=result["email"],
+        email_verified=True,
+        promoted=bool(result.get("promoted")),
+    )
+
+
+@router.post("/email-change/request", response_model=EmailVerificationResponse)
+def request_email_change_endpoint(
+    payload: EmailChangeRequest,
+    session: UserSession = Depends(get_current_session),
+    db: Session = Depends(get_db),
+):
+    try:
+        result = request_email_change(
+            db,
+            user=session.user,
+            new_email=payload.new_email,
+            current_password=payload.current_password,
+        )
+    except EmailWorkflowError as exc:
+        raise _email_workflow_error(exc) from exc
+    return EmailVerificationResponse(
+        status="queued",
+        message=result["message"],
+        email=session.user.email,
+        email_verified=session.user.email_verified_at is not None,
+        pending_email=result["pending_email"],
+    )
+
+
+@router.post("/password-reset/request", response_model=ForgotPasswordResponse)
+def request_password_reset_endpoint(
+    payload: ForgotPasswordRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    client_key = _client_key(request)
+    login_throttle.hit(f"forgot:{client_key}")
+    try:
+        result = request_password_reset(db, email=payload.email)
+    except EmailWorkflowError as exc:
+        # Keep the public response neutral for rate-limited and disabled email
+        # configurations only where no account information is exposed.
+        raise _email_workflow_error(exc) from exc
+    return ForgotPasswordResponse(
+        status="success",
+        message=result["message"],
+    )
+
+
+@router.post("/password-reset/confirm", response_model=MessageResponse)
+def reset_password_endpoint(
+    payload: ResetPasswordRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    login_throttle.hit(f"reset-token:{_client_key(request)}")
+    try:
+        result = confirm_password_reset(
+            db,
+            token=payload.token,
+            new_password=payload.new_password,
+            confirm_password=payload.confirm_password,
+        )
+    except EmailWorkflowError as exc:
+        raise _email_workflow_error(exc) from exc
+    return MessageResponse(
+        status="success",
+        message=result["message"],
     )
 
 

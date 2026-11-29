@@ -300,9 +300,9 @@ class TeamPage {
           <h3>Invite a teammate</h3>
           <p>Invitations are single-use, expire after seven days, and can only grant Admin, Manager, Member or Viewer access.</p>
           <div class="team-invite-delivery">
-            <strong>Development delivery:</strong> invitation links are written to the server's local
-            <code>dev_outbox/</code> folder. Copy the latest link from there to test acceptance.
-            Real email delivery is not configured.
+            <strong>Delivery status:</strong> each invitation shows whether its email is queued, sent,
+            failed, or available only through the local development outbox. Creation confirms the
+            invitation record, not that an email was delivered.
           </div>
         </div>
 
@@ -367,6 +367,19 @@ class TeamPage {
     return `<span class="badge ${className}">${escapeHtml(label)}</span>`;
   }
 
+  static deliveryLabel(delivery) {
+    return ({
+      sent: 'Email sent',
+      pending: 'Email pending',
+      processing: 'Email sending',
+      retry_scheduled: 'Email retry scheduled',
+      failed: 'Delivery failed',
+      cancelled: 'Email superseded',
+      dev_outbox: 'Development outbox',
+      not_queued: 'Not queued',
+    })[delivery] || 'Delivery unknown';
+  }
+
   static renderInvitationRow(invitation) {
     const canResend = invitation.status === 'pending' || invitation.status === 'expired';
     const canRevoke = invitation.status === 'pending' || invitation.status === 'expired';
@@ -378,6 +391,7 @@ class TeamPage {
         <td>
           ${escapeHtml(formatDateTime(invitation.expires_at))}
           <div class="team-cell-sub">Created ${escapeHtml(formatDateTime(invitation.created_at))}</div>
+          <div class="team-cell-sub">${escapeHtml(TeamPage.deliveryLabel(invitation.delivery))}</div>
         </td>
         <td style="text-align: right;">
           <div class="team-row-actions">
@@ -418,8 +432,11 @@ class TeamPage {
     button.textContent = 'Creating...';
 
     try {
-      await ApiService.createInvitation(AppState.workspaceId, email, role);
-      Toast.show(`Invitation created for ${email}. Link written to the development outbox.`, 'success');
+      const created = await ApiService.createInvitation(AppState.workspaceId, email, role);
+      Toast.show(
+        `Invitation created for ${email}. ${TeamPage.deliveryLabel(created.delivery)}.`,
+        created.delivery === 'failed' ? 'error' : 'success'
+      );
       TeamPage.data.invitations = await ApiService.getInvitations(AppState.workspaceId);
       document.getElementById('team-tab-content').innerHTML = TeamPage.renderInvitations();
       TeamPage.bindInvitationForm();
@@ -434,8 +451,8 @@ class TeamPage {
 
   static async resendInvitation(invitationId) {
     try {
-      await ApiService.resendInvitation(AppState.workspaceId, invitationId);
-      Toast.show('Invitation resent. A fresh link was written to the development outbox.', 'success');
+      const resent = await ApiService.resendInvitation(AppState.workspaceId, invitationId);
+      Toast.show(`Invitation resent. ${TeamPage.deliveryLabel(resent.delivery)}.`, 'success');
       await TeamPage.loadActiveTab();
     } catch (error) {
       Toast.show(error.message || 'Unable to resend the invitation.', 'error');
