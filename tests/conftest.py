@@ -1,8 +1,12 @@
 """Pytest configuration.
 
-Every test run gets its own temporary SQLite database. The environment is set
-before ``backend.app.main`` is imported, so imports triggered by test modules
-use the isolated database rather than the developer's real ``bd_copilot.db``.
+By default every test run gets its own temporary SQLite database. Set
+``BD_COPILOT_TEST_DATABASE_URL`` to a disposable PostgreSQL database to run the
+same application suite against PostgreSQL instead.
+
+The environment is set before ``backend.app.main`` is imported, so imports
+triggered by test modules use the selected test database rather than the
+developer's real ``bd_copilot.db``.
 """
 
 import base64
@@ -15,42 +19,106 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
+from sqlalchemy.engine import make_url
 
 TEST_DB_DIR = Path(tempfile.mkdtemp(prefix="bd_copilot_tests_"))
 TEST_DB_PATH = TEST_DB_DIR / "bd_copilot_test.db"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+TEST_DATABASE_URL = os.environ.get("BD_COPILOT_TEST_DATABASE_URL", "").strip()
+TEST_DATABASE_BACKEND = "sqlite"
+_REMOTE_TEST_DB_OPT_IN = os.environ.get(
+    "BD_COPILOT_TEST_ALLOW_REMOTE_DATABASE", ""
+).strip() == "1"
 
-os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB_PATH.as_posix()}"
-os.environ["ENVIRONMENT"] = "test"
-os.environ["SESSION_COOKIE_SECURE"] = "false"
-os.environ["SESSION_COOKIE_SAMESITE"] = "lax"
-os.environ["DEV_OUTBOX_DIR"] = str(TEST_DB_DIR / "dev_outbox")
-# Generated per test run; never a hardcoded credential-encryption key.
-os.environ["AI_CREDENTIAL_ENCRYPTION_KEYS"] = (
-    "1:" + base64.b64encode(secrets.token_bytes(32)).decode("ascii")
-)
-os.environ["AI_CREDENTIAL_ENCRYPTION_ACTIVE_KEY_VERSION"] = "1"
 
-# Fake deployment-level LinkedIn OIDC settings. These are not real credentials
-# and no live LinkedIn call is made; protocol tests override the HTTP client.
-os.environ["LINKEDIN_CLIENT_ID"] = "test-linkedin-client"
-os.environ["LINKEDIN_CLIENT_SECRET"] = "test-linkedin-client-secret"
-os.environ["LINKEDIN_REDIRECT_URI"] = (
-    "http://localhost:8000/api/integrations/linkedin/callback"
-)
-os.environ["LINKEDIN_PKCE_ENABLED"] = "false"
-os.environ["LINKEDIN_REQUIRE_ID_TOKEN_NONCE"] = "false"
+def _prepare_postgres_test_database(database_url: str) -> None:
+    """Reset only the guarded, disposable PostgreSQL test database schema."""
+    parsed = make_url(database_url)
+    if parsed.get_backend_name() != "postgresql":
+        raise RuntimeError(
+            "BD_COPILOT_TEST_DATABASE_URL must be a PostgreSQL URL."
+        )
+    database_name = parsed.database or ""
+    if "test" not in database_name.lower():
+        raise RuntimeError(
+            "Refusing to reset PostgreSQL: the database name must contain "
+            "'test'."
+        )
+    host = parsed.host or ""
+    if host not in {"localhost", "127.0.0.1", "::1", ""} and not _REMOTE_TEST_DB_OPT_IN:
+        raise RuntimeError(
+            "Refusing to reset a remote PostgreSQL database. Set "
+            "BD_COPILOT_TEST_ALLOW_REMOTE_DATABASE=1 only for a disposable "
+            "test database."
+        )
 
-# The app refuses to start on an unmigrated schema. Run the real migrations
-# against the isolated test database before test modules import the app.
-_alembic_config = Config(str(PROJECT_ROOT / "backend" / "alembic.ini"))
-_alembic_config.set_main_option(
-    "script_location", str(PROJECT_ROOT / "backend" / "alembic")
-)
-_alembic_config.set_main_option("sqlalchemy.url", os.environ["DATABASE_URL"])
-command.upgrade(_alembic_config, "head")
+    import psycopg
+
+    psycopg_url = database_url.replace(
+        "postgresql+psycopg://", "postgresql://"
+    ).replace("postgres://", "postgresql://")
+    with psycopg.connect(psycopg_url, autocommit=True) as connection:
+        connection.execute("DROP SCHEMA IF EXISTS public CASCADE")
+        connection.execute("CREATE SCHEMA public")
+
+
+def _prepare_test_database() -> None:
+    global TEST_DATABASE_BACKEND
+    if TEST_DATABASE_URL:
+        _prepare_postgres_test_database(TEST_DATABASE_URL)
+        TEST_DATABASE_BACKEND = "postgresql"
+        os.environ["DATABASE_URL"] = TEST_DATABASE_URL
+    else:
+        TEST_DATABASE_BACKEND = "sqlite"
+        os.environ["DATABASE_URL"] = f"sqlite:///{TEST_DB_PATH.as_posix()}"
+
+    os.environ["ENVIRONMENT"] = "test"
+    os.environ["BD_COPILOT_TEST_DATABASE_BACKEND"] = TEST_DATABASE_BACKEND
+    os.environ["SESSION_COOKIE_SECURE"] = "false"
+    os.environ["SESSION_COOKIE_SAMESITE"] = "lax"
+    os.environ["DEV_OUTBOX_DIR"] = str(TEST_DB_DIR / "dev_outbox")
+    # Generated per test run; never a hardcoded credential-encryption key.
+    os.environ["AI_CREDENTIAL_ENCRYPTION_KEYS"] = (
+        "1:" + base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+    )
+    os.environ["AI_CREDENTIAL_ENCRYPTION_ACTIVE_KEY_VERSION"] = "1"
+
+    # Fake deployment-level LinkedIn OIDC settings. These are not real
+    # credentials and no live LinkedIn call is made; protocol tests override
+    # the HTTP client.
+    os.environ["LINKEDIN_CLIENT_ID"] = "test-linkedin-client"
+    os.environ["LINKEDIN_CLIENT_SECRET"] = "test-linkedin-client-secret"
+    os.environ["LINKEDIN_REDIRECT_URI"] = (
+        "http://localhost:8000/api/integrations/linkedin/callback"
+    )
+    os.environ["LINKEDIN_PKCE_ENABLED"] = "false"
+    os.environ["LINKEDIN_REQUIRE_ID_TOKEN_NONCE"] = "false"
+
+    # The app refuses to start on an unmigrated schema. Run the real migrations
+    # against the isolated test database before test modules import the app.
+    alembic_config = Config(str(PROJECT_ROOT / "backend" / "alembic.ini"))
+    alembic_config.set_main_option(
+        "script_location", str(PROJECT_ROOT / "backend" / "alembic")
+    )
+    alembic_config.set_main_option("sqlalchemy.url", os.environ["DATABASE_URL"])
+    command.upgrade(alembic_config, "head")
+
+
+_prepare_test_database()
 
 TEST_PASSWORD = "CorrectHorseBatteryStaple!2026"
+
+
+@pytest.fixture(scope="session")
+def database_backend():
+    return TEST_DATABASE_BACKEND
+
+
+@pytest.fixture
+def postgresql_database(database_backend):
+    if database_backend != "postgresql":
+        pytest.skip("Requires the PostgreSQL application test database")
+    return True
 
 
 @pytest.fixture
@@ -104,7 +172,7 @@ def auth_client(client, sample_credentials):
 
 
 def pytest_sessionfinish(session, exitstatus):
-    """Dispose the engine and remove the temporary database after the run."""
+    """Dispose the engine and remove temporary non-database files."""
     try:
         from backend.app.database import engine
 

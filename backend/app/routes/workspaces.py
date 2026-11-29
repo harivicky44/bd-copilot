@@ -413,15 +413,37 @@ def transfer_ownership(
     db: Session = Depends(get_db),
 ):
     ensure_permission(ctx, OWNERSHIP_TRANSFER)
-    if ctx.workspace.owner_user_id != ctx.user.id:
+
+    # Serialize all ownership changes for this workspace. The dependency
+    # context was read before this transaction; refresh it after acquiring the
+    # lock so a concurrent transfer cannot leave multiple Owners.
+    workspace = (
+        db.query(Workspace)
+        .filter(Workspace.id == ctx.workspace.id)
+        .populate_existing()
+        .with_for_update()
+        .one()
+    )
+    actor_membership = (
+        db.query(WorkspaceMembership)
+        .filter(WorkspaceMembership.id == ctx.membership.id)
+        .populate_existing()
+        .with_for_update()
+        .one()
+    )
+    if workspace.owner_user_id != ctx.user.id or actor_membership.role != ROLE_OWNER:
         raise HTTPException(
             status_code=403,
             detail="Only the current workspace Owner can transfer ownership.",
         )
     if payload.user_id == ctx.user.id:
-        raise HTTPException(status_code=400, detail="Ownership must be transferred to another member.")
+        raise HTTPException(
+            status_code=400,
+            detail="Ownership must be transferred to another member.",
+        )
 
-    target = _target_membership(db, ctx.workspace.id, payload.user_id)
+    target = _target_membership(db, workspace.id, payload.user_id)
+    db.refresh(target, with_for_update=True)
     if target.status != "active" or not target.user.is_active:
         raise HTTPException(
             status_code=422,
@@ -431,8 +453,9 @@ def transfer_ownership(
         raise HTTPException(status_code=409, detail="The target is already the Owner.")
 
     target.role = ROLE_OWNER
+    actor_membership.role = ROLE_ADMIN
     ctx.membership.role = ROLE_ADMIN
-    ctx.workspace.owner_user_id = target.user_id
+    workspace.owner_user_id = target.user_id
     record_audit_event(
         db,
         action="workspace.owner_transferred",

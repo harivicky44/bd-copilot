@@ -18,7 +18,7 @@ import pytest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import inspect
 
 from backend.app.ai.credentials import CredentialDecryptionError, decrypt_bound_text
 from backend.app.auth.passwords import hash_password
@@ -968,8 +968,10 @@ def test_profile_is_fetched_on_demand_and_not_persisted(fake_linkedin):
     assert connection.last_verified_at is not None
     with SessionLocal() as db:
         columns = {
-            row[1]
-            for row in db.execute(text('PRAGMA table_info("linkedin_connections")'))
+            column["name"]
+            for column in inspect(db.get_bind()).get_columns(
+                "linkedin_connections"
+            )
         }
         assert {"name", "email", "picture"}.isdisjoint(columns)
         audit = (
