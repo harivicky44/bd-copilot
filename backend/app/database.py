@@ -7,7 +7,10 @@ development and controlled single-server use with one worker.
 
 from __future__ import annotations
 
+import os
+import re
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import make_url
@@ -30,16 +33,53 @@ def _legacy_original_database_path() -> Path:
     return (Path(__file__).resolve().parents[2] / "bd_copilot.db").resolve()
 
 
-def _is_legacy_original_database(database_url: str) -> bool:
-    if not database_url.startswith("sqlite") or _sqlite_is_memory(database_url):
-        return False
-    database = make_url(database_url).database
-    if not database:
-        return False
-    path = Path(database).expanduser()
+def _normalized_sqlite_path(database: str) -> Path | None:
+    """Resolve SQLAlchemy's SQLite database value, including URI forms."""
+    raw = str(database or "").strip()
+    if not raw or raw == ":memory:":
+        return None
+    if raw.lower().startswith("file:"):
+        parsed = urlsplit(raw)
+        if parsed.netloc and parsed.netloc.lower() not in {"", "localhost"}:
+            return None
+        raw = unquote(parsed.path or "")
+        if os.name == "nt" and re.match(r"^/[A-Za-z]:/", raw):
+            raw = raw[1:]
+    raw = unquote(raw.split("?", 1)[0])
+    if not raw or raw in {":memory:"}:
+        return None
+    path = Path(raw).expanduser()
     if not path.is_absolute():
         path = Path.cwd() / path
-    return path.resolve() == _legacy_original_database_path()
+    return path.resolve()
+
+
+def resolve_sqlite_database_path(database: str) -> Path | None:
+    return _normalized_sqlite_path(database)
+
+
+def is_protected_database_url(database_url: str) -> bool:
+    """Return True when a URL resolves to the immutable legacy database."""
+    if not database_url.startswith("sqlite") or _sqlite_is_memory(database_url):
+        return False
+    try:
+        database = make_url(database_url).database
+    except Exception:
+        return False
+    path = _normalized_sqlite_path(database)
+    return path is not None and path == _legacy_original_database_path()
+
+
+def _is_legacy_original_database(database_url: str) -> bool:
+    return is_protected_database_url(database_url)
+
+
+def assert_database_url_is_safe(database_url: str) -> None:
+    if is_protected_database_url(database_url):
+        raise RuntimeError(
+            "The original bd_copilot.db is immutable and must not be opened "
+            "by the application. Use a disposable migrated copy."
+        )
 
 
 def _engine_options(database_url: str) -> tuple[dict, dict]:
@@ -87,11 +127,7 @@ def bind_sqlite_pragmas(engine, database_url: str) -> None:
 
     @event.listens_for(engine, "connect")
     def _configure_sqlite(dbapi_connection, connection_record):
-        if _is_legacy_original_database(database_url):
-            raise RuntimeError(
-                "The original bd_copilot.db is immutable and must not be opened "
-                "by the application. Use a disposable migrated copy."
-            )
+        assert_database_url_is_safe(database_url)
         cursor = dbapi_connection.cursor()
         try:
             cursor.execute("PRAGMA foreign_keys=ON")

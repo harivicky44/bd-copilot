@@ -230,8 +230,24 @@ for first-Owner bootstrap, password/session security and operator account
 commands; `docs/PHASE_5E_TRANSACTIONAL_EMAIL.md` for email delivery and account
 email workflows; `docs/PHASE_5F_BACKUP_RECOVERY.md` for backup, restore and
 disaster-recovery operations; `docs/PHASE_5G_DATA_LIFECYCLE.md` for exports,
-deletion, holds and retention; and `docs/BASELINE.md` for the verified baseline
-and safe next steps.
+deletion, holds and retention; `docs/PHASE_5H_PRODUCTION_RELEASE_READINESS.md`
+for the final security/performance audit, deployment rehearsal, blockers and
+launch checklist; and `docs/BASELINE.md` for the verified baseline and safe next
+steps.
+
+### Supported versions and release checks
+
+- Python 3.12
+- PostgreSQL 16
+- Node.js 22 for Playwright/JavaScript CI
+- SQLite 3 for local and controlled single-server use
+
+`requirements.txt` at the repository root is the single dependency specification.
+Provider SDKs and the PostgreSQL driver are pinned; run `pip check` and
+`pip-audit -r requirements.txt` before release. The optional aggregate
+`/metrics` endpoint is disabled unless `METRICS_TOKEN` is configured and should
+only be exposed on a trusted private network or authenticated proxy path.
+
 
 ---
 

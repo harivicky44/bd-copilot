@@ -34,6 +34,14 @@ from backend.app.config import settings
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OBJECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
 def validate_storage_key(key: str) -> str:
     if not key or len(key) > 512 or "\x00" in key or "\\" in key:
         raise BackupValidationError("The backup storage key is invalid.")
@@ -441,7 +449,7 @@ class S3CompatibleStorage(BackupStorage):
             headers=signed,
         )
         try:
-            return urllib.request.urlopen(request, timeout=self.timeout_seconds)
+            return _OBJECT_OPENER.open(request, timeout=self.timeout_seconds)
         except urllib.error.HTTPError as exc:
             code = exc.code
             error_code = ""

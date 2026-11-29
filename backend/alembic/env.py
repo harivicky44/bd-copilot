@@ -8,7 +8,7 @@ from alembic import context
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
 
 from backend.app.config import settings
-from backend.app.database import Base
+from backend.app.database import Base, assert_database_url_is_safe
 from backend.app.models.models import *
 
 config = context.config
@@ -35,8 +35,10 @@ def _database_url() -> str:
 
 
 def run_migrations_offline() -> None:
+    url = _database_url()
+    assert_database_url_is_safe(url)
     context.configure(
-        url=_database_url(),
+        url=url,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -49,6 +51,7 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     url = _database_url()
+    assert_database_url_is_safe(url)
     configuration = config.get_section(config.config_ini_section, {})
     configuration["sqlalchemy.url"] = url
     engine_options = {}

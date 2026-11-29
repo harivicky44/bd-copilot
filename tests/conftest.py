@@ -104,6 +104,7 @@ def _prepare_test_database() -> None:
     os.environ["EXPORT_STORAGE_PATH"] = str(TEST_DB_DIR / "exports")
     os.environ["EXPORT_WORK_DIR"] = str(TEST_DB_DIR / "export_work")
     os.environ["EXPORT_ARTIFACT_TTL_HOURS"] = "24"
+    os.environ["EXPORT_REQUEST_COOLDOWN_SECONDS"] = "0"
     os.environ["WORKSPACE_DELETION_ENABLED"] = "false"
     os.environ["WORKSPACE_DELETION_GRACE_PERIOD_HOURS"] = "0"
     os.environ["ACCOUNT_DELETION_ENABLED"] = "false"

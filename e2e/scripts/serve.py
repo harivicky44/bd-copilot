@@ -44,6 +44,7 @@ os.environ["EXPORT_ENCRYPTION_KEYS"] = (
 os.environ["EXPORT_ENCRYPTION_ACTIVE_KEY_VERSION"] = "1"
 os.environ["EXPORT_STORAGE_PATH"] = str(RUN_DIR / "exports")
 os.environ["EXPORT_WORK_DIR"] = str(RUN_DIR / "export_work")
+os.environ["EXPORT_REQUEST_COOLDOWN_SECONDS"] = "0"
 # Browser tests must not depend on a developer's real LinkedIn app or .env.
 # The LinkedIn UI tests intercept all LinkedIn API calls in Playwright.
 os.environ["LINKEDIN_CLIENT_ID"] = ""

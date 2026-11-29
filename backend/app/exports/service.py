@@ -44,6 +44,7 @@ from backend.app.exports.errors import (
     ExportExpiredError,
     ExportForbiddenError,
     ExportNotFoundError,
+    ExportRateLimitError,
     ExportVerificationError,
 )
 from backend.app.models.models import (
@@ -253,6 +254,21 @@ def _work_dir() -> Path:
     return path
 
 
+def cleanup_export_workdirs(*, older_than_seconds: int = 86400) -> int:
+    cutoff = utcnow() - datetime.timedelta(seconds=max(3600, older_than_seconds))
+    removed = 0
+    for path in _work_dir().glob("bdcexport-*"):
+        try:
+            if path.is_dir() and datetime.datetime.fromtimestamp(
+                path.stat().st_mtime, tz=datetime.timezone.utc
+            ).replace(tzinfo=None) < cutoff:
+                shutil.rmtree(path, ignore_errors=True)
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 def _artifact_path(export_id: str) -> Path:
     if not _EXPORT_ID.match(export_id):
         raise ExportNotFoundError("The export ID is invalid.")
@@ -270,6 +286,43 @@ def _expiry() -> Optional[datetime.datetime]:
     return utcnow() + datetime.timedelta(hours=hours)
 
 
+def _enforce_export_policy(
+    db: Session,
+    *,
+    scope: str,
+    workspace_id: int | None = None,
+    account_user_id: int | None = None,
+) -> None:
+    now = utcnow()
+    cooldown = max(0, int(settings.EXPORT_REQUEST_COOLDOWN_SECONDS))
+    query = db.query(DataExport).filter(DataExport.scope == scope)
+    if scope == "workspace":
+        query = query.filter(DataExport.workspace_id == workspace_id)
+    else:
+        query = query.filter(DataExport.account_user_id == account_user_id)
+    recent = query.order_by(DataExport.created_at.desc()).first()
+    if (
+        recent is not None
+        and cooldown > 0
+        and recent.created_at is not None
+        and (now - recent.created_at).total_seconds() < cooldown
+    ):
+        raise ExportRateLimitError(
+            "Wait before requesting another export for this scope."
+        )
+    active_count = (
+        query.filter(
+            DataExport.status == "completed",
+            (DataExport.expires_at.is_(None)) | (DataExport.expires_at > now),
+        ).count()
+    )
+    if active_count >= max(1, int(settings.EXPORT_MAX_COMPLETED_PER_SCOPE)):
+        raise ExportRateLimitError(
+            "The export artifact limit for this scope is reached. Cancel or wait "
+            "for older artifacts to expire."
+        )
+
+
 def _read_session():
     url = make_url(settings.DATABASE_URL)
     if url.get_backend_name() == "postgresql":
@@ -285,6 +338,12 @@ def _read_session():
         session.execute(text("SET TRANSACTION READ ONLY"))
         return session, engine
     if url.get_backend_name() == "sqlite":
+        from backend.app.database import assert_database_url_is_safe
+
+        try:
+            assert_database_url_is_safe(settings.DATABASE_URL)
+        except RuntimeError as exc:
+            raise ExportConfigurationError(str(exc)) from exc
         engine = create_engine(
             url,
             poolclass=NullPool,
@@ -840,6 +899,8 @@ def create_workspace_export(
     )
     if active is not None:
         raise ExportConflictError("A workspace export is already processing.")
+    _enforce_export_policy(db, scope="workspace", workspace_id=workspace.id)
+    cleanup_export_workdirs()
     export_id = _safe_export_id()
     job = DataExport(
         export_id=export_id,
@@ -957,6 +1018,8 @@ def create_account_export(db: Session, *, user: User) -> DataExport:
     )
     if active is not None:
         raise ExportConflictError("An account export is already processing.")
+    _enforce_export_policy(db, scope="account", account_user_id=user.id)
+    cleanup_export_workdirs()
     export_id = _safe_export_id()
     job = DataExport(
         export_id=export_id,
@@ -1290,6 +1353,7 @@ def cleanup_exports(
         except OSError:
             pass
     if execute:
+        cleanup_export_workdirs()
         record_platform_security_event(
             db,
             event_type="export.cleanup_completed",

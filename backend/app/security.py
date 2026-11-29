@@ -131,6 +131,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", settings.REFERRER_POLICY)
         response.headers.setdefault("Permissions-Policy", settings.PERMISSIONS_POLICY)
+        api_prefix = settings.API_V1_STR.rstrip("/") + "/"
+        if request.url.path.startswith(api_prefix) or request.url.path == settings.API_V1_STR:
+            response.headers.setdefault("Cache-Control", "no-store")
         if settings.HSTS_ENABLED and (
             settings.is_production or request.url.scheme == "https"
         ):

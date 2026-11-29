@@ -1,11 +1,12 @@
 import os
 from contextlib import asynccontextmanager
+import hmac
 
-from fastapi import Depends, FastAPI, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from sqlalchemy import inspect, text
 from sqlalchemy.orm.exc import StaleDataError
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -422,3 +423,26 @@ def readiness_check(response: Response):
     response.status_code = 200 if payload["ready"] else 503
     response.headers["Cache-Control"] = "no-store"
     return payload
+
+
+@app.get("/metrics", include_in_schema=False)
+def metrics_endpoint(request: Request):
+    """Operator-only aggregate metrics; disabled unless METRICS_TOKEN is set."""
+    token = (settings.METRICS_TOKEN or "").strip()
+    if not token:
+        raise HTTPException(status_code=404, detail="Not found")
+    supplied = request.headers.get("Authorization", "")
+    if supplied.lower().startswith("bearer "):
+        supplied = supplied[7:].strip()
+    if not supplied or not hmac.compare_digest(supplied, token):
+        raise HTTPException(status_code=403, detail="Forbidden")
+    from backend.app.metrics import render_metrics
+    from backend.app.database import SessionLocal
+
+    with SessionLocal() as db:
+        body = render_metrics(db)
+    return PlainTextResponse(
+        body,
+        media_type="text/plain; version=0.0.4",
+        headers={"Cache-Control": "no-store"},
+    )

@@ -24,6 +24,10 @@ from backend.app.backup.errors import (
     BackupVerificationError,
 )
 from backend.app.config import settings
+from backend.app.database import (
+    assert_database_url_is_safe,
+    resolve_sqlite_database_path,
+)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -59,18 +63,20 @@ def parsed_database_url(database_url: str | None = None) -> URL:
 
 
 def sqlite_path_from_url(database_url: str | None = None) -> Path:
-    url = parsed_database_url(database_url)
+    resolved_url = database_url or settings.DATABASE_URL
+    url = parsed_database_url(resolved_url)
     if url.get_backend_name() != "sqlite":
         raise BackupConfigurationError("The database URL is not SQLite.")
-    database = url.database or ""
-    if not database or database == ":memory:" or "mode=memory" in database:
+    try:
+        assert_database_url_is_safe(resolved_url)
+    except RuntimeError as exc:
+        raise BackupConfigurationError(str(exc)) from exc
+    path = resolve_sqlite_database_path(url.database or "")
+    if path is None:
         raise BackupConfigurationError(
             "SQLite in-memory databases cannot be backed up by this workflow."
         )
-    path = Path(database).expanduser()
-    if not path.is_absolute():
-        path = Path.cwd() / path
-    return path.resolve()
+    return path
 
 
 def guard_protected_database_path(path: Path) -> None:

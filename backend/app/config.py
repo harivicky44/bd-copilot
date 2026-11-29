@@ -130,6 +130,8 @@ class Settings(BaseSettings):
     EXPORT_BATCH_SIZE: int = 500
     EXPORT_ARTIFACT_TTL_HOURS: int = 24
     EXPORT_STALE_PROCESSING_MINUTES: int = 60
+    EXPORT_REQUEST_COOLDOWN_SECONDS: int = 60
+    EXPORT_MAX_COMPLETED_PER_SCOPE: int = 10
 
     # Destructive lifecycle execution is disabled until an operator explicitly
     # configures a non-zero grace period and enables the relevant command.
@@ -142,6 +144,10 @@ class Settings(BaseSettings):
     # database and no category is enabled by default.
     RETENTION_BATCH_SIZE: int = 500
     RETENTION_MAX_BATCHES: int = 20
+
+    # Optional operator-only Prometheus-style metrics endpoint. Without a token
+    # the endpoint is not exposed. It contains aggregate counts/latency only.
+    METRICS_TOKEN: str = ""
 
     # Workspace AI credentials are encrypted with this environment key ring.
     # Format: ``version:base64-32-byte-key`` entries, comma/newline separated.
@@ -512,6 +518,10 @@ class Settings(BaseSettings):
             raise ValueError("EXPORT_ARTIFACT_TTL_HOURS cannot be negative.")
         if self.EXPORT_STALE_PROCESSING_MINUTES < 1:
             raise ValueError("EXPORT_STALE_PROCESSING_MINUTES must be at least 1.")
+        if self.EXPORT_REQUEST_COOLDOWN_SECONDS < 0:
+            raise ValueError("EXPORT_REQUEST_COOLDOWN_SECONDS cannot be negative.")
+        if self.EXPORT_MAX_COMPLETED_PER_SCOPE < 1:
+            raise ValueError("EXPORT_MAX_COMPLETED_PER_SCOPE must be at least 1.")
         if self.WORKSPACE_DELETION_GRACE_PERIOD_HOURS < 0:
             raise ValueError(
                 "WORKSPACE_DELETION_GRACE_PERIOD_HOURS cannot be negative."

@@ -30,6 +30,11 @@ class ExportConflictError(DataLifecycleError):
     default_code = "export_conflict"
 
 
+class ExportRateLimitError(DataLifecycleError):
+    default_status = 429
+    default_code = "export_rate_limited"
+
+
 class ExportNotFoundError(DataLifecycleError):
     default_status = 404
     default_code = "export_not_found"

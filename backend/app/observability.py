@@ -152,6 +152,12 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
             raise
         finally:
             duration_ms = round((time.perf_counter() - started) * 1000, 2)
+            try:
+                from backend.app.metrics import metrics
+
+                metrics.record_request(request.method, status_code, duration_ms)
+            except Exception:
+                pass
             log_method = (
                 get_logger().debug
                 if request.url.path in {"/health", "/ready"}

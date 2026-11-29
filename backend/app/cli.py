@@ -580,6 +580,9 @@ def _retention_command(args) -> int:
     except (DataLifecycleError, ValueError) as exc:
         _print_safe_error(str(exc))
         return 2
+    except BackupError as exc:
+        _print_safe_error(f"{exc.code}: {exc}")
+        return exc.exit_code
     except Exception:
         _print_safe_error("Retention command failed safely.")
         return 1
