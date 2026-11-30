@@ -88,7 +88,7 @@ def test_nova_ai_outreach(auth_client):
 
 
 def test_global_search(auth_client):
-    response = auth_client.get("/api/search?q=Framestore")
+    response = auth_client.get("/api/search?q=Demo Studio Alpha")
     assert response.status_code == 200
     data = response.json()
     assert len(data) > 0

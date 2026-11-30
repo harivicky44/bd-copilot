@@ -334,6 +334,8 @@ def service_manifest(tmp_path: Path):
 def test_cli_create_list_verify_restore_and_existing_target_protection(
     monkeypatch, tmp_path, capsys
 ):
+    if not LEGACY_ORIGINAL_DATABASE.exists():
+        pytest.skip("original protected database is not present in this sanitized checkout")
     _configure(monkeypatch, tmp_path)
     source = tmp_path / "source.db"
     _make_sqlite_source(source).close()
@@ -507,6 +509,8 @@ def test_stale_sqlite_lock_is_recovered(monkeypatch, tmp_path):
 def test_original_database_is_protected_from_backup_and_fk_check_failure(
     monkeypatch, tmp_path
 ):
+    if not LEGACY_ORIGINAL_DATABASE.exists():
+        pytest.skip("original protected database is not present in this sanitized checkout")
     _configure(monkeypatch, tmp_path)
     original_hash = sha256_file(LEGACY_ORIGINAL_DATABASE)
     with pytest.raises(BackupConfigurationError):
