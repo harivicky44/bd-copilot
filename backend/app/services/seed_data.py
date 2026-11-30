@@ -21,7 +21,7 @@ def seed_database(db: Session):
         email='demo.owner@example.test',
         designation="BD Director",
         timezone="America/New_York",
-        avatar=None
+        avatar='data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=='
     )
     db.add(main_user)
     db.commit()
@@ -486,7 +486,7 @@ def seed_database(db: Session):
         {
             "lead_id": rebecca.id,
             "company_id": fs_company.id,
-            "activity_type": 'Demonstration record for local UI testing. No real business relationship or communication is asserted.',
+            "activity_type": "Connection Accepted",
             "channel": "LinkedIn",
             "subject": 'Demonstration record for local UI testing. No real business relationship or communication is asserted.',
             "description": 'Demonstration record for local UI testing. No real business relationship or communication is asserted.',
@@ -712,7 +712,7 @@ def seed_database(db: Session):
         },
         {
             "company_id": company_objs['DEMO06'].id,
-            "title": "Research ILM London commercial production roster",
+            "title": "Research Demo Studio Foxtrot London commercial production roster",
             "description": 'Demonstration record for local UI testing. No real business relationship or communication is asserted.',
             "task_type": "Account Research",
             "due_date": now + datetime.timedelta(days=3),
