@@ -17,7 +17,7 @@
 - Cookies: `bd_session` HttpOnly; `bd_csrf` readable. Unsafe requests use `X-CSRF-Token`.
 - Workspace selection is server-side in `UserSession.active_workspace_id`; multi-membership users receive `409` until selection.
 - Invitation acceptance has no pre-acceptance preview endpoint, so invited email/workspace/role can only be shown from the acceptance response. The UI will clearly handle this limitation rather than inventing a backend endpoint.
-- No browser automation exists. Playwright with the installed system Edge/Chrome will be used as a development-only test dependency; screenshots will be written to `docs/screenshots/`.
+- No browser automation exists. Playwright with the installed system Edge/Chrome will be used as a development-only test dependency; screenshots are written to a local output directory and are not committed.
 
 ## Implementation plan
 
@@ -101,7 +101,7 @@ Covered browser flows:
 23. Logout clears the session and returns to sign-in.
 24. Expired sessions return to sign-in with an explicit message.
 
-Screenshots are in `docs/screenshots/slice-1e/` (28 images, ordered by flow).
+The historical screenshot set is not distributed in this repository. It was removed for privacy reasons; regenerate screenshots locally if needed.
 
 ### Known limitations
 

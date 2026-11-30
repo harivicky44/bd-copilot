@@ -20,7 +20,7 @@
 | Unexpected API failures in positive workflows | None; expected negative responses were isolated to their tests |
 | Clean Git diff check | `git diff --check` clean; user-owned documentation excluded from staging |
 | Original database | Unchanged (`C1BE5D716EE50D57E36825DF3875087D82A8C23EBCB1FCBA5DC37797F456436C`) |
-| Committed screenshots | 22, `docs/screenshots/slice-1f/` |
+| Historical screenshots | Removed from the repository for privacy reasons |
 | Temporary database cleanup | Verified; run directory removed |
 
 Environment used: Windows, Python 3.12.10, Node 26.13.1, Playwright 1.65.1, isolated SQLite database, real Alembic migrations.
@@ -80,30 +80,7 @@ The primary-page fixture fails any test that produces an uncaught `pageerror`, s
 
 ## Screenshots
 
-All screenshots are 1440×900 and stored in `docs/screenshots/slice-1f/`:
-
-- `00-login.png`
-- `01-authenticated-dashboard.png`
-- `02-alpha-relationships.png`
-- `03-beta-relationships.png`
-- `04-created-workspace.png`
-- `05-team-members.png`
-- `06-team-after-removal.png`
-- `07-ownership-transferred.png`
-- `08-team-audit.png`
-- `09-invitation-accepted.png`
-- `10-invitation-email-mismatch.png`
-- `11-mission-control.png`
-- `12-account-workspace.png`
-- `13-reports.png`
-- `14-intelligence.png`
-- `15-settings.png`
-- `16-empty-workspace.png`
-- `17-nova-draft.png`
-- `18-error-state.png`
-- `19-invitation-revoked.png`
-- `20-viewer-readonly.png`
-- `21-workspace-archived-chooser.png`
+The historical 1440×900 screenshot set was removed from the repository for privacy reasons. Screenshots are local generated artifacts only and are not committed.
 
 A generated HTML report is available locally after a run at `e2e/playwright-report/index.html`. It is a generated artifact and is ignored by Git.
 
@@ -128,7 +105,7 @@ npm test
 - Nova remains deterministic template generation, not a connected model provider.
 - Browser tests use one worker to keep shared deterministic fixtures predictable; concurrent workspace workloads are not tested.
 - No CI workflow file is added; the harness is ready to be wired into CI.
-- No pixel-diff/visual regression suite is included; screenshots are generated artifacts for review.
+- No pixel-diff/visual regression suite is included; screenshots are local generated artifacts and are not committed.
 - The test harness creates disposable synthetic CRM records. They are not loaded into the product application or the original database.
 
 ## Unresolved issues

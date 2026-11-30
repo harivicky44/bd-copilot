@@ -62,7 +62,7 @@ Environment overrides:
 | `BD_E2E_PORT` | `8137` | Local FastAPI test port |
 | `BD_E2E_PYTHON` | `python` | Python executable used by `webServer` and the DB helper |
 | `BD_E2E_RUN_DIR` | generated under OS temp | Runtime database/outbox directory |
-| `BD_E2E_SCREENSHOT_DIR` | `docs/screenshots/slice-1f` | Committed screenshot output |
+| `BD_E2E_SCREENSHOT_DIR` | `docs/screenshots/slice-1f` | Local screenshot output; not committed |
 | `CI` | unset | Enables one retry and `forbidOnly` |
 
 ## Database and fixtures
