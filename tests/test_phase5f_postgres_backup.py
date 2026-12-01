@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.pool import NullPool
 
 from backend.app.backup.errors import (
@@ -58,6 +58,9 @@ def pg_settings(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "BACKUP_PG_DUMP_PATH", str(dump))
     monkeypatch.setattr(settings, "BACKUP_PG_RESTORE_PATH", str(restore))
     monkeypatch.setattr(settings, "BACKUP_PG_TIMEOUT_SECONDS", 300)
+    source_password = make_url(settings.DATABASE_URL).password
+    if source_password:
+        monkeypatch.setenv("PGPASSWORD", str(source_password))
     return tmp_path
 
 
@@ -68,17 +71,28 @@ def _maintenance_url(database_url: str) -> str:
     )
 
 
+def _passwordless_url(database_url: str, database: str | None = None) -> str:
+    url = make_url(database_url)
+    return URL.create(
+        drivername=url.drivername,
+        username=url.username,
+        password=None,
+        host=url.host,
+        port=url.port,
+        database=database if database is not None else url.database,
+        query=url.query,
+    ).render_as_string(hide_password=False)
+
+
 def _create_database(database_url: str, name: str) -> str:
     import psycopg
     from psycopg import sql
 
     with psycopg.connect(_maintenance_url(database_url), autocommit=True) as connection:
         connection.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
-    return (
-        make_url(database_url)
-        .set(database=name)
-        .render_as_string(hide_password=False)
-    )
+    target_url = _passwordless_url(database_url, name)
+    assert make_url(target_url).password is None
+    return target_url
 
 
 def _drop_database(database_url: str, name: str) -> None:
@@ -199,16 +213,22 @@ def test_postgresql_restore_safeguards_refuse_source_and_nonempty_targets(
     manifest = service.create(label="postgres safeguards")
     source_name = make_url(source_url).database
 
-    with pytest.raises(BackupValidationError):
+    with pytest.raises(
+        BackupValidationError,
+        match="must not be the currently configured database",
+    ):
         service.restore(
             manifest.backup_id,
-            target=source_url,
+            target=_passwordless_url(source_url),
             confirm_target=source_name,
         )
-    with pytest.raises(BackupValidationError):
+    with pytest.raises(
+        BackupValidationError,
+        match="confirmation must exactly match",
+    ):
         service.restore(
             manifest.backup_id,
-            target=source_url.replace(source_name, source_name + "_other"),
+            target=_passwordless_url(source_url, source_name + "_other"),
             confirm_target="wrong-name",
         )
 
@@ -223,7 +243,7 @@ def test_postgresql_restore_safeguards_refuse_source_and_nonempty_targets(
         with psycopg.connect(target_psycopg, autocommit=True) as connection:
             connection.execute("CREATE TABLE existing_data (id INTEGER PRIMARY KEY)")
         target_hash_before = _count(target_url, "existing_data")
-        with pytest.raises(BackupRestoreError):
+        with pytest.raises(BackupRestoreError, match="not empty"):
             service.restore(
                 manifest.backup_id,
                 target=target_url,
