@@ -80,11 +80,25 @@ The manifest records:
 - SHA-256 checksums;
 - format/cipher/key-version metadata.
 
-The client major version must be equal to or newer than the server. The code
-checks the version text and fails clearly when `pg_dump` is missing or the client
-is older. PostgreSQL client utilities are deployment dependencies; install a
-matching or newer `postgresql-client` package. Set `BACKUP_PG_DUMP_PATH` and
-`BACKUP_PG_RESTORE_PATH` when the tools are not on `PATH`.
+The supported compatibility policy is conservative and major-version based:
+
+- Backup creation requires the `pg_dump` major version to match the source
+  PostgreSQL server major version. A newer or older client is rejected before
+  archive generation.
+- Restore requires the archive dump-tool major version recorded in the manifest
+  to be no newer than the target server major version.
+- Restore also requires the `pg_restore` major version to match the target
+  server major version. This prevents a newer client from writing settings that
+  an older server cannot understand.
+- A version-16 archive may be restored into a version-17 server only when the
+  target is version 17 and `pg_restore` is also version 17.
+- Missing or invalid tool/server version output fails clearly rather than being
+  treated as compatible.
+
+The code checks these versions before `pg_restore` executes. PostgreSQL client
+utilities are deployment dependencies; install the major version that matches
+the target server. Set `BACKUP_PG_DUMP_PATH` and `BACKUP_PG_RESTORE_PATH` when
+the tools are not on `PATH`.
 
 Credentials are supplied to `pg_dump`/`pg_restore` through `PGPASSWORD` in the
 subprocess environment, never through process arguments. `shell=True` is never

@@ -46,6 +46,7 @@ from backend.app.backup.snapshots import (
     postgres_database_is_empty,
     restore_postgres_archive,
     restore_sqlite_snapshot,
+    validate_postgres_restore_compatibility,
     verify_postgres_archive,
     verify_postgres_database,
     verify_sqlite_database,
@@ -422,6 +423,10 @@ class BackupService:
                     confirm_target=_database_name(verification_database_url),
                     require_disposable_name=True,
                 )
+                validate_postgres_restore_compatibility(
+                    verification_database_url,
+                    dump_tool_version=manifest.pg_tool_version,
+                )
                 if not postgres_database_is_empty(verification_database_url):
                     raise BackupRestoreError(
                         "The PostgreSQL verification database is not empty."
@@ -490,6 +495,10 @@ class BackupService:
                 target,
                 source_url=settings.DATABASE_URL,
                 confirm_target=confirm_target,
+            )
+            validate_postgres_restore_compatibility(
+                target,
+                dump_tool_version=manifest.pg_tool_version,
             )
             if not postgres_database_is_empty(target):
                 raise BackupRestoreError(

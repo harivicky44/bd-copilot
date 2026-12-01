@@ -246,6 +246,96 @@ def pg_tool_version(name: str) -> str:
     return (result.stdout or result.stderr or "").strip()[:160]
 
 
+def _parse_pg_tool_major(tool_version: str, tool_name: str) -> int:
+    match = re.search(r"\(PostgreSQL\)\s+(\d+)(?:\.\d+)?", tool_version or "")
+    if not match:
+        raise BackupConfigurationError(
+            f"Unable to determine the {tool_name} major version from its "
+            "--version output. Install a supported PostgreSQL client and verify "
+            f"`{tool_name} --version`."
+        )
+    return int(match.group(1))
+
+
+def _parse_pg_server_major(server_version: str) -> int:
+    match = re.match(r"\s*(?:PostgreSQL\s+)?(\d+)(?:\.\d+)?", server_version or "")
+    if not match:
+        raise BackupConfigurationError(
+            "Unable to determine the PostgreSQL server major version. Verify the "
+            "database connection and server version."
+        )
+    return int(match.group(1))
+
+
+def validate_pg_dump_compatibility(
+    *, server_version: str, dump_tool_version: str
+) -> None:
+    server_major = _parse_pg_server_major(server_version)
+    dump_major = _parse_pg_tool_major(dump_tool_version, "pg_dump")
+    if dump_major != server_major:
+        raise BackupConfigurationError(
+            f"pg_dump major version {dump_major} does not match the PostgreSQL "
+            f"server major version {server_major}. Install matching PostgreSQL "
+            "client tools before creating a backup."
+        )
+
+
+def validate_pg_restore_compatibility(
+    *,
+    dump_tool_version: str,
+    restore_tool_version: str,
+    target_server_version: str,
+) -> None:
+    dump_major = _parse_pg_tool_major(dump_tool_version, "pg_dump archive")
+    restore_major = _parse_pg_tool_major(restore_tool_version, "pg_restore")
+    target_major = _parse_pg_server_major(target_server_version)
+    if target_major < dump_major:
+        raise BackupRestoreError(
+            f"The PostgreSQL target major version {target_major} is older than "
+            f"the archive dump major version {dump_major}. Restore into a "
+            "matching or newer PostgreSQL server."
+        )
+    if restore_major != target_major:
+        raise BackupConfigurationError(
+            f"pg_restore major version {restore_major} does not match the "
+            f"PostgreSQL target major version {target_major}. Install matching "
+            "PostgreSQL client tools before restoring."
+        )
+
+
+def postgres_server_major(database_url: str) -> int:
+    url = make_url(database_url)
+    if url.get_backend_name() != "postgresql":
+        raise BackupConfigurationError("The restore target is not PostgreSQL.")
+    engine = create_engine(
+        url,
+        poolclass=NullPool,
+        connect_args={
+            "connect_timeout": max(1, settings.DATABASE_CONNECT_TIMEOUT_SECONDS)
+        },
+    )
+    try:
+        with engine.connect() as connection:
+            version = connection.execute(text("SHOW server_version")).scalar_one()
+    except Exception as exc:
+        raise BackupConfigurationError(
+            "Unable to determine the PostgreSQL target server version."
+        ) from exc
+    finally:
+        engine.dispose()
+    return _parse_pg_server_major(str(version))
+
+
+def validate_postgres_restore_compatibility(
+    target_url: str, *, dump_tool_version: str
+) -> None:
+    validate_pg_restore_compatibility(
+        dump_tool_version=dump_tool_version,
+        restore_tool_version=pg_tool_version("pg_restore"),
+        target_server_version=str(postgres_server_major(target_url)),
+    )
+
+
 def _pg_connection_args(url: URL) -> tuple[list[str], dict[str, str]]:
     if url.get_backend_name() != "postgresql":
         raise BackupConfigurationError("The database URL is not PostgreSQL.")
@@ -317,13 +407,10 @@ def _postgres_snapshot(destination: Path, database_url: str | None = None) -> Da
     dump_tool = _find_pg_tool("pg_dump")
     client_version = pg_tool_version("pg_dump")
     server_version, head = _source_server_info(url)
-    server_major = server_version.split(".", 1)[0]
-    match = re.search(r"\(PostgreSQL\)\s+(\d+)", client_version)
-    if match and int(match.group(1)) < int(server_major):
-        raise BackupConfigurationError(
-            "The installed pg_dump major version is older than the PostgreSQL "
-            "server; install a matching or newer client."
-        )
+    validate_pg_dump_compatibility(
+        server_version=server_version,
+        dump_tool_version=client_version,
+    )
     args, env = _pg_connection_args(url)
     command = [
         str(dump_tool),

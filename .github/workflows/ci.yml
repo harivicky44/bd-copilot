@@ -80,9 +80,29 @@ jobs:
           cache: pip
       - run: python -m pip install --upgrade pip
       - run: pip install -r requirements.txt
-      - run: sudo apt-get update && sudo apt-get install -y postgresql-client
-      - run: python -m compileall -q backend
-      - run: python -m pytest -q
+      - name: Install PostgreSQL 16 client tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-16
+          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+      - name: Verify PostgreSQL client/server compatibility
+        env:
+          PGPASSWORD: bd_ci_password
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          echo "pg_dump: $(pg_dump --version)"
+          echo "pg_restore: $(pg_restore --version)"
+          SERVER_VERSION="$(psql -h localhost -p 5432 -U bd -d bd_copilot_test -tAc 'SHOW server_version')"
+          echo "PostgreSQL server: ${SERVER_VERSION}"
+          CLIENT_MAJOR="$(pg_dump --version | sed -E 's/.*PostgreSQL\) ([0-9]+).*/\1/')"
+          SERVER_MAJOR="${SERVER_VERSION%%.*}"
+          test "$CLIENT_MAJOR" = "$SERVER_MAJOR"
+          test "$(pg_restore --version | sed -E 's/.*PostgreSQL\) ([0-9]+).*/\1/')" = "$SERVER_MAJOR"
+      - name: Compile and run PostgreSQL application tests
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          python -m compileall -q backend
+          python -m pytest -q
 
   javascript:
     name: JavaScript syntax
